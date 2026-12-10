@@ -67,6 +67,14 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
 
     var draft by mutableStateOf("")
     var attachments by mutableStateOf<List<PendingAttachment>>(emptyList())
+    /**
+     * Messages sent while a reply is streaming. They wait here (oldest first) and go out one at a time
+     * when the current reply ends, or right away after "Send now" interrupts it. Kept on the phone,
+     * like Hermes Desktop's composer queue.
+     */
+    var queuedMessages by mutableStateOf<List<QueuedMessage>>(emptyList())
+    /** True while you're typing during a reply: collapses expanded thinking so typing stays smooth. */
+    var typingMidTurn by mutableStateOf(false)
     var earlierCursor by mutableStateOf<String?>(null)
     var loadingEarlier by mutableStateOf(false)
 
@@ -80,7 +88,8 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
 
     fun owns(sessionID: String): Boolean = sessionID == runtimeID || sessionID == storedID
 
-    val canSend: Boolean get() = !isStreaming && !isLoading && (draft.isNotBlank() || attachments.isNotEmpty())
+    /** Mid-reply sends are allowed: they're queued (see [queuedMessages]). */
+    val canSend: Boolean get() = !isLoading && (draft.isNotBlank() || attachments.isNotEmpty())
 
     private val transcriptID: String?
         get() {
@@ -106,6 +115,7 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
             Log.chat("attach ${bot.name} resume=$resumeID runtime=$runtimeID stored=$storedID running=$isStreaming")
             if (!wasStreaming) reloadTranscript()
             ensureLivePlaceholder()
+            drainQueueIfIdle()   // the reply may have ended while we were disconnected
         } catch (e: Exception) {
             Log.chat("attach ${bot.name} FAILED: ${e.message}")
             bannerError = e.message
@@ -209,11 +219,25 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
 
     suspend fun send(override: String? = null) {
         val text = (override ?: draft).trim()
-        val gw = gateway ?: return
-        if (isStreaming || (text.isEmpty() && attachments.isEmpty())) return
+        if (gateway == null || (text.isEmpty() && attachments.isEmpty())) return
         val files = attachments
         draft = ""
         attachments = emptyList()
+        if (isStreaming) {
+            // Mid-reply: queue it. It goes out when this reply ends, or now via "Send now".
+            queuedMessages = queuedMessages + QueuedMessage(text, files)
+            Haptics.tap()
+            return
+        }
+        submit(text, files)
+    }
+
+    /**
+     * Sends one message. [fromQueue] marks a queued message going out after the reply ended: the gateway
+     * then holds it if the turn is still winding down, instead of treating it as a correction.
+     */
+    private suspend fun submit(text: String, files: List<PendingAttachment>, fromQueue: Boolean = false) {
+        val gw = gateway ?: return
         bannerError = null
         Haptics.tap()
 
@@ -248,7 +272,8 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
                 params["submission_id"] = newId()
                 if (attached.isNotEmpty()) params["attachments"] = attached
             }
-            Log.chat("submit -> runtime=$sid stored=$storedID canonical=$canonical")
+            if (fromQueue) params["queued"] = true
+            Log.chat("submit -> runtime=$sid stored=$storedID canonical=$canonical queued=$fromQueue")
             val res = gw.request("prompt.submit", params)
             res["execution_generation"].dbl?.let { generation = it.toInt() }
         } catch (e: Exception) {
@@ -268,6 +293,24 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
             params["hold_queue"] = true
         }
         try { gw.request("session.interrupt", params) } catch (e: Exception) { bannerError = e.message; statusLine = null }
+    }
+
+    /** "Send now": interrupt the current reply; the queued messages go out as soon as it stops. */
+    suspend fun sendQueuedNow() {
+        if (queuedMessages.isEmpty()) return
+        if (isStreaming) stop() else drainQueueIfIdle()
+    }
+
+    fun removeQueued(id: String) {
+        queuedMessages = queuedMessages.filter { it.id != id }
+    }
+
+    /** Sends the oldest queued message once nothing is streaming. The next one waits for that reply. */
+    private fun drainQueueIfIdle() {
+        if (isStreaming || isLoading || queuedMessages.isEmpty()) return
+        val next = queuedMessages.first()
+        queuedMessages = queuedMessages.drop(1)
+        AppScope.launch { submit(next.text, next.attachments, fromQueue = true) }
     }
 
     suspend fun regenerateLast() {
@@ -372,6 +415,7 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
                 speakReplyIfNeeded()
                 AppScope.launch {
                     reloadTranscript()
+                    drainQueueIfIdle()
                     machine?.loadBots()
                 }
             }
@@ -513,4 +557,10 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
         if (i < 0) return
         messages = messages.toMutableList().also { it[i] = f(it[i]) }
     }
+}
+
+/** A message typed while a reply was streaming, waiting to be sent. */
+class QueuedMessage(val text: String, val attachments: List<PendingAttachment>) {
+    val id: String = newId()
+    val preview: String get() = text.ifEmpty { attachments.joinToString(", ") { it.filename } }
 }

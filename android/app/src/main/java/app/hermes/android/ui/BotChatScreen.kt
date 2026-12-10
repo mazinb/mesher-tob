@@ -254,7 +254,7 @@ private fun MessageList(chat: BotChat) {
     }
 
     val media = remember(chat) { chat.machine?.let { MediaSource(it, chat.bot.name) } }
-    CompositionLocalProvider(LocalMediaSource provides media) {
+    CompositionLocalProvider(LocalMediaSource provides media, LocalCollapseThinking provides chat.typingMidTurn) {
     PullToRefreshBox(isRefreshing = refreshing, onRefresh = { scope.launch { refreshing = true; chat.attach(); refreshing = false } },
         modifier = Modifier.fillMaxSize()) {
         LazyColumn(state = state, modifier = Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {

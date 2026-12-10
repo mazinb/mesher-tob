@@ -52,6 +52,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -165,9 +166,15 @@ private fun AssistantBlock(message: ChatMessage, isLast: Boolean, onRegenerate: 
     }
 }
 
+/** True while the user types during a reply; expanded thinking sections collapse. */
+val LocalCollapseThinking = compositionLocalOf { false }
+
 @Composable
 private fun ThinkingDisclosure(message: ChatMessage) {
     var expanded by remember { mutableStateOf(false) }
+    // Typing during a reply: fold the live reasoning away so the keyboard stays responsive.
+    val collapse = LocalCollapseThinking.current
+    LaunchedEffect(collapse) { if (collapse) expanded = false }
     val label = message.thinkingDuration?.let { "Thought for ${max(1, ((it + 500) / 1000).toInt())}s" }
         ?: if (message.isStreaming && message.text.isEmpty()) "Thinking" else "Thoughts"
     Column(Modifier.animateContentSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -28,6 +28,10 @@ struct Composer: View {
                 }
             }
 
+            if !chat.queuedMessages.isEmpty {
+                QueuedList(chat: chat)
+            }
+
             TextField("Message \(chat.bot.displayName)", text: $chat.draft, axis: .vertical)
                 .lineLimit(1...8)
                 .font(.body)
@@ -79,7 +83,21 @@ struct Composer: View {
                     .accessibilityLabel(voice.isListening ? "Stop dictation" : "Dictate")
                 }
 
-                if chat.isStreaming {
+                // Mid-reply: nothing typed → Stop (or "Send now" if messages are queued);
+                // something typed → Send, which queues it for when the reply ends.
+                if draftEmpty && !chat.queuedMessages.isEmpty {
+                    Button { Task { await chat.sendQueuedNow() } } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold))
+                            Text("Send now").font(.subheadline.weight(.semibold))
+                        }
+                        .foregroundStyle(Theme.onPrimary)
+                        .padding(.horizontal, 14)
+                        .frame(height: 36)
+                        .background(Theme.textPrimary, in: Capsule())
+                    }
+                    .accessibilityLabel("Stop this reply and send the queued messages now")
+                } else if chat.isStreaming && draftEmpty {
                     Button { Task { await chat.stop() } } label: {
                         Image(systemName: "stop.fill")
                             .font(.system(size: 13, weight: .bold))
@@ -109,7 +127,7 @@ struct Composer: View {
                             .background(chat.canSend ? Theme.textPrimary : Theme.surfaceRaised, in: Circle())
                     }
                     .disabled(!chat.canSend)
-                    .accessibilityLabel("Send")
+                    .accessibilityLabel(chat.isStreaming ? "Queue message" : "Send")
                 }
             }
         }
@@ -118,6 +136,9 @@ struct Composer: View {
         .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).stroke(Theme.stroke))
         .animation(.snappy, value: chat.isStreaming)
         .animation(.snappy, value: chat.attachments.count)
+        .animation(.snappy, value: chat.queuedMessages.count)
+        .onChange(of: chat.draft) { _, _ in updateTypingMidTurn() }
+        .onChange(of: chat.isStreaming) { _, _ in updateTypingMidTurn() }
         .photosPicker(isPresented: $showPhotos, selection: $photoItems, maxSelectionCount: 4, matching: .images)
         .fileImporter(isPresented: $showFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             guard case .success(let urls) = result else { return }
@@ -158,9 +179,44 @@ struct Composer: View {
         chat.attachments.append(PendingAttachment(filename: url.lastPathComponent, data: data, mime: mime))
     }
 
+    /// Flips only on start/stop of mid-reply typing, so the transcript doesn't redraw per keystroke.
+    private func updateTypingMidTurn() {
+        let typing = chat.isStreaming && !chat.draft.isEmpty
+        if chat.typingMidTurn != typing { chat.typingMidTurn = typing }
+    }
+
     private func shortName(_ s: String) -> String {
         let last = s.split(separator: "/").last.map(String.init) ?? s
         return last.count > 22 ? String(last.prefix(20)) + "…" : last
+    }
+}
+
+/// Messages waiting to go out after the current reply; each can be removed before it's sent.
+private struct QueuedList: View {
+    let chat: BotChat
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(chat.isStreaming ? "Queued · sends when this reply ends" : "Queued")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(Theme.textTertiary)
+            ForEach(chat.queuedMessages) { q in
+                HStack(spacing: 8) {
+                    Image(systemName: "clock").font(.caption)
+                    Text(q.preview).font(.subheadline).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Button { chat.removeQueued(q.id) } label: {
+                        Image(systemName: "xmark").font(.caption2.weight(.bold))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Remove queued message")
+                }
+                .foregroundStyle(Theme.textSecondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Theme.surfaceRaised.opacity(0.6), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+        }
     }
 }
 

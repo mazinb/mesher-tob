@@ -32,6 +32,12 @@ final class BotChat: Identifiable {
 
     var draft = ""
     var attachments: [PendingAttachment] = []
+    /// Messages sent while a reply is streaming. They wait here (oldest first) and go out one at a
+    /// time when the current reply ends, or right away after "Send now" interrupts it. Kept on the
+    /// phone, like Hermes Desktop's composer queue.
+    var queuedMessages: [QueuedMessage] = []
+    /// True while you're typing during a reply: collapses expanded thinking so typing stays smooth.
+    var typingMidTurn = false
     var earlierCursor: String?
     var loadingEarlier = false
 
@@ -57,8 +63,9 @@ final class BotChat: Identifiable {
 
     func owns(sessionID: String) -> Bool { sessionID == runtimeID || sessionID == storedID }
 
+    /// Mid-reply sends are allowed: they're queued (see `queuedMessages`).
     var canSend: Bool {
-        !isStreaming && !isLoading &&
+        !isLoading &&
             (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
     }
 
@@ -101,6 +108,8 @@ final class BotChat: Identifiable {
                 var m = ChatMessage(role: .assistant, text: ""); m.isStreaming = true
                 messages.append(m)
             }
+            // The reply may have ended while we were disconnected.
+            drainQueueIfIdle()
         } catch {
             Log.chat("attach \(bot.name) FAILED: \(error.localizedDescription)")
             bannerError = error.localizedDescription
@@ -222,10 +231,23 @@ final class BotChat: Identifiable {
 
     func send(_ override: String? = nil) async {
         let text = (override ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !isStreaming, !text.isEmpty || !attachments.isEmpty, let gateway else { return }
+        guard !text.isEmpty || !attachments.isEmpty, gateway != nil else { return }
         let files = attachments
         draft = ""
         attachments = []
+        if isStreaming {
+            // Mid-reply: queue it. It goes out when this reply ends, or now via "Send now".
+            queuedMessages.append(QueuedMessage(text: text, attachments: files))
+            Haptics.tap()
+            return
+        }
+        await submit(text: text, files: files)
+    }
+
+    /// Sends one message. `fromQueue` marks a queued message going out after the reply ended: the
+    /// gateway then holds it if the turn is still winding down, instead of treating it as a correction.
+    private func submit(text: String, files: [PendingAttachment], fromQueue: Bool = false) async {
+        guard let gateway else { return }
         bannerError = nil
         Haptics.tap()
 
@@ -272,7 +294,8 @@ final class BotChat: Identifiable {
                 params["submission_id"] = UUID().uuidString.lowercased()
                 if !attached.isEmpty { params["attachments"] = attached }
             }
-            Log.chat("submit -> runtime=\(sid) stored=\(storedID ?? "-") canonical=\(canonical)")
+            if fromQueue { params["queued"] = true }
+            Log.chat("submit -> runtime=\(sid) stored=\(storedID ?? "-") canonical=\(canonical) queued=\(fromQueue)")
             let res = try await gateway.request("prompt.submit", params)
             if let g = res["execution_generation"]?.double { generation = Int(g) }
             Log.chat("submit ok: \(Log.brief(res))")
@@ -293,6 +316,23 @@ final class BotChat: Identifiable {
         }
         do { try await gateway.request("session.interrupt", params) }
         catch { bannerError = error.localizedDescription; statusLine = nil }
+    }
+
+    /// "Send now": interrupt the current reply; the queued messages go out as soon as it stops.
+    func sendQueuedNow() async {
+        guard !queuedMessages.isEmpty else { return }
+        if isStreaming { await stop() } else { drainQueueIfIdle() }
+    }
+
+    func removeQueued(_ id: QueuedMessage.ID) {
+        queuedMessages.removeAll { $0.id == id }
+    }
+
+    /// Sends the oldest queued message once nothing is streaming. The next one waits for that reply.
+    private func drainQueueIfIdle() {
+        guard !isStreaming, !isLoading, !queuedMessages.isEmpty else { return }
+        let next = queuedMessages.removeFirst()
+        Task { await submit(text: next.text, files: next.attachments, fromQueue: true) }
     }
 
     func regenerateLast() async {
@@ -394,6 +434,7 @@ final class BotChat: Identifiable {
             // messages sent from the Webapp, Desktop or the CLI while this screen was open.
             Task {
                 await reloadTranscript()
+                drainQueueIfIdle()
                 await machine?.loadBots()
             }
         case "session.title":
@@ -560,5 +601,17 @@ final class BotChat: Identifiable {
                    "skill_view": "skills", "delegate_task": "sub-agent", "execute_code": "code runner",
                    "vision_analyze": "vision", "todo": "to-do list", "cronjob": "routines"]
         return map[raw] ?? raw.replacingOccurrences(of: "_", with: " ")
+    }
+}
+
+/// A message typed while a reply was streaming, waiting to be sent.
+struct QueuedMessage: Identifiable, Hashable {
+    let id = UUID()
+    let text: String
+    let attachments: [PendingAttachment]
+
+    var preview: String {
+        if !text.isEmpty { return text }
+        return attachments.map(\.filename).joined(separator: ", ")
     }
 }

@@ -39,12 +39,14 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicNone
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -126,6 +128,9 @@ fun Composer(chat: BotChat, onModelTap: () -> Unit) {
     }
 
     val draftEmpty = chat.draft.isBlank() && chat.attachments.isEmpty()
+    // Flips only on start/stop of mid-reply typing, so the transcript doesn't recompose per keystroke.
+    val typingMidTurn = chat.isStreaming && chat.draft.isNotEmpty()
+    LaunchedEffect(typingMidTurn) { chat.typingMidTurn = typingMidTurn }
 
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Theme.surface)
         .border(1.dp, Theme.stroke, RoundedCornerShape(28.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -135,6 +140,8 @@ fun Composer(chat: BotChat, onModelTap: () -> Unit) {
                 for (a in chat.attachments) AttachmentChip(a) { chat.attachments = chat.attachments.filter { it.id != a.id } }
             }
         }
+
+        if (chat.queuedMessages.isNotEmpty()) QueuedList(chat)
 
         Box(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp)) {
             if (chat.draft.isEmpty()) Text("Message ${chat.bot.displayName}", color = Theme.textTertiary, fontSize = 16.sp)
@@ -176,12 +183,15 @@ fun Composer(chat: BotChat, onModelTap: () -> Unit) {
                     scope.launch { chat.toggleDictation() }
                 }
             }
+            // Mid-reply: nothing typed → Stop (or "Send now" if messages are queued);
+            // something typed → Send, which queues it for when the reply ends.
             when {
-                chat.isStreaming -> RoundButton(Icons.Default.Stop, "Stop", filled = true) { scope.launch { chat.stop() } }
+                draftEmpty && chat.queuedMessages.isNotEmpty() -> SendNowButton { scope.launch { chat.sendQueuedNow() } }
+                chat.isStreaming && draftEmpty -> RoundButton(Icons.Default.Stop, "Stop", filled = true) { scope.launch { chat.stop() } }
                 draftEmpty && !Voice.isListening -> RoundButton(Icons.Default.GraphicEq, "Start voice conversation", filled = true) {
                     scope.launch { chat.toggleConversation() }
                 }
-                else -> RoundButton(Icons.Default.ArrowUpward, "Send", filled = chat.canSend, enabled = chat.canSend) {
+                else -> RoundButton(Icons.Default.ArrowUpward, if (chat.isStreaming) "Queue message" else "Send", filled = chat.canSend, enabled = chat.canSend) {
                     if (Voice.isListening) Voice.stopListening()
                     scope.launch { chat.send() }
                 }
@@ -198,6 +208,37 @@ fun RoundButton(icon: ImageVector, description: String, outlined: Boolean = fals
         .let { if (outlined && !filled) it.border(1.dp, Theme.strokeStrong, CircleShape) else it }
         .clickable(enabled = enabled, onClick = onClick), contentAlignment = Alignment.Center) {
         Icon(icon, description, tint = fg, modifier = Modifier.size(18.dp))
+    }
+}
+
+/** "Send now" while messages are queued: stops this reply so the queue goes out right away. */
+@Composable
+private fun SendNowButton(onClick: () -> Unit) {
+    Row(Modifier.height(36.dp).clip(CircleShape).background(Theme.textPrimary).clickable(onClick = onClick)
+        .padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Default.ArrowUpward, "Stop this reply and send the queued messages now", tint = Theme.onPrimary, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(5.dp))
+        Text("Send now", color = Theme.onPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+/** Messages waiting to go out after the current reply; each can be removed before it's sent. */
+@Composable
+private fun QueuedList(chat: BotChat) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(if (chat.isStreaming) "Queued · sends when this reply ends" else "Queued",
+            color = Theme.textTertiary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        for (q in chat.queuedMessages) {
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Theme.surfaceRaised.copy(alpha = 0.6f))
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Default.Schedule, null, tint = Theme.textSecondary, modifier = Modifier.size(14.dp))
+                Text(q.preview, color = Theme.textSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f))
+                Icon(Icons.Default.Close, "Remove queued message", tint = Theme.textSecondary,
+                    modifier = Modifier.size(16.dp).clickable { chat.removeQueued(q.id) })
+            }
+        }
     }
 }
 

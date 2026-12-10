@@ -326,6 +326,7 @@ private struct MessageList: View {
             }
             .refreshable { await chat.attach() }
             .environment(\.mediaSource, chat.machine.map { MediaSource(machine: $0, profile: chat.bot.name) })
+            .environment(\.collapseThinking, chat.typingMidTurn)
         }
     }
 }
