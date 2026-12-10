@@ -103,7 +103,7 @@ final class BotChat: Identifiable {
             Log.chat("attach \(bot.name) resume=\(resumeID) runtime=\(runtimeID ?? "-") stored=\(storedID ?? "-") running=\(isStreaming)")
             // Always paint the stored history, even when a turn is in flight (the in-flight
             // turn isn't stored yet, so it's re-added below as a live placeholder).
-            if !wasStreaming { await reloadTranscript() }
+            if !wasStreaming || !isStreaming { await reloadTranscript() }
             if isStreaming, messages.last?.role != .assistant || messages.last?.isStreaming == false {
                 var m = ChatMessage(role: .assistant, text: ""); m.isStreaming = true
                 messages.append(m)
@@ -207,8 +207,12 @@ final class BotChat: Identifiable {
         if !keepMessages, let raw = snap["messages"]?.array {
             messages = ChatMessage.fromTranscript(raw)
         }
-        let running = snap["running"]?.bool ?? (snap["status"]?.string == "running")
-        if running {
+        if let running = snap["running"]?.bool ?? snap["status"]?.string.map({ $0 == "running" }) {
+            // The snapshot is authoritative: a reply that ended while we were disconnected
+            // (missed message.complete) must not leave the chat stuck "streaming".
+            isStreaming = running
+        }
+        if isStreaming {
             isStreaming = true
             if messages.last?.role != .assistant || messages.last?.isStreaming == false {
                 var m = ChatMessage(role: .assistant, text: ""); m.isStreaming = true
@@ -247,7 +251,16 @@ final class BotChat: Identifiable {
     /// Sends one message. `fromQueue` marks a queued message going out after the reply ended: the
     /// gateway then holds it if the turn is still winding down, instead of treating it as a correction.
     private func submit(text: String, files: [PendingAttachment], fromQueue: Bool = false) async {
-        guard let gateway else { return }
+        guard let gateway else {
+            // Claimed by drainQueueIfIdle but no connection: put it back and release the claim.
+            if fromQueue, let q = submittingQueued {
+                submittingQueued = nil
+                queuedBubblesAdded = false
+                queuedMessages.insert(q, at: 0)
+                isStreaming = false
+            }
+            return
+        }
         bannerError = nil
         Haptics.tap()
 
@@ -258,6 +271,10 @@ final class BotChat: Identifiable {
         placeholder.isStreaming = true
         messages.append(placeholder)
         isStreaming = true
+        if fromQueue {
+            submittingQueued = QueuedMessage(text: text, attachments: files)
+            queuedBubblesAdded = true
+        }
 
         do {
             let sid = try await ensureSession()
@@ -299,6 +316,8 @@ final class BotChat: Identifiable {
             let res = try await gateway.request("prompt.submit", params)
             if let g = res["execution_generation"]?.double { generation = Int(g) }
             Log.chat("submit ok: \(Log.brief(res))")
+            submittingQueued = nil
+            queuedBubblesAdded = false
         } catch {
             fail(error.localizedDescription)
         }
@@ -324,15 +343,32 @@ final class BotChat: Identifiable {
         if isStreaming { await stop() } else { drainQueueIfIdle() }
     }
 
+    /// True while a queued message is being submitted (claimed by drainQueueIfIdle).
+    @ObservationIgnored private var queueSubmitting = false
+    /// The queued message currently being submitted, so a failed submit can put it back.
+    @ObservationIgnored private var submittingQueued: QueuedMessage?
+    /// Whether that queued message's optimistic user + reply bubbles are in `messages`.
+    @ObservationIgnored private var queuedBubblesAdded = false
+
     func removeQueued(_ id: QueuedMessage.ID) {
         queuedMessages.removeAll { $0.id == id }
     }
 
     /// Sends the oldest queued message once nothing is streaming. The next one waits for that reply.
     private func drainQueueIfIdle() {
-        guard !isStreaming, !isLoading, !queuedMessages.isEmpty else { return }
+        // isLoading is only set while the first attach paints an empty chat; don't wait for it.
+        guard !isStreaming, !queueSubmitting, !queuedMessages.isEmpty else { return }
+        guard gateway?.state == .ready else { return }   // stays queued until we reconnect
+        // Claim the turn now: the submit below starts in a new task, and a second drain
+        // (turn end + reconnect) must not send the next queued message in the meantime.
+        isStreaming = true
+        queueSubmitting = true
+        submittingQueued = queuedMessages.first
         let next = queuedMessages.removeFirst()
-        Task { await submit(text: next.text, files: next.attachments, fromQueue: true) }
+        Task {
+            await submit(text: next.text, files: next.attachments, fromQueue: true)
+            queueSubmitting = false
+        }
     }
 
     func regenerateLast() async {
@@ -587,6 +623,18 @@ final class BotChat: Identifiable {
         isStreaming = false
         statusLine = nil
         Haptics.warning()
+        if let q = submittingQueued {
+            // A queued message that couldn't be sent goes back to the front of the queue
+            // instead of being lost, and its optimistic bubbles are removed. It waits for
+            // "Send now" or the next reply to end, so a failing connection isn't retried in a loop.
+            submittingQueued = nil
+            queuedMessages.insert(q, at: 0)
+            if queuedBubblesAdded, let i = messages.lastIndex(where: { $0.role == .user }) { messages.removeSubrange(i...) }
+            queuedBubblesAdded = false
+        } else {
+            // The reply ended with an error: still send what was queued after it.
+            drainQueueIfIdle()
+        }
     }
 
     private func mutateLast(_ f: (inout ChatMessage) -> Void) {

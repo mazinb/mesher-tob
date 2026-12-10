@@ -96,7 +96,7 @@ struct Composer: View {
                         .frame(height: 36)
                         .background(Theme.textPrimary, in: Capsule())
                     }
-                    .accessibilityLabel("Stop this reply and send the queued messages now")
+                    .accessibilityLabel(chat.isStreaming ? "Stop this reply and send the queued messages now" : "Send queued messages now")
                 } else if chat.isStreaming && draftEmpty {
                     Button { Task { await chat.stop() } } label: {
                         Image(systemName: "stop.fill")

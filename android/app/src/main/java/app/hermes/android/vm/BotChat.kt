@@ -113,7 +113,7 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
             val snap = gw.request("session.resume", params)
             adopt(snap, keepMessages = true)
             Log.chat("attach ${bot.name} resume=$resumeID runtime=$runtimeID stored=$storedID running=$isStreaming")
-            if (!wasStreaming) reloadTranscript()
+            if (!wasStreaming || !isStreaming) reloadTranscript()
             ensureLivePlaceholder()
             drainQueueIfIdle()   // the reply may have ended while we were disconnected
         } catch (e: Exception) {
@@ -205,8 +205,10 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
         snap["info"]["model"].str?.takeIf { it.isNotEmpty() }?.let { modelLabel = it }
         if (isSideChat) (snap["info"]["title"].str ?: snap["title"].str)?.takeIf { it.isNotEmpty() }?.let { title = it }
         if (!keepMessages) snap["messages"].arr?.let { messages = ChatMessage.fromTranscript(it) }
-        val running = snap["running"].bool ?: (snap["status"].str == "running")
-        if (running) { isStreaming = true; ensureLivePlaceholder() }
+        // The snapshot is authoritative: a reply that ended while we were disconnected
+        // (missed message.complete) must not leave the chat stuck "streaming".
+        (snap["running"].bool ?: snap["status"].str?.let { it == "running" })?.let { isStreaming = it }
+        if (isStreaming) ensureLivePlaceholder()
         for (p in snap["prompts"].arr.orEmpty()) {
             val pid = p["prompt_id"].str ?: newId()
             val gen = p["execution_generation"].dbl?.toInt()
@@ -237,13 +239,27 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
      * then holds it if the turn is still winding down, instead of treating it as a correction.
      */
     private suspend fun submit(text: String, files: List<PendingAttachment>, fromQueue: Boolean = false) {
-        val gw = gateway ?: return
+        val gw = gateway ?: run {
+            // Claimed by drainQueueIfIdle but no connection: put it back and release the claim.
+            val q = submittingQueued
+            if (fromQueue && q != null) {
+                submittingQueued = null
+                queuedBubblesAdded = false
+                queuedMessages = listOf(q) + queuedMessages
+                isStreaming = false
+            }
+            return
+        }
         bannerError = null
         Haptics.tap()
 
         messages = messages + ChatMessage(role = Role.USER, text = text, attachments = files.map { it.filename }) +
             ChatMessage(role = Role.ASSISTANT, text = "", isStreaming = true)
         isStreaming = true
+        if (fromQueue) {
+            submittingQueued = QueuedMessage(text, files)
+            queuedBubblesAdded = true
+        }
 
         try {
             val sid = ensureSession()
@@ -276,6 +292,8 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
             Log.chat("submit -> runtime=$sid stored=$storedID canonical=$canonical queued=$fromQueue")
             val res = gw.request("prompt.submit", params)
             res["execution_generation"].dbl?.let { generation = it.toInt() }
+            submittingQueued = null
+            queuedBubblesAdded = false
         } catch (e: Exception) {
             fail(e.message ?: "Couldn't send")
         }
@@ -306,11 +324,27 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
     }
 
     /** Sends the oldest queued message once nothing is streaming. The next one waits for that reply. */
+    /** True while a queued message is being submitted (claimed by drainQueueIfIdle). */
+    private var queueSubmitting = false
+    /** The queued message currently being submitted, so a failed submit can put it back. */
+    private var submittingQueued: QueuedMessage? = null
+    /** Whether that queued message's optimistic user + reply bubbles are in `messages`. */
+    private var queuedBubblesAdded = false
+
     private fun drainQueueIfIdle() {
-        if (isStreaming || isLoading || queuedMessages.isEmpty()) return
+        // isLoading is only set while the first attach paints an empty chat; don't wait for it.
+        if (isStreaming || queueSubmitting || queuedMessages.isEmpty()) return
+        if (gateway?.state != GatewayClient.State.Ready) return   // stays queued until we reconnect
+        // Claim the turn now: the submit below starts in a new coroutine, and a second drain
+        // (turn end + reconnect) must not send the next queued message in the meantime.
+        isStreaming = true
+        queueSubmitting = true
+        submittingQueued = queuedMessages.first()
         val next = queuedMessages.first()
         queuedMessages = queuedMessages.drop(1)
-        AppScope.launch { submit(next.text, next.attachments, fromQueue = true) }
+        AppScope.launch {
+            try { submit(next.text, next.attachments, fromQueue = true) } finally { queueSubmitting = false }
+        }
     }
 
     suspend fun regenerateLast() {
@@ -550,6 +584,20 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
         isStreaming = false
         statusLine = null
         Haptics.warning()
+        val q = submittingQueued
+        if (q != null) {
+            // A queued message that couldn't be sent goes back to the front of the queue
+            // instead of being lost, and its optimistic bubbles are removed. It waits for
+            // "Send now" or the next reply to end, so a failing connection isn't retried in a loop.
+            submittingQueued = null
+            queuedMessages = listOf(q) + queuedMessages
+            val i = messages.indexOfLast { it.role == Role.USER }
+            if (queuedBubblesAdded && i >= 0) messages = messages.take(i)
+            queuedBubblesAdded = false
+        } else {
+            // The reply ended with an error: still send what was queued after it.
+            drainQueueIfIdle()
+        }
     }
 
     private fun mutateLast(f: (ChatMessage) -> ChatMessage) {

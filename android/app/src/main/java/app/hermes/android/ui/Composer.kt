@@ -55,6 +55,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -186,7 +188,7 @@ fun Composer(chat: BotChat, onModelTap: () -> Unit) {
             // Mid-reply: nothing typed → Stop (or "Send now" if messages are queued);
             // something typed → Send, which queues it for when the reply ends.
             when {
-                draftEmpty && chat.queuedMessages.isNotEmpty() -> SendNowButton { scope.launch { chat.sendQueuedNow() } }
+                draftEmpty && chat.queuedMessages.isNotEmpty() -> SendNowButton(chat.isStreaming) { scope.launch { chat.sendQueuedNow() } }
                 chat.isStreaming && draftEmpty -> RoundButton(Icons.Default.Stop, "Stop", filled = true) { scope.launch { chat.stop() } }
                 draftEmpty && !Voice.isListening -> RoundButton(Icons.Default.GraphicEq, "Start voice conversation", filled = true) {
                     scope.launch { chat.toggleConversation() }
@@ -213,10 +215,12 @@ fun RoundButton(icon: ImageVector, description: String, outlined: Boolean = fals
 
 /** "Send now" while messages are queued: stops this reply so the queue goes out right away. */
 @Composable
-private fun SendNowButton(onClick: () -> Unit) {
+private fun SendNowButton(streaming: Boolean, onClick: () -> Unit) {
+    val label = if (streaming) "Stop this reply and send the queued messages now" else "Send queued messages now"
     Row(Modifier.height(36.dp).clip(CircleShape).background(Theme.textPrimary).clickable(onClick = onClick)
+        .semantics { contentDescription = label }
         .padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Default.ArrowUpward, "Stop this reply and send the queued messages now", tint = Theme.onPrimary, modifier = Modifier.size(16.dp))
+        Icon(Icons.Default.ArrowUpward, null, tint = Theme.onPrimary, modifier = Modifier.size(16.dp))
         Spacer(Modifier.width(5.dp))
         Text("Send now", color = Theme.onPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
     }
