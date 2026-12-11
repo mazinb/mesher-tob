@@ -50,6 +50,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -165,7 +166,8 @@ private fun BottomStack(chat: BotChat, bot: Bot) {
             if (a.isPaymentFill) PaymentConfirmCard(a) { c -> AppScope.launch { chat.answerApproval(c) } }
             else ApprovalCard(a) { c -> AppScope.launch { chat.answerApproval(c) } }
         }
-        chat.pendingClarify?.let { c -> ClarifyCard(c) { ans -> AppScope.launch { chat.answerClarify(ans) } } }
+        chat.pendingClarify?.let { c -> key(c.id) { ClarifyCard(c) { ans -> AppScope.launch { chat.answerClarify(ans) } } } }
+        chat.clarifyReceipt?.let { r -> if (chat.pendingClarify == null) ClarifyReceiptCard(r) }
         chat.statusLine?.let { s ->
             Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Spinner(12.dp); Spacer(Modifier.width(8.dp))
@@ -254,7 +256,8 @@ private fun MessageList(chat: BotChat) {
     }
 
     val media = remember(chat) { chat.machine?.let { MediaSource(it, chat.bot.name) } }
-    CompositionLocalProvider(LocalMediaSource provides media, LocalCollapseThinking provides chat.typingMidTurn) {
+    CompositionLocalProvider(LocalMediaSource provides media, LocalCollapseThinking provides chat.typingMidTurn,
+        LocalClarify provides ClarifyContext(chat.pendingClarify != null) { t -> scope.launch { chat.send(t) } }) {
     PullToRefreshBox(isRefreshing = refreshing, onRefresh = { scope.launch { refreshing = true; chat.attach(); refreshing = false } },
         modifier = Modifier.fillMaxSize()) {
         LazyColumn(state = state, modifier = Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {

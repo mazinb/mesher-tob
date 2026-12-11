@@ -18,6 +18,7 @@ import app.hermes.android.model.Bot
 import app.hermes.android.model.ChatMessage
 import app.hermes.android.model.PendingApproval
 import app.hermes.android.model.PendingAttachment
+import app.hermes.android.model.ClarifyReceipt
 import app.hermes.android.model.PendingClarify
 import app.hermes.android.model.Role
 import app.hermes.android.model.SecureRequest
@@ -62,6 +63,10 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
     var bannerError by mutableStateOf<String?>(null)
     var pendingApproval by mutableStateOf<PendingApproval?>(null)
     var pendingClarify by mutableStateOf<PendingClarify?>(null)
+    /** The answer the user just gave to a clarify card, shown until the turn moves on. */
+    var clarifyReceipt by mutableStateOf<ClarifyReceipt?>(null)
+    /** Server requests we already answered, so a resume snapshot taken before the gateway settled them can't bring the card back. */
+    private val answeredRequests = mutableSetOf<String>()
     var secureRequest by mutableStateOf<SecureRequest?>(null)
     var modelLabel by mutableStateOf(bot.model ?: "Default model")
 
@@ -215,6 +220,26 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
             if (p["kind"].str == "clarify") pendingClarify = PendingClarify.from(pid, p, null, gen)
             else pendingApproval = PendingApproval.from(pid, p, null, gen)
         }
+        // Server→client requests (approval, clarify) still unanswered. The gateway doesn't resend the request
+        // frame to a client that reconnects: it lists them here, and the client has to show them again.
+        // Without this the agent sits parked on the question until its timeout.
+        for (r in snap["open_requests"].arr.orEmpty()) {
+            val method = r["method"].str
+            val id = r["id"] ?: continue
+            if (method != "clarify" && method != "approval") continue
+            val rid = id.str ?: newId()
+            val params = r["params"] ?: continue
+            if (rid in answeredRequests) continue
+            if (method == "clarify") {
+                if (pendingClarify?.id == rid) continue
+                clarifyReceipt = null
+                pendingClarify = PendingClarify.from(rid, params, id, null)
+            } else {
+                val aid = params["request_id"].str ?: rid
+                if (pendingApproval?.id == aid) continue
+                pendingApproval = PendingApproval.from(aid, params, id, null)
+            }
+        }
     }
 
     // Sending
@@ -225,6 +250,16 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
         val files = attachments
         draft = ""
         attachments = emptyList()
+        pendingClarify?.let { c ->
+            // A parked question owns the turn: the agent is blocked on it, so a message queued behind it would
+            // only go out after the question times out. Typing is a custom answer to a single question;
+            // anything else (several questions, a file) skips it first.
+            if (c.questions.size == 1 && files.isEmpty() && text.isNotEmpty()) {
+                answerClarify(mapOf(c.questions[0].qid to text))
+                return
+            }
+            answerClarify(emptyMap())
+        }
         if (isStreaming) {
             // Mid-reply: queue it. It goes out when this reply ends, or now via "Send now".
             queuedMessages = queuedMessages + QueuedMessage(text, files)
@@ -464,6 +499,7 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
                 Haptics.warning()
             }
             "clarify.request" -> {
+                clarifyReceipt = null
                 pendingClarify = PendingClarify.from(p["prompt_id"].str ?: newId(), p, null, event.generation ?: generation)
                 Haptics.warning()
             }
@@ -496,6 +532,7 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
         if (req.method == "approval") {
             pendingApproval = PendingApproval.from(req.params["request_id"].str ?: rid, req.params, req.id, null)
         } else {
+            clarifyReceipt = null
             pendingClarify = PendingClarify.from(rid, req.params, req.id, null)
         }
         Haptics.warning()
@@ -529,6 +566,9 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
         val gw = gateway ?: return
         val sid = runtimeID ?: return
         pendingClarify = null
+        answeredRequests.add(c.id)
+        // An empty set is "skip": nothing to show back.
+        clarifyReceipt = if (answers.isEmpty()) null else ClarifyReceipt(c.questions, answers)
         c.rpcID?.let { gw.respond(it, mapOf("answers" to answers, "outcome" to "submitted")); return }
         try {
             gw.request("clarify.respond", mapOf("session_id" to sid, "profile" to bot.name, "prompt_id" to c.id,
@@ -574,6 +614,7 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
     // Helpers
 
     private fun finishTurn() {
+        clarifyReceipt = null
         isStreaming = false
         statusLine = null
         mutateLast { it.copy(isStreaming = false) }

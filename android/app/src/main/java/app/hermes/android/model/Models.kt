@@ -5,6 +5,7 @@ import app.hermes.android.core.bool
 import app.hermes.android.core.dbl
 import app.hermes.android.core.get
 import app.hermes.android.core.messageText
+import app.hermes.android.core.obj
 import app.hermes.android.core.newId
 import app.hermes.android.core.parseJson
 import app.hermes.android.core.str
@@ -433,16 +434,72 @@ class SecureRequest(val kind: SecureKind, val rpcID: JsonElement) {
     }
 }
 
-data class ClarifyQuestion(val qid: String, val text: String, val choices: List<String>)
+/** [multi]: "pick any" — the answer is a JSON array of the picked choices. */
+data class ClarifyQuestion(val qid: String, val text: String, val choices: List<String>, val multi: Boolean = false)
 
-data class PendingClarify(val id: String, val questions: List<ClarifyQuestion>, val rpcID: JsonElement?, val generation: Int?) {
+/** [locked]: answers the gateway already accepted (only on a reconnect replay), by qid. */
+data class PendingClarify(
+    val id: String, val questions: List<ClarifyQuestion>, val rpcID: JsonElement?, val generation: Int?,
+    val locked: Map<String, String> = emptyMap(),
+) {
     companion object {
         fun from(promptID: String, p: JsonElement, rpcID: JsonElement?, generation: Int?): PendingClarify {
             val qs = p["questions"].arr
-            val questions = if (!qs.isNullOrEmpty()) qs.map {
-                ClarifyQuestion(it["qid"].str ?: promptID, it["question"].str ?: "", it["choices"].arr.orEmpty().mapNotNull { c -> c.str })
+            val questions = if (!qs.isNullOrEmpty()) qs.mapIndexed { i, q ->
+                ClarifyQuestion(q["qid"].str ?: "q$i", q["question"].str ?: "", q["choices"].arr.orEmpty().mapNotNull { c -> c.str },
+                    q["multi_select"].bool == true)
             } else listOf(ClarifyQuestion(promptID, p["question"].str ?: "", p["choices"].arr.orEmpty().mapNotNull { it.str }))
-            return PendingClarify(promptID, questions, rpcID, generation)
+            val locked = p["answers"].obj.orEmpty().mapNotNull { (k, v) -> v.str?.takeIf { it.isNotEmpty() }?.let { k to it } }.toMap()
+            return PendingClarify(promptID, questions, rpcID, generation, locked)
+        }
+    }
+}
+
+/** What the user just answered, shown for a moment while the agent carries on. */
+data class ClarifyReceipt(val questions: List<ClarifyQuestion>, val answers: Map<String, String>, val id: String = newId())
+
+/**
+ * A clarify tool call as it sits in the transcript: the questions from its stored input and, once the
+ * user has answered, what they said (the tool result). Null while the input isn't valid JSON yet (cut
+ * off or still arriving), so the caller shows the plain tool row instead.
+ */
+data class ClarifyForm(val items: List<Item>, val settled: Boolean) {
+    data class Item(
+        val text: String, val choices: List<String>, val multi: Boolean,
+        val status: String? = null, val answers: List<String> = emptyList(),
+    )
+
+    companion object {
+        fun parse(args: String, result: String): ClarifyForm? {
+            val root = parseJson(args) ?: return null
+            val qs = root["questions"].arr?.takeIf { it.isNotEmpty() } ?: return null
+            var items = qs.map { q ->
+                val text = q["question"].str?.trim().orEmpty()
+                if (text.isEmpty()) return null
+                val choices = q["choices"].arr.orEmpty().mapNotNull { it.str?.trim() }.filter { it.isNotEmpty() }
+                Item(text, choices, q["multi_select"].bool == true && choices.isNotEmpty())
+            }
+            var settled = false
+            val responses = if (result.isEmpty()) null else parseJson(result)["responses"].arr
+            if (responses != null) {
+                settled = true
+                items = items.mapIndexed { i, item ->
+                    val r = responses.getOrNull(i) ?: return@mapIndexed item
+                    val ur = r["user_response"]
+                    val list = ur.arr?.mapNotNull { it.str } ?: listOfNotNull(ur.str)
+                    item.copy(status = r["status"].str, answers = list)
+                }
+            } else if (result.isNotEmpty()) settled = true
+            return ClarifyForm(items, settled)
+        }
+
+        /** One answer as the gateway stores it: a plain string, or a JSON array for "pick any". */
+        fun encodeList(list: List<String>): String =
+            list.joinToString(",", "[", "]") { "\"" + it.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\"" }
+
+        fun answerList(raw: String): List<String> {
+            if (raw.startsWith("[")) parseJson(raw)?.arr?.let { a -> return a.mapNotNull { it.str } }
+            return if (raw.isEmpty()) emptyList() else listOf(raw)
         }
     }
 }

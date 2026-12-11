@@ -139,6 +139,11 @@ struct BotChatView: View {
             }
             if let c = chat.pendingClarify {
                 ClarifyCard(clarify: c) { answers in Task { await chat.answerClarify(answers) } }
+                    .id(c.id)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if let r = chat.clarifyReceipt, chat.pendingClarify == nil {
+                ClarifyReceiptCard(receipt: r)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             if let status = chat.statusLine {
@@ -160,6 +165,7 @@ struct BotChatView: View {
         .frame(maxWidth: Theme.maxContentWidth)
         .animation(.snappy, value: chat.pendingApproval)
         .animation(.snappy, value: chat.pendingClarify)
+        .animation(.snappy, value: chat.clarifyReceipt)
         .animation(.snappy, value: chat.statusLine)
         .animation(.snappy, value: voice.conversationMode)
     }
@@ -293,7 +299,9 @@ private struct MessageList: View {
                         .buttonStyle(.plain)
                     }
                     ForEach(chat.messages) { m in
-                        MessageRow(message: m, isLast: m.id == chat.messages.last?.id) {
+                        MessageRow(message: m, isLast: m.id == chat.messages.last?.id,
+                                   clarify: ClarifyContext(pending: chat.pendingClarify != nil,
+                                                           reply: { t in Task { await chat.send(t) } })) {
                             Task { await chat.regenerateLast() }
                         }
                         .id(m.id)

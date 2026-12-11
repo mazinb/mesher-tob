@@ -487,26 +487,97 @@ struct PendingClarify: Identifiable, Hashable {
         let qid: String
         let text: String
         let choices: [String]
+        /// "Pick any": the answer is a JSON array of the picked choices.
+        var multi = false
     }
 
     let id: String
     let questions: [Question]
+    /// Answers the gateway already locked (only on a reconnect replay), by qid.
+    let locked: [String: String]
     let rpcID: JSONValue?
     let generation: Int?
 
     init(promptID: String, params: JSONValue, rpcID: JSONValue?, generation: Int?) {
         id = promptID
         if let qs = params["questions"]?.array, !qs.isEmpty {
-            questions = qs.map {
-                Question(qid: $0["qid"]?.string ?? promptID, text: $0["question"]?.string ?? "",
-                         choices: ($0["choices"]?.array ?? []).compactMap(\.string))
+            questions = qs.enumerated().map { i, q in
+                Question(qid: q["qid"]?.string ?? "q\(i)", text: q["question"]?.string ?? "",
+                         choices: (q["choices"]?.array ?? []).compactMap(\.string),
+                         multi: q["multi_select"]?.bool == true)
             }
         } else {
             questions = [Question(qid: promptID, text: params["question"]?.string ?? "",
                                   choices: (params["choices"]?.array ?? []).compactMap(\.string))]
         }
+        var l: [String: String] = [:]
+        if case .object(let o)? = params["answers"] {
+            for (k, v) in o { if let s = v.string, !s.isEmpty { l[k] = s } }
+        }
+        locked = l
         self.rpcID = rpcID
         self.generation = generation
+    }
+}
+
+/// What the user just answered, shown for a moment while the agent carries on.
+struct ClarifyReceipt: Identifiable, Hashable {
+    let id = UUID()
+    let questions: [PendingClarify.Question]
+    let answers: [String: String]
+}
+
+/// A clarify tool call as it sits in the transcript: the questions from its stored input and, once
+/// the user has answered, what they said (the tool result). Nil while the input isn't valid JSON
+/// yet (cut off or still arriving), so the caller shows the plain tool row instead.
+struct ClarifyForm: Equatable {
+    struct Item: Equatable {
+        var text: String
+        var choices: [String]
+        var multi: Bool
+        var status: String? = nil          // answered / skipped / unanswered, once settled
+        var answers: [String] = []
+    }
+
+    var items: [Item]
+    var settled: Bool
+
+    static func parse(args: String, result: String) -> ClarifyForm? {
+        guard let data = args.data(using: .utf8),
+              let root = try? JSONDecoder().decode(JSONValue.self, from: data),
+              let qs = root["questions"]?.array, !qs.isEmpty else { return nil }
+        var items: [Item] = []
+        for q in qs {
+            let text = (q["question"]?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return nil }
+            let choices = (q["choices"]?.array ?? []).compactMap(\.string)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            items.append(Item(text: text, choices: choices, multi: q["multi_select"]?.bool == true && !choices.isEmpty))
+        }
+        var settled = false
+        if let rd = result.data(using: .utf8), let r = try? JSONDecoder().decode(JSONValue.self, from: rd),
+           let responses = r["responses"]?.array {
+            settled = true
+            for (i, resp) in responses.enumerated() where i < items.count {
+                items[i].status = resp["status"]?.string
+                if let list = resp["user_response"]?.array { items[i].answers = list.compactMap(\.string) }
+                else if let s = resp["user_response"]?.string { items[i].answers = [s] }
+            }
+        } else if !result.isEmpty {
+            settled = true
+        }
+        return ClarifyForm(items: items, settled: settled)
+    }
+
+    /// One answer as the gateway stores it: a plain string, or a JSON array for "pick any".
+    static func encodeList(_ list: [String]) -> String {
+        guard let d = try? JSONEncoder().encode(list) else { return list.joined(separator: ", ") }
+        return String(decoding: d, as: UTF8.self)
+    }
+
+    static func answerList(_ raw: String) -> [String] {
+        if raw.hasPrefix("["), let d = raw.data(using: .utf8), let l = try? JSONDecoder().decode([String].self, from: d) { return l }
+        return raw.isEmpty ? [] : [raw]
     }
 }
 
