@@ -29,6 +29,8 @@ final class BotChat: Identifiable {
     var pendingClarify: PendingClarify?
     var secureRequest: SecureRequest?
     var modelLabel: String
+    /// The chat's working folder on the machine (relative file paths in tool calls start here).
+    var workspaceDir: String?
 
     var draft = ""
     /// Bumped on every send, so a dictation result that arrives late can't refill the box.
@@ -205,6 +207,7 @@ final class BotChat: Identifiable {
         storedID = snap["stored_session_id"]?.string ?? snap["info"]?["stored_session_id"]?.string ?? storedID
         if let g = snap["execution_generation"]?.double { generation = Int(g) }
         if let m = snap["info"]?["model"]?.string, !m.isEmpty { modelLabel = m }
+        if let c = snap["info"]?["cwd"]?.string, !c.isEmpty { workspaceDir = c }
         if isSideChat, let t = snap["info"]?["title"]?.string ?? snap["title"]?.string, !t.isEmpty { title = t }
         if !keepMessages, let raw = snap["messages"]?.array {
             messages = ChatMessage.fromTranscript(raw)
@@ -482,8 +485,10 @@ final class BotChat: Identifiable {
             guard name != "clarify" else { return }
             mutateLast { m in
                 if let s = m.thinkingStartedAt, m.thinkingDuration == nil { m.thinkingDuration = Date().timeIntervalSince(s) }
+                // `args` is the full call (the gateway sends it since the desktop shows it while the tool runs).
                 m.tools.append(ToolActivity(id: p["tool_id"]?.string ?? UUID().uuidString, name: name,
-                                            preview: p["preview"]?.string ?? p["context"]?.string ?? "", done: false))
+                                            preview: p["preview"]?.string ?? p["context"]?.string ?? "", done: false,
+                                            args: p["args"].map { ChatMessage.jsonString($0) } ?? ""))
             }
             statusLine = "Using \(Self.friendlyToolName(name))…"
         case "tool.complete":

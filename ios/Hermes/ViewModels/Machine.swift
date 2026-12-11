@@ -542,6 +542,48 @@ final class Machine: Identifiable {
         guard (200..<300).contains(code) else { throw httpError(data, code) }
     }
 
+    // MARK: Text files (markdown artifacts), via the same Webapp file API
+
+    struct TextFile {
+        let text: String
+        let path: String
+        /// Only the first 512 KB came back: saving it would cut the file, so editing is off.
+        let truncated: Bool
+        let binary: Bool
+    }
+
+    /// `GET /api/fs/read-text`: always fresh (no cache), so an artifact shows what's on disk now.
+    func readText(path: String, profile: String) async throws -> TextFile {
+        var comps = URLComponents(url: url.appendingPathComponent("api/fs/read-text"), resolvingAgainstBaseURL: false)!
+        comps.queryItems = [.init(name: "path", value: path), .init(name: "profile", value: profile)]
+        guard let u = comps.url else { throw GatewayClient.RPCError(code: -1, message: "Bad file path") }
+        let (data, code) = try await http(URLRequest(url: u))
+        guard (200..<300).contains(code) else {
+            if code == 404 { throw GatewayClient.RPCError(code: code, message: "The file isn't on the machine any more.") }
+            if code == 413 { throw GatewayClient.RPCError(code: code, message: "The file is too big to open on the phone.") }
+            throw httpError(data, code)
+        }
+        let j = (try? JSONDecoder().decode(JSONValue.self, from: data)) ?? .null
+        return TextFile(text: j["text"]?.string ?? "", path: j["path"]?.string ?? path,
+                        truncated: j["truncated"]?.bool == true, binary: j["binary"]?.bool == true)
+    }
+
+    /// `POST /api/fs/write-text`: replaces the file atomically (the Webapp's spot editor).
+    func writeText(path: String, text: String, profile: String) async throws {
+        var comps = URLComponents(url: url.appendingPathComponent("api/fs/write-text"), resolvingAgainstBaseURL: false)!
+        comps.queryItems = [.init(name: "profile", value: profile)]
+        var req = URLRequest(url: comps.url!)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["path": path, "content": text])
+        let (data, code) = try await http(req)
+        guard (200..<300).contains(code) else {
+            if code == 413 { throw GatewayClient.RPCError(code: code, message: "That's too much text to save (8 MB max).") }
+            throw httpError(data, code)
+        }
+        fileCache.removeObject(forKey: "\(profile)|\(path)" as NSString)
+    }
+
     private func memoryPath(_ file: String, _ bot: Bot) -> String {
         (bot.path.isEmpty ? "~/.hermes" : bot.path) + "/memories/" + file
     }

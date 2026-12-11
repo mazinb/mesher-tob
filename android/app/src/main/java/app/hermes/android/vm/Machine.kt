@@ -518,6 +518,38 @@ class Machine(saved: SavedMachine) {
         if (code !in 200..299) throw httpError(body, code)
     }
 
+    // Text files (markdown artifacts), via the same Webapp file API
+
+    /** [truncated]: only the first 512 KB came back, so saving it would cut the file (editing is off). */
+    data class TextFile(val text: String, val path: String, val truncated: Boolean, val binary: Boolean)
+
+    /** `GET /api/fs/read-text`: always fresh (no cache), so an artifact shows what's on disk now. */
+    suspend fun readText(path: String, profile: String): TextFile {
+        val u = "${url.trimEnd('/')}/api/fs/read-text".toHttpUrlOrNull()!!.newBuilder()
+            .addQueryParameter("path", path).addQueryParameter("profile", profile).build()
+        val (body, code) = http(Request.Builder().url(u))
+        if (code !in 200..299) {
+            throw when (code) {
+                404 -> RpcError(code, "The file isn't on the machine any more.")
+                413 -> RpcError(code, "The file is too big to open on the phone.")
+                else -> httpError(body, code)
+            }
+        }
+        val j = parseJson(body)
+        return TextFile(j["text"].str ?: "", j["path"].str ?: path, j["truncated"].bool == true, j["binary"].bool == true)
+    }
+
+    /** `POST /api/fs/write-text`: replaces the file atomically (the Webapp's spot editor). */
+    suspend fun writeText(path: String, text: String, profile: String) {
+        val u = "${url.trimEnd('/')}/api/fs/write-text".toHttpUrlOrNull()!!.newBuilder().addQueryParameter("profile", profile).build()
+        val payload = toJson(mapOf("path" to path, "content" to text)).toString()
+        val (body, code) = http(Request.Builder().url(u).post(payload.toRequestBody("application/json".toMediaType())))
+        if (code !in 200..299) {
+            throw if (code == 413) RpcError(code, "That's too much text to save (8 MB max).") else httpError(body, code)
+        }
+        fileCache.remove("$profile|$path")
+    }
+
     private fun memoryPath(file: String, bot: Bot) = (bot.path.ifEmpty { "~/.hermes" }) + "/memories/" + file
 
     /** Sends a REST request with this machine's bearer token. Returns (body, status). */

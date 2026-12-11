@@ -44,8 +44,18 @@ enum MediaRefs {
 struct MediaSource {
     let machine: Machine
     let profile: String
+    /// The chat's working folder, for tool paths that are relative.
+    var cwd: String? = nil
 
     func data(_ path: String) async throws -> Data { try await machine.fileData(path: path, profile: profile) }
+
+    func resolve(_ path: String) -> String { MarkdownArtifact.resolve(path, cwd: cwd) }
+    func readText(_ path: String) async throws -> Machine.TextFile {
+        try await machine.readText(path: resolve(path), profile: profile)
+    }
+    func writeText(_ path: String, _ text: String) async throws {
+        try await machine.writeText(path: resolve(path), text: text, profile: profile)
+    }
 }
 
 private struct MediaSourceKey: EnvironmentKey { static let defaultValue: MediaSource? = nil }
@@ -113,9 +123,13 @@ private struct FileCard: View {
     @State private var busy = false
     @State private var error: String?
     @State private var previewURL: URL?
+    @State private var showMarkdown = false
 
     var body: some View {
-        Button { Task { await open() } } label: {
+        Button {
+            // Markdown opens in the app's own preview / editor; anything else goes to the share sheet.
+            if MarkdownArtifact.isMarkdown(path) { showMarkdown = true } else { Task { await open() } }
+        } label: {
             HStack(spacing: 12) {
                 Image(systemName: icon).font(.title3).foregroundStyle(Theme.textSecondary).frame(width: 28)
                 VStack(alignment: .leading, spacing: 2) {
@@ -133,6 +147,7 @@ private struct FileCard: View {
         .buttonStyle(.plain)
         .disabled(busy)
         .sheet(item: $previewURL) { url in ShareSheet(items: [url]) }
+        .fullScreenCover(isPresented: $showMarkdown) { MarkdownArtifactView(path: path, source: source) }
     }
 
     private var icon: String {
@@ -205,5 +220,220 @@ private struct ImageViewer: View {
             .sheet(isPresented: $share) { ShareSheet(items: [image]) }
         }
         .preferredColorScheme(.dark)
+    }
+}
+
+// MARK: - Markdown artifacts
+
+/// A markdown file the agent wrote or edited, under the tool steps: name, path, first lines, Open.
+struct MarkdownArtifactCard: View {
+    let artifact: MarkdownArtifact
+    @Environment(\.mediaSource) private var source
+    @State private var open = false
+
+    var body: some View {
+        Button { Haptics.tap(); open = true } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 12) {
+                    Image(systemName: "doc.richtext").font(.title3).foregroundStyle(Theme.textSecondary).frame(width: 28)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(artifact.name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
+                        Text((artifact.edited ? "Edited · " : "Markdown · ") + artifact.path)
+                            .font(.caption).foregroundStyle(Theme.textTertiary)
+                            .lineLimit(1).truncationMode(.middle)
+                    }
+                    Spacer(minLength: 8)
+                    Text("Open")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(Theme.surfaceRaised, in: Capsule())
+                        .foregroundStyle(Theme.textPrimary)
+                }
+                if !artifact.preview.isEmpty {
+                    Text(artifact.preview)
+                        .font(.caption).foregroundStyle(Theme.textSecondary)
+                        .lineLimit(3)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                        .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+            }
+            .padding(12)
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.stroke))
+        }
+        .buttonStyle(.plain)
+        .disabled(source == nil)
+        .accessibilityLabel("Markdown file \(artifact.name). Open")
+        .fullScreenCover(isPresented: $open) {
+            if let source { MarkdownArtifactView(path: artifact.path, source: source) }
+        }
+    }
+}
+
+/// Full-screen preview of a markdown file on the machine, with an Edit mode that saves back.
+/// Always reads the file fresh on open (the agent may have changed it since the tool call).
+struct MarkdownArtifactView: View {
+    let path: String
+    let source: MediaSource
+    @Environment(\.dismiss) private var dismiss
+    @State private var original = ""
+    @State private var draft = ""
+    @State private var loaded = false
+    @State private var loadError: String?
+    @State private var truncated = false
+    @State private var editing = false
+    @State private var saving = false
+    @State private var toast: String?
+    @State private var toastIsError = false
+    @State private var confirmDiscard = false
+    @State private var confirmOverwrite = false
+
+    private var dirty: Bool { loaded && draft != original }
+    private var canEdit: Bool { loaded && !truncated }
+
+    var body: some View {
+        NavigationStack {
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Theme.background)
+                .navigationTitle(MediaRefs.name(path))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbarBackground(.visible, for: .navigationBar)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(dirty ? "Cancel" : "Done") { if dirty { confirmDiscard = true } else { dismiss() } }
+                    }
+                    ToolbarItem(placement: .principal) {
+                        Picker("Mode", selection: $editing) {
+                            Text("Preview").tag(false)
+                            Text("Edit").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(width: 170)
+                        .disabled(!canEdit)
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        if saving {
+                            ProgressView()
+                        } else {
+                            Button("Save") { Task { await save(force: false) } }
+                                .fontWeight(.semibold)
+                                .disabled(!dirty)
+                        }
+                    }
+                }
+                .overlay(alignment: .bottom) {
+                    if let toast {
+                        Text(toast)
+                            .font(.subheadline.weight(.medium))
+                            .padding(.horizontal, 16).padding(.vertical, 10)
+                            .background(toastIsError ? Theme.danger : Theme.textPrimary, in: Capsule())
+                            .foregroundStyle(toastIsError ? Color.white : Theme.onPrimary)
+                            .padding(.horizontal, 24).padding(.bottom, 24)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+                }
+        }
+        .interactiveDismissDisabled(dirty)
+        .task { await load() }
+        .confirmationDialog("Discard your changes?", isPresented: $confirmDiscard, titleVisibility: .visible) {
+            Button("Discard changes", role: .destructive) { dismiss() }
+            Button("Keep editing", role: .cancel) {}
+        }
+        .alert("The file changed on the machine", isPresented: $confirmOverwrite) {
+            Button("Overwrite", role: .destructive) { Task { await save(force: true) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("It was changed since you opened it (maybe by Hermes). Replace it with your version?")
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        if !loaded, let loadError {
+            VStack(spacing: 12) {
+                Image(systemName: "exclamationmark.triangle").font(.title2).foregroundStyle(Theme.textSecondary)
+                Text(loadError).font(.subheadline).foregroundStyle(Theme.textSecondary).multilineTextAlignment(.center)
+                pill("Try again", style: .secondary) { Task { await load() } }
+            }
+            .padding(32)
+        } else if !loaded {
+            ProgressView().tint(Theme.textSecondary)
+        } else if editing {
+            TextEditor(text: $draft)
+                .font(.system(.callout, design: .monospaced))
+                .foregroundStyle(Theme.textPrimary)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .scrollContentBackground(.hidden)
+                .padding(.horizontal, 12)
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(source.resolve(path))
+                        .font(.caption.monospaced()).foregroundStyle(Theme.textTertiary)
+                        .textSelection(.enabled)
+                    if truncated {
+                        Label("Only the first 512 KB is shown, so editing is off.", systemImage: "info.circle")
+                            .font(.caption).foregroundStyle(Theme.textSecondary)
+                    }
+                    if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text("This file is empty.").font(.subheadline).foregroundStyle(Theme.textTertiary)
+                    } else {
+                        MarkdownText(text: draft)
+                    }
+                }
+                .padding(18)
+                .frame(maxWidth: Theme.maxContentWidth, alignment: .leading)
+                .frame(maxWidth: .infinity)
+            }
+            .refreshable { if !dirty { await load() } }
+        }
+    }
+
+    private func load() async {
+        do {
+            let f = try await source.readText(path)
+            guard !f.binary else { loadError = "This doesn't look like a text file."; return }
+            let keepEdits = dirty
+            original = f.text
+            if !keepEdits { draft = f.text }
+            truncated = f.truncated
+            if truncated { editing = false }
+            loaded = true
+            loadError = nil
+        } catch {
+            if loaded { show(error.localizedDescription, isError: true) } else { loadError = error.localizedDescription }
+        }
+    }
+
+    private func save(force: Bool) async {
+        guard dirty, canEdit, !saving else { return }
+        saving = true
+        defer { saving = false }
+        do {
+            if !force {
+                // The server doesn't check for edits made meanwhile; the client does (re-read before save).
+                let now = try await source.readText(path)
+                if now.text != original { confirmOverwrite = true; return }
+            }
+            let text = draft
+            try await source.writeText(path, text)
+            original = text
+            Haptics.success()
+            show("Saved", isError: false)
+        } catch {
+            Haptics.warning()
+            show(error.localizedDescription, isError: true)
+        }
+    }
+
+    private func show(_ text: String, isError: Bool) {
+        toastIsError = isError
+        withAnimation(.snappy) { toast = text }
+        Task {
+            try? await Task.sleep(for: .seconds(isError ? 4 : 2))
+            withAnimation(.snappy) { if toast == text { toast = nil } }
+        }
     }
 }

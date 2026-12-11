@@ -104,6 +104,13 @@ private struct AssistantBlock: View {
             }
             if !message.tools.isEmpty {
                 ToolTimeline(tools: message.tools)
+                // Markdown files the agent wrote: outside the timeline so a collapsed list can't hide them.
+                let artifacts = MarkdownArtifact.collect(message.tools)
+                if !artifacts.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(artifacts) { MarkdownArtifactCard(artifact: $0) }
+                    }
+                }
             }
             if !message.text.isEmpty {
                 // While streaming, paths may be half-typed: files appear once the reply is complete.

@@ -27,6 +27,7 @@ import app.hermes.android.net.RpcError
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import java.lang.ref.WeakReference
 
 /** One bot's canonical "Bot Chat" (one per bot, titled "Bot Chat"), or an ordinary side chat. */
@@ -64,6 +65,8 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
     var pendingClarify by mutableStateOf<PendingClarify?>(null)
     var secureRequest by mutableStateOf<SecureRequest?>(null)
     var modelLabel by mutableStateOf(bot.model ?: "Default model")
+    /** The chat's working folder on the machine (relative file paths in tool calls start here). */
+    var workspaceDir by mutableStateOf<String?>(null)
 
     var draft by mutableStateOf("")
     var attachments by mutableStateOf<List<PendingAttachment>>(emptyList())
@@ -203,6 +206,7 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
         storedID = snap["stored_session_id"].str ?: snap["info"]["stored_session_id"].str ?: storedID
         snap["execution_generation"].dbl?.let { generation = it.toInt() }
         snap["info"]["model"].str?.takeIf { it.isNotEmpty() }?.let { modelLabel = it }
+        snap["info"]["cwd"].str?.takeIf { it.isNotEmpty() }?.let { workspaceDir = it }
         if (isSideChat) (snap["info"]["title"].str ?: snap["title"].str)?.takeIf { it.isNotEmpty() }?.let { title = it }
         if (!keepMessages) snap["messages"].arr?.let { messages = ChatMessage.fromTranscript(it) }
         // The snapshot is authoritative: a reply that ended while we were disconnected
@@ -454,7 +458,9 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
                 val now = System.currentTimeMillis()
                 mutateLast { m ->
                     m.copy(thinkingDuration = m.thinkingDuration ?: m.thinkingStartedAt?.let { now - it },
-                        tools = m.tools + ToolActivity(p["tool_id"].str ?: newId(), name, p["preview"].str ?: p["context"].str ?: "", false))
+                        // `args` is the full call (the gateway sends it since the desktop shows it while the tool runs).
+                        tools = m.tools + ToolActivity(p["tool_id"].str ?: newId(), name, p["preview"].str ?: p["context"].str ?: "", false,
+                            args = (p["args"] as? JsonObject)?.toString() ?: ""))
                 }
                 statusLine = "Using ${friendlyToolName(name)}…"
             }

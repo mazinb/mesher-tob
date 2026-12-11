@@ -325,7 +325,7 @@ private struct MessageList: View {
                 withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo("bottom", anchor: .bottom) }
             }
             .refreshable { await chat.attach() }
-            .environment(\.mediaSource, chat.machine.map { MediaSource(machine: $0, profile: chat.bot.name) })
+            .environment(\.mediaSource, chat.machine.map { MediaSource(machine: $0, profile: chat.bot.name, cwd: chat.workspaceDir) })
             .environment(\.collapseThinking, chat.typingMidTurn)
         }
     }

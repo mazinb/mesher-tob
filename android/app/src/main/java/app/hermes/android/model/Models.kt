@@ -457,3 +457,71 @@ class PendingAttachment(val filename: String, val data: ByteArray, val mime: Str
     val id: String = newId()
     val isImage: Boolean get() = mime.startsWith("image/")
 }
+
+// Markdown artifacts
+
+/**
+ * A markdown file the agent wrote or edited with a file tool (`write_file` / `patch`), shown in the chat as a
+ * card that opens a preview / editor. [path] is as the tool got it (maybe relative to the chat's working
+ * folder); [resolve] turns it into the path on the machine. [preview] is the first lines written (empty for
+ * an edit); [edited] means changed by a patch rather than written whole.
+ */
+data class MarkdownArtifact(val path: String, val preview: String, val edited: Boolean) {
+    val name: String get() = path.substringAfterLast('/')
+
+    companion object {
+        val tools = setOf("write_file", "patch", "edit_file")
+
+        fun isMarkdown(path: String): Boolean = path.lowercase().let { it.endsWith(".md") || it.endsWith(".markdown") }
+
+        fun from(name: String, args: String): MarkdownArtifact? {
+            if (name !in tools) return null
+            val o = parseJson(args) as? JsonObject ?: return null
+            var path = (o["path"].str ?: o["file_path"].str ?: "").trim()
+            // V4A patches name their files inside the patch text.
+            if (path.isEmpty()) path = o["patch"].str?.let { v4aPath(it) } ?: ""
+            if (path.isEmpty() || !isMarkdown(path)) return null
+            return MarkdownArtifact(path, previewLines(o["content"].str ?: ""), name != "write_file")
+        }
+
+        /** One card per file, in the order first touched; a later edit marks it edited. */
+        fun collect(tools: List<ToolActivity>): List<MarkdownArtifact> {
+            val out = mutableListOf<MarkdownArtifact>()
+            for (t in tools) {
+                if (!t.done || t.isError) continue
+                val a = from(t.name, t.args) ?: continue
+                val i = out.indexOfFirst { it.path == a.path }
+                if (i >= 0) out[i] = MarkdownArtifact(a.path, a.preview.ifEmpty { out[i].preview }, true) else out += a
+            }
+            return out
+        }
+
+        fun v4aPath(patch: String): String? {
+            for (line in patch.lineSequence()) for (prefix in listOf("*** Add File:", "*** Update File:")) {
+                if (line.startsWith(prefix)) {
+                    val p = line.removePrefix(prefix).trim()
+                    if (isMarkdown(p)) return p
+                }
+            }
+            return null
+        }
+
+        private val headingMark = Regex("^#+\\s*")
+
+        fun previewLines(text: String, max: Int = 3): String = text.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("```") && !it.startsWith("---") }
+            .take(max)
+            .map { headingMark.replace(it, "").take(120) }
+            .joinToString("\n")
+
+        /** The path on the machine: tool paths may be relative to the chat's working folder. */
+        fun resolve(path: String, cwd: String?): String {
+            if (path.startsWith("/") || path.startsWith("~")) return path
+            if (cwd.isNullOrEmpty()) return path
+            var rel = path
+            while (rel.startsWith("./")) rel = rel.removePrefix("./")
+            return if (cwd.endsWith("/")) cwd + rel else "$cwd/$rel"
+        }
+    }
+}

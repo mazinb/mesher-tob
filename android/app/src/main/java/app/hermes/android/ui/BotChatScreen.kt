@@ -253,7 +253,7 @@ private fun MessageList(chat: BotChat) {
         }
     }
 
-    val media = remember(chat) { chat.machine?.let { MediaSource(it, chat.bot.name) } }
+    val media = remember(chat, chat.workspaceDir) { chat.machine?.let { MediaSource(it, chat.bot.name, chat.workspaceDir) } }
     CompositionLocalProvider(LocalMediaSource provides media, LocalCollapseThinking provides chat.typingMidTurn) {
     PullToRefreshBox(isRefreshing = refreshing, onRefresh = { scope.launch { refreshing = true; chat.attach(); refreshing = false } },
         modifier = Modifier.fillMaxSize()) {
