@@ -4,13 +4,14 @@ import UIKit
 struct MessageRow: View {
     let message: ChatMessage
     let isLast: Bool
+    var clarify = ClarifyContext()
     var onRegenerate: () -> Void = {}
 
     var body: some View {
         switch message.role {
         case .user: UserBubble(message: message)
         case .system: SystemNotice(message: message)
-        default: AssistantBlock(message: message, isLast: isLast, onRegenerate: onRegenerate)
+        default: AssistantBlock(message: message, isLast: isLast, onRegenerate: onRegenerate, clarify: clarify)
         }
     }
 }
@@ -96,6 +97,7 @@ private struct AssistantBlock: View {
     let message: ChatMessage
     let isLast: Bool
     let onRegenerate: () -> Void
+    let clarify: ClarifyContext
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -103,7 +105,7 @@ private struct AssistantBlock: View {
                 ThinkingDisclosure(message: message)
             }
             if !message.tools.isEmpty {
-                ToolTimeline(tools: message.tools)
+                ToolTimeline(tools: message.tools, clarify: clarify)
             }
             if !message.text.isEmpty {
                 // While streaming, paths may be half-typed: files appear once the reply is complete.
@@ -188,6 +190,7 @@ extension EnvironmentValues {
 
 private struct ToolTimeline: View {
     let tools: [ToolActivity]
+    let clarify: ClarifyContext
     @State private var expanded = false
 
     var body: some View {
@@ -202,7 +205,11 @@ private struct ToolTimeline: View {
                 .buttonStyle(.plain)
             }
             ForEach(shown) { tool in
-                ToolRow(tool: tool, icon: icon(for: tool.name))
+                if tool.name == "clarify", let form = ClarifyForm.parse(args: tool.args, result: tool.result) {
+                    ClarifyToolRow(tool: tool, form: form, icon: icon(for: tool.name), context: clarify)
+                } else {
+                    ToolRow(tool: tool, icon: icon(for: tool.name))
+                }
             }
         }
     }
@@ -398,10 +405,50 @@ struct ApprovalCard: View {
 struct ClarifyCard: View {
     let clarify: PendingClarify
     let onAnswer: ([String: String]) -> Void
-    @State private var answers: [String: String] = [:]
+    @State private var chosen: [String: String] = [:]       // single-choice pick, by qid
+    @State private var picks: [String: [String]] = [:]      // multi-select picks, by qid
+    @State private var typed: [String: String] = [:]        // custom answer, by qid
+    @State private var submitted = false
 
-    private var complete: Bool {
-        clarify.questions.allSatisfy { !(answers[$0.qid] ?? "").trimmingCharacters(in: .whitespaces).isEmpty }
+    /// The answer for one question as the gateway wants it, or nil while it's unanswered.
+    private func value(_ q: PendingClarify.Question) -> String? {
+        let t = (typed[q.qid] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if q.multi {
+            var list = picks[q.qid] ?? []
+            if !t.isEmpty { list.append(t) }
+            return list.isEmpty ? clarify.locked[q.qid] : ClarifyForm.encodeList(list)
+        }
+        if let c = chosen[q.qid] { return c }
+        return t.isEmpty ? clarify.locked[q.qid] : t
+    }
+
+    private var complete: Bool { clarify.questions.allSatisfy { value($0) != nil } }
+
+    private func submit() {
+        guard !submitted, complete else { return }
+        var out: [String: String] = [:]
+        for q in clarify.questions { if let v = value(q) { out[q.qid] = v } }
+        submitted = true
+        onAnswer(out)
+    }
+
+    private func tap(_ q: PendingClarify.Question, _ c: String) {
+        guard !submitted else { return }
+        Haptics.tap()
+        if q.multi {
+            var list = picks[q.qid] ?? []
+            if let i = list.firstIndex(of: c) { list.remove(at: i) } else { list.append(c) }
+            picks[q.qid] = list
+        } else {
+            chosen[q.qid] = c
+            typed[q.qid] = ""
+            // One single-choice question: the tap is the answer.
+            if clarify.questions.count == 1 { submit() }
+        }
+    }
+
+    private func isOn(_ q: PendingClarify.Question, _ c: String) -> Bool {
+        q.multi ? (picks[q.qid] ?? []).contains(c) : chosen[q.qid] == c
     }
 
     var body: some View {
@@ -409,44 +456,185 @@ struct ClarifyCard: View {
             Label("Hermes has a question", systemImage: "questionmark.bubble.fill")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Theme.textPrimary)
-            ForEach(clarify.questions, id: \.qid) { q in
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(q.text).font(.subheadline).foregroundStyle(Theme.textSecondary)
-                    ForEach(q.choices, id: \.self) { c in
-                        Button {
-                            answers[q.qid] = c
-                            if clarify.questions.count == 1 { onAnswer(answers) }
-                        } label: {
-                            HStack {
-                                Text(c).font(.subheadline)
-                                Spacer()
-                                if answers[q.qid] == c { Image(systemName: "checkmark") }
-                            }
-                            .padding(12)
-                            .background(Theme.surfaceRaised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .foregroundStyle(Theme.textPrimary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    TextField("Type an answer", text: Binding(get: { answers[q.qid] ?? "" },
-                                                             set: { answers[q.qid] = $0 }))
-                        .textFieldStyle(.plain)
-                        .foregroundStyle(Theme.textPrimary)
-                        .padding(10)
-                        .background(Theme.surfaceRaised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
+            // Long forms scroll instead of pushing the composer off screen.
+            ViewThatFits(in: .vertical) {
+                questions
+                ScrollView { questions }
             }
+            .frame(maxHeight: 420)
             HStack {
-                pill("Skip", style: .secondary) { onAnswer([:]) }
+                pill("Skip", style: .secondary) { guard !submitted else { return }; submitted = true; onAnswer([:]) }
                 Spacer()
-                pill("Send", style: .primary) { if complete { onAnswer(answers) } }
-                    .opacity(complete ? 1 : 0.4)
+                pill("Send", style: .primary) { submit() }
+                    .opacity(complete && !submitted ? 1 : 0.4)
             }
         }
         .padding(16)
         .background(Theme.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(Theme.strokeStrong))
+        .disabled(submitted)
+        .opacity(submitted ? 0.6 : 1)
     }
+
+    private var questions: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            ForEach(clarify.questions, id: \.qid) { q in
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(q.text)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Theme.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if q.multi {
+                        Text("Select all that apply").font(.caption).foregroundStyle(Theme.textTertiary)
+                    }
+                    ForEach(q.choices, id: \.self) { c in
+                        let on = isOn(q, c)
+                        Button { tap(q, c) } label: {
+                            HStack(alignment: .top, spacing: 10) {
+                                if q.multi {
+                                    Image(systemName: on ? "checkmark.square.fill" : "square")
+                                        .foregroundStyle(on ? Theme.textPrimary : Theme.textTertiary)
+                                }
+                                Text(c)
+                                    .font(.subheadline)
+                                    .multilineTextAlignment(.leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 8)
+                                if on && !q.multi { Image(systemName: "checkmark") }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12)
+                            .background(Theme.surfaceRaised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(on ? Theme.strokeStrong : Color.clear))
+                            .foregroundStyle(Theme.textPrimary)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    TextField(q.choices.isEmpty ? "Type an answer" : "Or type your own answer",
+                              text: Binding(get: { typed[q.qid] ?? "" },
+                                            set: { typed[q.qid] = $0; if !$0.isEmpty, !q.multi { chosen[q.qid] = nil } }),
+                              axis: .vertical)
+                        .lineLimit(1...4)
+                        .textFieldStyle(.plain)
+                        .foregroundStyle(Theme.textPrimary)
+                        .submitLabel(.send)
+                        .onSubmit { if clarify.questions.count == 1 { submit() } }
+                        .padding(10)
+                        .background(Theme.surfaceRaised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+            }
+        }
+    }
+}
+
+/// What the user just answered, kept on screen until the agent's turn moves on.
+struct ClarifyReceiptCard: View {
+    let receipt: ClarifyReceipt
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("You answered", systemImage: "checkmark.circle.fill")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.textSecondary)
+            ForEach(receipt.questions, id: \.qid) { q in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(q.text).font(.caption).foregroundStyle(Theme.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(ClarifyForm.answerList(receipt.answers[q.qid] ?? "").joined(separator: ", "))
+                        .font(.subheadline).foregroundStyle(Theme.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Theme.stroke))
+    }
+}
+
+/// A clarify tool call in the transcript: the question and its options in place of the raw JSON
+/// (which stays one tap away in the usual tool row underneath). While the question is still open
+/// the live card above the composer is where it's answered; if nothing is waiting for an answer
+/// any more (e.g. the gateway restarted), a single question's options become reply buttons.
+private struct ClarifyToolRow: View {
+    let tool: ToolActivity
+    let form: ClarifyForm
+    let icon: String
+    let context: ClarifyContext
+
+    private var canReply: Bool {
+        !form.settled && !context.pending && form.items.count == 1 && !form.items[0].multi && !form.items[0].choices.isEmpty
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(header, systemImage: form.settled ? "checkmark.bubble" : "questionmark.bubble")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.textSecondary)
+            ForEach(Array(form.items.enumerated()), id: \.offset) { _, item in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(item.text)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Theme.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    ForEach(item.choices, id: \.self) { c in
+                        let picked = item.answers.contains(c)
+                        if canReply {
+                            Button { Haptics.tap(); context.reply(c) } label: { choice(c, picked: false) }
+                                .buttonStyle(.plain)
+                        } else {
+                            choice(c, picked: picked)
+                        }
+                    }
+                    let typedAnswers = item.answers.filter { !item.choices.contains($0) }
+                    if form.settled, !typedAnswers.isEmpty {
+                        Text("You: " + typedAnswers.joined(separator: ", "))
+                            .font(.footnote).foregroundStyle(Theme.textSecondary)
+                    } else if form.settled, item.status == "skipped" || item.status == "unanswered" {
+                        Text(item.status == "skipped" ? "Skipped" : "No answer")
+                            .font(.footnote).foregroundStyle(Theme.textTertiary)
+                    }
+                }
+            }
+            ToolRow(tool: quietTool, icon: icon)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Theme.stroke))
+    }
+
+    private var header: String {
+        if form.settled { return "Question" }
+        return context.pending ? "Hermes is asking · answer below" : (canReply ? "Hermes asked · tap to reply" : "Hermes asked")
+    }
+
+    /// The raw-JSON chip, without the preview that just repeats the question.
+    private var quietTool: ToolActivity { var t = tool; t.preview = ""; return t }
+
+    private func choice(_ c: String, picked: Bool) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text(c).font(.subheadline).multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            if picked { Image(systemName: "checkmark") }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(Theme.surfaceRaised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(picked ? Theme.strokeStrong : Color.clear))
+        .foregroundStyle(picked || !form.settled ? Theme.textPrimary : Theme.textSecondary)
+        .contentShape(Rectangle())
+    }
+}
+
+/// What the transcript needs to know about the open clarify card, and how to reply without one.
+struct ClarifyContext {
+    var pending = false
+    var reply: (String) -> Void = { _ in }
 }
 
 enum PillStyle { case primary, secondary }

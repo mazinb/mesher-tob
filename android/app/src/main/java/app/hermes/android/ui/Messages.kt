@@ -13,12 +13,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -29,6 +31,9 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Description
@@ -63,6 +68,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -74,6 +80,9 @@ import app.hermes.android.core.copyToClipboard
 import app.hermes.android.core.prettyJson
 import app.hermes.android.core.shareText
 import app.hermes.android.model.ChatMessage
+import app.hermes.android.model.ClarifyForm
+import app.hermes.android.model.ClarifyQuestion
+import app.hermes.android.model.ClarifyReceipt
 import app.hermes.android.model.PendingApproval
 import app.hermes.android.model.PendingClarify
 import app.hermes.android.model.Role
@@ -205,7 +214,10 @@ private fun ToolTimeline(tools: List<ToolActivity>) {
             Text(if (expanded) "Show less" else "${tools.size} steps · show all", color = Theme.textTertiary, fontSize = 12.sp,
                 fontWeight = FontWeight.Medium, modifier = Modifier.clickable { expanded = !expanded })
         }
-        for (t in shown) ToolRow(t)
+        for (t in shown) {
+            val form = if (t.name == "clarify") ClarifyForm.parse(t.args, t.result) else null
+            if (form != null) ClarifyToolRow(t, form) else ToolRow(t)
+        }
     }
 }
 
@@ -328,35 +340,162 @@ fun ApprovalCard(approval: PendingApproval, onChoice: (String) -> Unit) {
 
 @Composable
 fun ClarifyCard(clarify: PendingClarify, onAnswer: (Map<String, String>) -> Unit) {
-    val answers = remember(clarify.id) { mutableStateMapOf<String, String>() }
-    val complete = clarify.questions.all { !answers[it.qid].isNullOrBlank() }
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Theme.surface)
+    val chosen = remember(clarify.id) { mutableStateMapOf<String, String>() }          // single-choice pick, by qid
+    val picks = remember(clarify.id) { mutableStateMapOf<String, List<String>>() }     // multi-select picks, by qid
+    val typed = remember(clarify.id) { mutableStateMapOf<String, String>() }           // custom answer, by qid
+    var submitted by remember(clarify.id) { mutableStateOf(false) }
+
+    /** The answer for one question as the gateway wants it, or null while it's unanswered. */
+    fun value(q: ClarifyQuestion): String? {
+        val t = typed[q.qid].orEmpty().trim()
+        if (q.multi) {
+            val list = picks[q.qid].orEmpty() + listOfNotNull(t.takeIf { it.isNotEmpty() })
+            return if (list.isEmpty()) clarify.locked[q.qid] else ClarifyForm.encodeList(list)
+        }
+        chosen[q.qid]?.let { return it }
+        return if (t.isEmpty()) clarify.locked[q.qid] else t
+    }
+    val complete = clarify.questions.all { value(it) != null }
+
+    fun submit() {
+        if (submitted || !complete) return
+        val out = mutableMapOf<String, String>()
+        for (q in clarify.questions) value(q)?.let { out[q.qid] = it }
+        submitted = true
+        onAnswer(out)
+    }
+
+    fun tap(q: ClarifyQuestion, c: String) {
+        if (submitted) return
+        Haptics.tap()
+        if (q.multi) {
+            val list = picks[q.qid].orEmpty()
+            picks[q.qid] = if (c in list) list - c else list + c
+        } else {
+            chosen[q.qid] = c
+            typed[q.qid] = ""
+            // One single-choice question: the tap is the answer.
+            if (clarify.questions.size == 1) submit()
+        }
+    }
+
+    Column(Modifier.fillMaxWidth().alpha(if (submitted) 0.6f else 1f).clip(RoundedCornerShape(22.dp)).background(Theme.surface)
         .border(1.dp, Theme.strokeStrong, RoundedCornerShape(22.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.AutoMirrored.Filled.HelpOutline, null, tint = Theme.textPrimary, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(8.dp))
             Text("Hermes has a question", color = Theme.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
         }
-        for (q in clarify.questions) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(q.text, color = Theme.textSecondary, fontSize = 15.sp)
-                for (c in q.choices) {
-                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Theme.surfaceRaised)
-                        .clickable {
-                            answers[q.qid] = c
-                            if (clarify.questions.size == 1) onAnswer(answers.toMap())
-                        }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(c, color = Theme.textPrimary, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                        if (answers[q.qid] == c) Icon(Icons.Default.Check, null, tint = Theme.textPrimary, modifier = Modifier.size(16.dp))
+        // Long forms scroll instead of pushing the composer off screen.
+        Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            for (q in clarify.questions) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(q.text, color = Theme.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    if (q.multi) Text("Select all that apply", color = Theme.textTertiary, fontSize = 12.sp)
+                    for (c in q.choices) {
+                        val on = if (q.multi) c in picks[q.qid].orEmpty() else chosen[q.qid] == c
+                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Theme.surfaceRaised)
+                            .border(1.dp, if (on) Theme.strokeStrong else Color.Transparent, RoundedCornerShape(12.dp))
+                            .clickable(enabled = !submitted) { tap(q, c) }.padding(12.dp), verticalAlignment = Alignment.Top) {
+                            if (q.multi) {
+                                Icon(if (on) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank, null,
+                                    tint = if (on) Theme.textPrimary else Theme.textTertiary, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(10.dp))
+                            }
+                            Text(c, color = Theme.textPrimary, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                            if (on && !q.multi) {
+                                Spacer(Modifier.width(8.dp))
+                                Icon(Icons.Default.Check, null, tint = Theme.textPrimary, modifier = Modifier.size(16.dp))
+                            }
+                        }
                     }
+                    Field(typed[q.qid] ?: "", {
+                        if (!submitted) { typed[q.qid] = it; if (it.isNotEmpty() && !q.multi) chosen.remove(q.qid) }
+                    }, if (q.choices.isEmpty()) "Type an answer" else "Or type your own answer", singleLine = false, maxLines = 4)
                 }
-                Field(answers[q.qid] ?: "", { answers[q.qid] = it }, "Type an answer")
             }
         }
         Row {
-            Pill("Skip", PillStyle.SECONDARY) { onAnswer(emptyMap()) }
+            Pill("Skip", PillStyle.SECONDARY, enabled = !submitted) { if (!submitted) { submitted = true; onAnswer(emptyMap()) } }
             Spacer(Modifier.weight(1f))
-            Pill("Send", enabled = complete) { if (complete) onAnswer(answers.toMap()) }
+            Pill("Send", enabled = complete && !submitted) { submit() }
         }
+    }
+}
+
+/** What the user just answered, kept on screen until the agent's turn moves on. */
+@Composable
+fun ClarifyReceiptCard(receipt: ClarifyReceipt) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Theme.surface)
+        .border(1.dp, Theme.stroke, RoundedCornerShape(18.dp)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.CheckCircle, null, tint = Theme.textSecondary, modifier = Modifier.size(15.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("You answered", color = Theme.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        }
+        for (q in receipt.questions) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(q.text, color = Theme.textTertiary, fontSize = 12.sp)
+                Text(ClarifyForm.answerList(receipt.answers[q.qid].orEmpty()).joinToString(", "), color = Theme.textPrimary, fontSize = 15.sp)
+            }
+        }
+    }
+}
+
+/** What the transcript needs to know about the open clarify card, and how to reply without one. */
+data class ClarifyContext(val pending: Boolean = false, val reply: (String) -> Unit = {})
+
+val LocalClarify = compositionLocalOf { ClarifyContext() }
+
+/**
+ * A clarify tool call in the transcript: the question and its options in place of the raw JSON (which
+ * stays one tap away in the usual tool row underneath). While the question is still open the live card
+ * above the composer is where it's answered; if nothing is waiting for an answer any more (e.g. the
+ * gateway restarted), a single question's options become reply buttons.
+ */
+@Composable
+private fun ClarifyToolRow(tool: ToolActivity, form: ClarifyForm) {
+    val ctx = LocalClarify.current
+    val canReply = !form.settled && !ctx.pending && form.items.size == 1 && !form.items[0].multi && form.items[0].choices.isNotEmpty()
+    val header = when {
+        form.settled -> "Question"
+        ctx.pending -> "Hermes is asking · answer below"
+        canReply -> "Hermes asked · tap to reply"
+        else -> "Hermes asked"
+    }
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Theme.surface)
+        .border(1.dp, Theme.stroke, RoundedCornerShape(18.dp)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(if (form.settled) Icons.Default.CheckCircle else Icons.AutoMirrored.Filled.HelpOutline, null, tint = Theme.textSecondary,
+                modifier = Modifier.size(15.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(header, color = Theme.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        }
+        for (item in form.items) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(item.text, color = Theme.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                for (c in item.choices) {
+                    val picked = c in item.answers
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Theme.surfaceRaised)
+                        .border(1.dp, if (picked) Theme.strokeStrong else Color.Transparent, RoundedCornerShape(12.dp))
+                        .clickable(enabled = canReply) { Haptics.tap(); ctx.reply(c) }.padding(10.dp), verticalAlignment = Alignment.Top) {
+                        Text(c, color = if (picked || !form.settled) Theme.textPrimary else Theme.textSecondary, fontSize = 15.sp,
+                            modifier = Modifier.weight(1f))
+                        if (picked) {
+                            Spacer(Modifier.width(8.dp))
+                            Icon(Icons.Default.Check, null, tint = Theme.textPrimary, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+                val typedAnswers = item.answers.filter { it !in item.choices }
+                if (form.settled && typedAnswers.isNotEmpty()) {
+                    Text("You: " + typedAnswers.joinToString(", "), color = Theme.textSecondary, fontSize = 13.sp)
+                } else if (form.settled && (item.status == "skipped" || item.status == "unanswered")) {
+                    Text(if (item.status == "skipped") "Skipped" else "No answer", color = Theme.textTertiary, fontSize = 13.sp)
+                }
+            }
+        }
+        // The raw-JSON chip, without the preview that just repeats the question.
+        ToolRow(tool.copy(preview = ""))
     }
 }
