@@ -370,6 +370,18 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
      */
     suspend fun steerQueued(id: String) {
         val q = queuedMessages.firstOrNull { it.id == id } ?: return
+        pendingClarify?.let { c ->
+            // The bot is parked on a question, so a steered message wouldn't be picked up until it
+            // times out. One question: the queued text is its answer. Otherwise leave it queued.
+            if (c.questions.size != 1 || q.attachments.isNotEmpty()) {
+                bannerError = "Answer the question first. This message stays queued."
+                return
+            }
+            removeQueued(id)
+            // Answer directly: send() would also clear whatever is typed in the composer.
+            answerClarify(mapOf(c.questions[0].qid to q.text))
+            return
+        }
         if (q.attachments.isNotEmpty()) {
             bannerError = "Photos and files can't be steered in. This one will send when the reply ends."
             return

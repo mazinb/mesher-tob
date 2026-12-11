@@ -408,6 +408,18 @@ final class BotChat: Identifiable {
     /// ended, it's sent as a normal message; if steering isn't possible, it stays queued.
     func steerQueued(_ id: QueuedMessage.ID) async {
         guard let q = queuedMessages.first(where: { $0.id == id }) else { return }
+        if pendingClarify != nil {
+            // The bot is parked on a question, so a steered message wouldn't be picked up until it
+            // times out. One question: the queued text is its answer. Otherwise leave it queued.
+            guard pendingClarify?.questions.count == 1, q.attachments.isEmpty else {
+                bannerError = "Answer the question first. This message stays queued."
+                return
+            }
+            removeQueued(id)
+            // Answer directly: send() would also clear whatever is typed in the composer.
+            if let qid = pendingClarify?.questions.first?.qid { await answerClarify([qid: q.text]) }
+            return
+        }
         guard q.attachments.isEmpty else {
             bannerError = "Photos and files can't be steered in. This one will send when the reply ends."
             return
