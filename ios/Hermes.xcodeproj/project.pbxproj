@@ -37,6 +37,8 @@
 		F69D6F53AB48E0C8A080C930 /* CapabilitiesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 359E663F02E8181547E80F02 /* CapabilitiesView.swift */; };
 		9293062553B0DB2361BE6058 /* MediaViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36C62D4A2EDECE6053F258BA /* MediaViews.swift */; };
 		76E14821A82EE65B7514333F /* VaultView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B14708DBC5C8843E270AF02 /* VaultView.swift */; };
+		A17F0C3E5B2D4E6F80912A02 /* Artifacts.swift in Sources */ = {isa = PBXBuildFile; fileRef = A17F0C3E5B2D4E6F80912A01 /* Artifacts.swift */; };
+		A17F0C3E5B2D4E6F80912A04 /* ArtifactViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A17F0C3E5B2D4E6F80912A03 /* ArtifactViews.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -72,6 +74,8 @@
 		359E663F02E8181547E80F02 /* CapabilitiesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CapabilitiesView.swift; sourceTree = "<group>"; };
 		36C62D4A2EDECE6053F258BA /* MediaViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaViews.swift; sourceTree = "<group>"; };
 		7B14708DBC5C8843E270AF02 /* VaultView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultView.swift; sourceTree = "<group>"; };
+		A17F0C3E5B2D4E6F80912A01 /* Artifacts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Artifacts.swift; sourceTree = "<group>"; };
+		A17F0C3E5B2D4E6F80912A03 /* ArtifactViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtifactViews.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -159,6 +163,7 @@
 				B365742615E6D440CA922861 /* SecureEntry.swift */,
 				359E663F02E8181547E80F02 /* CapabilitiesView.swift */,
 				36C62D4A2EDECE6053F258BA /* MediaViews.swift */,
+				A17F0C3E5B2D4E6F80912A03 /* ArtifactViews.swift */,
 				81F98959519CC6180F1042BD /* ProvidersView.swift */,
 			);
 			path = Views;
@@ -168,6 +173,7 @@
 			isa = PBXGroup;
 			children = (
 				226CC1546036E8AFB3C3F3B1 /* JSONValue.swift */,
+				A17F0C3E5B2D4E6F80912A01 /* Artifacts.swift */,
 				EB9F140373739FFE8D5D417C /* Models.swift */,
 			);
 			path = Models;
@@ -260,6 +266,7 @@
 				1DCF233DECD0BB6A5024A740 /* ServerSettings.swift in Sources */,
 				C89CE5A5BD45787A37871F98 /* Theme.swift in Sources */,
 				9F8634583C9376660D34432A /* JSONValue.swift in Sources */,
+				A17F0C3E5B2D4E6F80912A02 /* Artifacts.swift in Sources */,
 				2CC92242A78A44F1E13AF123 /* Models.swift in Sources */,
 				A0765D0AC020A3BBCED6D7AA /* GatewayClient.swift in Sources */,
 				4861DB23451912E6A57D8E63 /* NativeSignIn.swift in Sources */,
@@ -282,6 +289,7 @@
 				F0F829A8BB4D1CFFC54C5C4F /* SecureEntry.swift in Sources */,
 				F69D6F53AB48E0C8A080C930 /* CapabilitiesView.swift in Sources */,
 				9293062553B0DB2361BE6058 /* MediaViews.swift in Sources */,
+				A17F0C3E5B2D4E6F80912A04 /* ArtifactViews.swift in Sources */,
 				078613F3EF2E102559F79392 /* Vault.swift in Sources */,
 				2187D2D675C38BF397E22FAC /* ProvidersView.swift in Sources */,
 				796BA38377C7802D2A49C82A /* Providers.swift in Sources */,

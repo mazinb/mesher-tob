@@ -364,6 +364,7 @@ class Machine(saved: SavedMachine) {
     fun forgetChat(item: ChatListItem) {
         chatCache[item.bot.name] = chatCache[item.bot.name].orEmpty().filter { it.sessionID != item.sessionID }
         saveCache()
+        ArtifactBook.forget(id, item.sessionID)
     }
 
     // On-device cache (bots + chat list), kept until the machine is removed
@@ -395,6 +396,7 @@ class Machine(saved: SavedMachine) {
 
     fun deleteCache() {
         try { cacheFile.delete() } catch (_: Exception) {}
+        ArtifactBook.forgetAll(id)
         bots = emptyList(); chatCache.clear(); profileRows = emptyList()
     }
 

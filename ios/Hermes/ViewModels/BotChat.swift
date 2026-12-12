@@ -31,6 +31,8 @@ final class BotChat: Identifiable {
     var modelLabel: String
     /// The chat's working folder on the machine (relative file paths in tool calls start here).
     var workspaceDir: String?
+    /// Markdown files and HTML mini-apps the agent wrote in this chat (the pinned panel), saved on the phone.
+    let artifacts = ArtifactBook()
 
     var draft = ""
     /// Bumped on every send, so a dictation result that arrives late can't refill the box.
@@ -131,6 +133,7 @@ final class BotChat: Identifiable {
             if !fresh.isEmpty, fresh.count >= messages.filter({ !$0.isStreaming }).count || !isStreaming {
                 let live = isStreaming ? messages.last.flatMap { $0.isStreaming ? $0 : nil } : nil
                 messages = fresh + (live.map { [$0] } ?? [])
+                syncArtifacts(live: false)
             }
             earlierCursor = page.earlier
         } catch {
@@ -151,8 +154,10 @@ final class BotChat: Identifiable {
         loadingEarlier = true
         defer { loadingEarlier = false }
         guard let page = try? await machine.transcript(sessionID: sid, bot: bot, before: cursor) else { return }
-        messages = ChatMessage.fromTranscript(page.rows) + messages
+        let older = ChatMessage.fromTranscript(page.rows)
+        messages = older + messages
         earlierCursor = page.earlier
+        syncArtifacts(older.flatMap(\.tools), live: false, older: true)
     }
 
     private func ensureSession() async throws -> String {
@@ -202,6 +207,21 @@ final class BotChat: Identifiable {
         return rid
     }
 
+    /// Feeds finished file-tool calls to the artifact panel. Live calls whose content the args don't
+    /// carry (V4A patches) are read from the machine right away, so that version is kept.
+    private func syncArtifacts(_ tools: [ToolActivity]? = nil, live: Bool, older: Bool = false) {
+        if let machine, let key = transcriptID ?? runtimeID { artifacts.bind(machineID: machine.id, key: key) }
+        let fetch = artifacts.ingest(tools ?? messages.flatMap(\.tools), cwd: workspaceDir, live: live, older: older)
+        guard live, !fetch.isEmpty, let machine else { return }
+        let profile = bot.name
+        Task { [weak self] in
+            for path in fetch {
+                guard let f = try? await machine.readText(path: path, profile: profile), !f.binary else { continue }
+                self?.artifacts.recordRead(path, text: f.text, truncated: f.truncated)
+            }
+        }
+    }
+
     private func adopt(snapshot snap: JSONValue, keepMessages: Bool = false) {
         runtimeID = snap["session_id"]?.string ?? runtimeID
         storedID = snap["stored_session_id"]?.string ?? snap["info"]?["stored_session_id"]?.string ?? storedID
@@ -211,6 +231,7 @@ final class BotChat: Identifiable {
         if isSideChat, let t = snap["info"]?["title"]?.string ?? snap["title"]?.string, !t.isEmpty { title = t }
         if !keepMessages, let raw = snap["messages"]?.array {
             messages = ChatMessage.fromTranscript(raw)
+            syncArtifacts(live: false)
         }
         if let running = snap["running"]?.bool ?? snap["status"]?.string.map({ $0 == "running" }) {
             // The snapshot is authoritative: a reply that ended while we were disconnected
@@ -497,9 +518,13 @@ final class BotChat: Identifiable {
                 if let i = m.tools.lastIndex(where: { $0.id == tid || (!$0.done && $0.name == p["name"]?.string) }) {
                     m.tools[i].done = true
                     if m.tools[i].preview.isEmpty, let s = p["summary"]?.string { m.tools[i].preview = s }
+                    // The result says whether a write failed (artifacts skip failed calls).
+                    if let r = p["result"] { m.tools[i].result = r.string ?? ChatMessage.jsonString(r) }
+                    if m.tools[i].args.isEmpty, let a = p["args"] { m.tools[i].args = ChatMessage.jsonString(a) }
                 }
             }
             statusLine = nil
+            syncArtifacts(live: true)
         case "status.update":
             let kind = p["kind"]?.string ?? ""
             if ["status", "compacting", "lifecycle", "process"].contains(kind), let t = p["text"]?.string, !t.isEmpty {

@@ -74,7 +74,7 @@ import app.hermes.android.core.copyToClipboard
 import app.hermes.android.core.prettyJson
 import app.hermes.android.core.shareText
 import app.hermes.android.model.ChatMessage
-import app.hermes.android.model.MarkdownArtifact
+import app.hermes.android.model.ArtifactLogic
 import app.hermes.android.model.PendingApproval
 import app.hermes.android.model.PendingClarify
 import app.hermes.android.model.Role
@@ -150,9 +150,9 @@ private fun AssistantBlock(message: ChatMessage, isLast: Boolean, onRegenerate: 
         if (message.reasoning.isNotEmpty()) ThinkingDisclosure(message)
         if (message.tools.isNotEmpty()) {
             ToolTimeline(message.tools)
-            // Markdown files the agent wrote: outside the timeline so a collapsed list can't hide them.
-            val artifacts = remember(message.tools) { MarkdownArtifact.collect(message.tools) }
-            for (a in artifacts) MarkdownArtifactCard(a)
+            // Markdown / HTML files the agent wrote: outside the timeline so a collapsed list can't hide them.
+            val artifacts = remember(message.tools) { ArtifactLogic.refs(message.tools) }
+            for (a in artifacts) ArtifactCard(a)
         }
         if (message.text.isNotEmpty()) {
             // While streaming, paths may be half-typed: files appear once the reply is complete.

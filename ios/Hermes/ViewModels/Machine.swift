@@ -361,6 +361,7 @@ final class Machine: Identifiable {
     func forgetChat(_ item: ChatListItem) {
         chatCache[item.bot.name]?.removeAll { $0.sessionID == item.sessionID }
         saveCache()
+        ArtifactBook.forget(machineID: id, key: item.sessionID)
     }
 
     // MARK: On-device cache (bots + chat list), kept until the machine is removed
@@ -395,6 +396,7 @@ final class Machine: Identifiable {
     /// Called when the machine is removed from the app.
     func deleteCache() {
         try? FileManager.default.removeItem(at: cacheURL)
+        ArtifactBook.forgetAll(machineID: id)
         bots = []; chatCache = [:]; profileRows = []
     }
 

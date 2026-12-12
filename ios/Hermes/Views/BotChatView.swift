@@ -27,6 +27,9 @@ struct BotChatView: View {
     var body: some View {
         VStack(spacing: 0) {
             if let chat {
+                // Pinned artifacts (hidden until the agent writes a markdown / HTML file in this chat).
+                ArtifactPanel(book: chat.artifacts, source: chat.machine.map { MediaSource(machine: $0, profile: chat.bot.name, cwd: chat.workspaceDir) })
+                    .animation(.snappy, value: chat.artifacts.isEmpty)
                 ZStack {
                     if chat.messages.isEmpty && !chat.isLoading {
                         BotEmptyState(bot: currentBot, isSideChat: isSideChat) { prompt in
@@ -327,6 +330,7 @@ private struct MessageList: View {
             .refreshable { await chat.attach() }
             .environment(\.mediaSource, chat.machine.map { MediaSource(machine: $0, profile: chat.bot.name, cwd: chat.workspaceDir) })
             .environment(\.collapseThinking, chat.typingMidTurn)
+            .environment(\.artifactBook, chat.artifacts)
         }
     }
 }
