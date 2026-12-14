@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		0BA20DA946F2E58B62572893 /* MessageViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FD8DBBB6BA6610CF1A94F6D /* MessageViews.swift */; };
 		1DCF233DECD0BB6A5024A740 /* ServerSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 566DB1DFE107C18057393621 /* ServerSettings.swift */; };
+		C38F2E5A7D4F6081A2B34C02 /* CarPlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = C38F2E5A7D4F6081A2B34C01 /* CarPlay.swift */; };
 		1DF9168CB3CFE96D40C880E1 /* HermesApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7E3E946DA5EF682FCF0E458 /* HermesApp.swift */; };
 		2CC92242A78A44F1E13AF123 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB9F140373739FFE8D5D417C /* Models.swift */; };
 		4265C1DBF29CAB81BBAEDD81 /* GroupChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA2B9CE477A6901267177184 /* GroupChatView.swift */; };
@@ -52,6 +53,8 @@
 		367AE64D9E975DA8B482D345 /* NativeSignIn.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeSignIn.swift; sourceTree = "<group>"; };
 		51777AE39C1CC495446C26A0 /* Machine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Machine.swift; sourceTree = "<group>"; };
 		566DB1DFE107C18057393621 /* ServerSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerSettings.swift; sourceTree = "<group>"; };
+		C38F2E5A7D4F6081A2B34C01 /* CarPlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarPlay.swift; sourceTree = "<group>"; };
+		C38F2E5A7D4F6081A2B34C03 /* CarPlay.simulator.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = CarPlay.simulator.entitlements; sourceTree = "<group>"; };
 		65AA07692776250B0534E54D /* BotEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotEditorView.swift; sourceTree = "<group>"; };
 		6F09BE62108DEE3299691082 /* GroupChat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupChat.swift; sourceTree = "<group>"; };
 		71DBB15F346FF577FBCECBE7 /* Voice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Voice.swift; sourceTree = "<group>"; };
@@ -145,6 +148,7 @@
 			children = (
 				F7E3E946DA5EF682FCF0E458 /* HermesApp.swift */,
 				566DB1DFE107C18057393621 /* ServerSettings.swift */,
+				C38F2E5A7D4F6081A2B34C01 /* CarPlay.swift */,
 				F4035A08B78AAA64C978D852 /* Theme.swift */,
 			);
 			path = App;
@@ -195,6 +199,7 @@
 				25A19AA6E31AF11441FCD9B7 /* ViewModels */,
 				91B42EC8C07BA594F68CC4BF /* Views */,
 				E34671B84360ABBFBBB0C5D2 /* Info.plist */,
+				C38F2E5A7D4F6081A2B34C03 /* CarPlay.simulator.entitlements */,
 			);
 			path = Hermes;
 			sourceTree = "<group>";
@@ -270,6 +275,7 @@
 			files = (
 				1DF9168CB3CFE96D40C880E1 /* HermesApp.swift in Sources */,
 				1DCF233DECD0BB6A5024A740 /* ServerSettings.swift in Sources */,
+				C38F2E5A7D4F6081A2B34C02 /* CarPlay.swift in Sources */,
 				C89CE5A5BD45787A37871F98 /* Theme.swift in Sources */,
 				9F8634583C9376660D34432A /* JSONValue.swift in Sources */,
 				A17F0C3E5B2D4E6F80912A02 /* Artifacts.swift in Sources */,
@@ -312,6 +318,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Hermes/CarPlay.simulator.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 9;
 				DEVELOPMENT_TEAM = FXJ8BFRYP7;
@@ -376,6 +383,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Hermes/CarPlay.simulator.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 9;
 				DEVELOPMENT_TEAM = FXJ8BFRYP7;

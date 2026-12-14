@@ -12,7 +12,7 @@ struct HermesApp: App {
         }
     }
 
-    @State private var store = AppStore()
+    @State private var store = AppStore.shared
     @AppStorage("appearance") private var appearance: AppearanceMode = .system
 
     var body: some Scene {

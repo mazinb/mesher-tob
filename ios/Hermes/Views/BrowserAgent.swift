@@ -42,11 +42,13 @@ enum BrowserProtocol {
 
     /// The text with the app's protocol note removed (for showing a sent message).
     static func strip(_ text: String) -> String {
-        guard let a = text.range(of: open) else { return text }
-        let end = text.range(of: close, range: a.upperBound..<text.endIndex)?.upperBound ?? text.endIndex
         var t = text
-        t.removeSubrange(a.lowerBound..<end)
-        return t.trimmingCharacters(in: .whitespacesAndNewlines)
+        for (o, c) in [(open, close), (CarProtocol.open, CarProtocol.close)] {
+            guard let a = t.range(of: o) else { continue }
+            let end = t.range(of: c, range: a.upperBound..<t.endIndex)?.upperBound ?? t.endIndex
+            t.removeSubrange(a.lowerBound..<end)
+        }
+        return t == text ? text : t.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// The actions in the last browser block of a reply, if any.

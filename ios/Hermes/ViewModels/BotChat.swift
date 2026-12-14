@@ -37,6 +37,10 @@ final class BotChat: Identifiable {
     let browser: BrowserAgent
     /// The browser protocol note rides on the first message this screen sends.
     @ObservationIgnored private var browserProtocolSent = false
+    /// Set while CarPlay drives this chat: messages carry the car note, browser control is off, and
+    /// CarPlay speaks the reply (onReplyComplete gets the reply text and any error).
+    @ObservationIgnored var carMode = false
+    @ObservationIgnored var onReplyComplete: ((String, String?) -> Void)?
 
     var draft = ""
     /// Bumped on every send, so a dictation result that arrives late can't refill the box.
@@ -347,8 +351,9 @@ final class BotChat: Identifiable {
             // Files ride in the prompt as `@file:` references, ahead of what you typed.
             let body = [fileRefs.joined(separator: "\n"), text].filter { !$0.isEmpty }.joined(separator: "\n\n")
             var promptText = body.isEmpty ? "What do you see in this image?" : body
-            let addsProtocol = !browserProtocolSent
+            let addsProtocol = !browserProtocolSent && !carMode
             if addsProtocol { promptText += BrowserProtocol.preamble }
+            if carMode { promptText += CarProtocol.note }
             var params: [String: Any] = ["session_id": sid, "text": promptText,
                                          "profile": bot.name]
             if canonical {
@@ -577,11 +582,12 @@ final class BotChat: Identifiable {
                 m.isStreaming = false
             }
             let reply = messages.last(where: { $0.role == .assistant })?.text ?? finalText
-            let browserActions = p["status"]?.string == "interrupted" || p["error"]?.string?.isEmpty == false
+            let browserActions = carMode || p["status"]?.string == "interrupted" || p["error"]?.string?.isEmpty == false
                 ? nil : BrowserProtocol.actions(in: reply)
             finishTurn()
             Haptics.success()
             speakReplyIfNeeded()
+            onReplyComplete?(reply, p["error"]?.string)
             // Repaint from the stored transcript: the authoritative trace, including turns and
             // messages sent from the Webapp, Desktop or the CLI while this screen was open.
             Task {
@@ -726,7 +732,7 @@ final class BotChat: Identifiable {
 
     private func speakReplyIfNeeded() {
         let v = Voice.shared
-        guard v.conversationMode || v.readAloud, let reply = messages.last(where: { $0.role == .assistant })?.text else { return }
+        guard !carMode, v.conversationMode || v.readAloud, let reply = messages.last(where: { $0.role == .assistant })?.text else { return }
         v.speak(reply) { [weak self] in
             guard v.conversationMode else { return }
             Task { await self?.listenAndSend() }
@@ -749,6 +755,7 @@ final class BotChat: Identifiable {
         isStreaming = false
         statusLine = nil
         Haptics.warning()
+        onReplyComplete?("", message)
         if let q = submittingQueued {
             // A queued message that couldn't be sent goes back to the front of the queue
             // instead of being lost, and its optimistic bubbles are removed. It waits for

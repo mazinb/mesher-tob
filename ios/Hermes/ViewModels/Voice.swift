@@ -17,6 +17,8 @@ final class Voice: NSObject {
     var transcript = ""
     var conversationMode = false
     var readAloud = false
+    /// CarPlay: play-and-record, default mode, no mixing or ducking, released after each conversation.
+    var carAudio = false
     var error: String?
 
     @ObservationIgnored private let engine = AVAudioEngine()
@@ -54,7 +56,11 @@ final class Voice: NSObject {
 
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playAndRecord, mode: .measurement, options: [.duckOthers, .defaultToSpeaker, .allowBluetoothHFP])
+            if carAudio {
+                try session.setCategory(.playAndRecord, mode: .default, options: [])
+            } else {
+                try session.setCategory(.playAndRecord, mode: .measurement, options: [.duckOthers, .defaultToSpeaker, .allowBluetoothHFP])
+            }
             try session.setActive(true, options: .notifyOthersOnDeactivation)
 
             let req = SFSpeechAudioBufferRecognitionRequest()
@@ -129,7 +135,11 @@ final class Voice: NSObject {
         let clean = Self.plain(text)
         guard !clean.isEmpty else { then?(); return }
         stopSpeaking()
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+        if carAudio {
+            try? AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .default, options: [])
+        } else {
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+        }
         try? AVAudioSession.sharedInstance().setActive(true)
         let u = AVSpeechUtterance(string: clean)
         u.rate = AVSpeechUtteranceDefaultSpeechRate * 1.05
@@ -137,6 +147,11 @@ final class Voice: NSObject {
         onSpokenDone = then
         isSpeaking = true
         synth.speak(u)
+    }
+
+    /// Gives the audio back to other apps (the car radio, music) once voice is no longer in use.
+    func releaseAudio() {
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
     func stopSpeaking() {
