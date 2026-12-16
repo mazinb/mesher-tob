@@ -27,6 +27,11 @@ final class BotChat: Identifiable {
     var bannerError: String?
     var pendingApproval: PendingApproval?
     var pendingClarify: PendingClarify?
+    /// The answer the user just gave to a clarify card, shown until the turn moves on.
+    var clarifyReceipt: ClarifyReceipt?
+    /// Server requests we already answered, so a resume snapshot taken before the gateway settled
+    /// them can't bring the card back.
+    @ObservationIgnored private var answeredRequests: Set<String> = []
     var secureRequest: SecureRequest?
     var modelLabel: String
     /// The chat's working folder on the machine (relative file paths in tool calls start here).
@@ -264,6 +269,24 @@ final class BotChat: Identifiable {
                 pendingApproval = PendingApproval(promptID: pid, params: p, rpcID: nil, generation: gen)
             }
         }
+        // Server→client requests (approval, clarify) still unanswered. The gateway doesn't resend the
+        // request frame to a client that reconnects: it lists them here, and the client has to show
+        // them again. Without this the agent sits parked on the question until its timeout.
+        for r in snap["open_requests"]?.array ?? [] {
+            guard let method = r["method"]?.string, method == "clarify" || method == "approval",
+                  let id = r["id"] else { continue }
+            let rid = id.string ?? UUID().uuidString
+            let params = r["params"] ?? .null
+            if method == "clarify" {
+                guard pendingClarify?.id != rid, !answeredRequests.contains(rid) else { continue }
+                clarifyReceipt = nil
+                pendingClarify = PendingClarify(promptID: rid, params: params, rpcID: id, generation: nil)
+            } else {
+                let aid = params["request_id"]?.string ?? rid
+                guard pendingApproval?.id != aid, !answeredRequests.contains(rid) else { continue }
+                pendingApproval = PendingApproval(promptID: aid, params: params, rpcID: id, generation: nil)
+            }
+        }
     }
 
     // MARK: Sending
@@ -285,6 +308,16 @@ final class BotChat: Identifiable {
             if !left.isEmpty, text.hasSuffix(left) || left == text { self.draft = "" }
         }
         attachments = []
+        if let c = pendingClarify {
+            // A parked question owns the turn: the agent is blocked on it, so a message queued behind
+            // it would only go out after the question times out. Typing is a custom answer to a
+            // single question; anything else (several questions, a file) skips it first.
+            if c.questions.count == 1, files.isEmpty, !text.isEmpty {
+                await answerClarify([c.questions[0].qid: text])
+                return
+            }
+            await answerClarify([:])
+        }
         if isStreaming {
             // Mid-reply: queue it. It goes out when this reply ends, or now via "Send now".
             queuedMessages.append(QueuedMessage(text: text, attachments: files))
@@ -433,6 +466,18 @@ final class BotChat: Identifiable {
     /// ended, it's sent as a normal message; if steering isn't possible, it stays queued.
     func steerQueued(_ id: QueuedMessage.ID) async {
         guard let q = queuedMessages.first(where: { $0.id == id }) else { return }
+        if pendingClarify != nil {
+            // The bot is parked on a question, so a steered message wouldn't be picked up until it
+            // times out. One question: the queued text is its answer. Otherwise leave it queued.
+            guard pendingClarify?.questions.count == 1, q.attachments.isEmpty else {
+                bannerError = "Answer the question first. This message stays queued."
+                return
+            }
+            removeQueued(id)
+            // Answer directly: send() would also clear whatever is typed in the composer.
+            if let qid = pendingClarify?.questions.first?.qid { await answerClarify([qid: q.text]) }
+            return
+        }
         guard q.attachments.isEmpty else {
             bannerError = "Photos and files can't be steered in. This one will send when the reply ends."
             return
@@ -609,6 +654,7 @@ final class BotChat: Identifiable {
             Haptics.warning()
         case "clarify.request":
             let pid = p["prompt_id"]?.string ?? UUID().uuidString
+            clarifyReceipt = nil
             pendingClarify = PendingClarify(promptID: pid, params: p, rpcID: nil,
                                             generation: event.generation ?? generation)
             Haptics.warning()
@@ -640,6 +686,7 @@ final class BotChat: Identifiable {
             pendingApproval = PendingApproval(promptID: req.params["request_id"]?.string ?? rid,
                                               params: req.params, rpcID: req.id, generation: nil)
         } else {
+            clarifyReceipt = nil
             pendingClarify = PendingClarify(promptID: rid, params: req.params, rpcID: req.id, generation: nil)
         }
         Haptics.warning()
@@ -672,6 +719,9 @@ final class BotChat: Identifiable {
     func answerClarify(_ answers: [String: String]) async {
         guard let c = pendingClarify, let gateway, let sid = runtimeID else { return }
         pendingClarify = nil
+        answeredRequests.insert(c.id)
+        // An empty set is "skip": nothing to show back.
+        clarifyReceipt = answers.isEmpty ? nil : ClarifyReceipt(questions: c.questions, answers: answers)
         if let rpc = c.rpcID {
             gateway.respond(to: rpc, result: ["answers": answers, "outcome": "submitted"])
             return
@@ -742,6 +792,7 @@ final class BotChat: Identifiable {
     // MARK: Helpers
 
     private func finishTurn() {
+        clarifyReceipt = nil
         isStreaming = false
         statusLine = nil
         mutateLast { $0.isStreaming = false }
