@@ -171,13 +171,16 @@ enum EventsSettings {
 // MARK: - Client
 
 enum EventsError: LocalizedError {
-    case noKey, unauthorized, notFound, server(Int), transport(String)
+    case noKey, unauthorized, notFound, serviceMissing(String), upstream, server(Int), unreachable(String), transport(String)
     var errorDescription: String? {
         switch self {
         case .noKey: return "Add your recon key in Settings → Events."
-        case .unauthorized: return "Your recon key was rejected. Check it in Settings → Events."
+        case .unauthorized: return "Key rejected (401). Check your recon key in Settings → Events."
         case .notFound: return "This event no longer exists."
-        case .server(let c): return "The events service returned an error (\(c))."
+        case .serviceMissing(let base): return "Can't find the events service at \(base) (404). Check the server in Settings → Events."
+        case .upstream: return "The events service can't reach the mailbox or meetings right now (502). Pull to retry."
+        case .server(let c): return "The events service returned an error (\(c)). Pull to retry."
+        case .unreachable(let m): return "Can't reach the events service: \(m)"
         case .transport(let m): return m
         }
     }
@@ -187,7 +190,7 @@ struct EventsClient {
     var base: URL = EventsSettings.baseURL
     var key: String? = EventsSettings.apiKey
 
-    private func get<T: Decodable>(_ path: String, _ query: [URLQueryItem] = []) async throws -> T {
+    private func get<T: Decodable>(_ path: String, _ query: [URLQueryItem] = [], isList: Bool = false) async throws -> T {
         guard let key else { throw EventsError.noKey }
         var comps = URLComponents(url: base.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
         if !query.isEmpty { comps.queryItems = query }
@@ -196,12 +199,13 @@ struct EventsClient {
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         let data: Data, resp: URLResponse
         do { (data, resp) = try await URLSession.shared.data(for: req) }
-        catch { throw EventsError.transport(error.localizedDescription) }
+        catch { throw EventsError.unreachable(error.localizedDescription) }
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         switch code {
         case 200..<300: break
         case 401, 403: throw EventsError.unauthorized
-        case 404: throw EventsError.notFound
+        case 404: throw isList ? EventsError.serviceMissing(base.absoluteString) : EventsError.notFound
+        case 502, 503, 504: throw EventsError.upstream
         default: throw EventsError.server(code)
         }
         do { return try JSONDecoder().decode(T.self, from: data) }
@@ -212,7 +216,7 @@ struct EventsClient {
         if EventsSettings.demoMode { return EventsDemo.page(kind) }
         var q = [URLQueryItem(name: "type", value: kind?.rawValue ?? "all"), URLQueryItem(name: "limit", value: String(limit))]
         if let before { q.append(URLQueryItem(name: "before", value: before)) }
-        return try await get("v1/events", q)
+        return try await get("v1/events", q, isList: true)
     }
 
     func detail(_ id: String) async throws -> EventDetail {
