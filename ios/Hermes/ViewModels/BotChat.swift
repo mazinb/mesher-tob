@@ -29,9 +29,29 @@ final class BotChat: Identifiable {
     var pendingClarify: PendingClarify?
     var secureRequest: SecureRequest?
     var modelLabel: String
+    /// The chat's working folder on the machine (relative file paths in tool calls start here).
+    var workspaceDir: String?
+    /// Markdown files and HTML mini-apps the agent wrote in this chat (the pinned panel), saved on the phone.
+    let artifacts = ArtifactBook()
+    /// This chat's in-app browser, which Hermes can drive while "Let Hermes control" is on.
+    let browser: BrowserAgent
+    /// The browser protocol note rides on the first message this screen sends.
+    @ObservationIgnored private var browserProtocolSent = false
+    /// Set while CarPlay drives this chat: messages carry the car note, browser control is off, and
+    /// CarPlay speaks the reply (onReplyComplete gets the reply text and any error).
+    @ObservationIgnored var carMode = false
+    @ObservationIgnored var onReplyComplete: ((String, String?) -> Void)?
 
     var draft = ""
+    /// Bumped on every send, so a dictation result that arrives late can't refill the box.
+    @ObservationIgnored private var dictationToken = 0
     var attachments: [PendingAttachment] = []
+    /// Messages sent while a reply is streaming. They wait here (oldest first) and go out one at a
+    /// time when the current reply ends, or right away after "Send now" interrupts it. Kept on the
+    /// phone, like Hermes Desktop's composer queue.
+    var queuedMessages: [QueuedMessage] = []
+    /// True while you're typing during a reply: collapses expanded thinking so typing stays smooth.
+    var typingMidTurn = false
     var earlierCursor: String?
     var loadingEarlier = false
 
@@ -50,6 +70,8 @@ final class BotChat: Identifiable {
         storedID = sideSessionID
         title = isSideChat ? "New chat" : bot.displayName
         modelLabel = bot.model ?? "Default model"
+        browser = BrowserAgent(chatID: id)
+        browser.onResult = { [weak self] text in Task { await self?.submitHidden(text) } }
     }
 
     private var gateway: GatewayClient? { machine?.gateway }
@@ -57,8 +79,9 @@ final class BotChat: Identifiable {
 
     func owns(sessionID: String) -> Bool { sessionID == runtimeID || sessionID == storedID }
 
+    /// Mid-reply sends are allowed: they're queued (see `queuedMessages`).
     var canSend: Bool {
-        !isStreaming && !isLoading &&
+        !isLoading &&
             (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
     }
 
@@ -96,11 +119,13 @@ final class BotChat: Identifiable {
             Log.chat("attach \(bot.name) resume=\(resumeID) runtime=\(runtimeID ?? "-") stored=\(storedID ?? "-") running=\(isStreaming)")
             // Always paint the stored history, even when a turn is in flight (the in-flight
             // turn isn't stored yet, so it's re-added below as a live placeholder).
-            if !wasStreaming { await reloadTranscript() }
+            if !wasStreaming || !isStreaming { await reloadTranscript() }
             if isStreaming, messages.last?.role != .assistant || messages.last?.isStreaming == false {
                 var m = ChatMessage(role: .assistant, text: ""); m.isStreaming = true
                 messages.append(m)
             }
+            // The reply may have ended while we were disconnected.
+            drainQueueIfIdle()
         } catch {
             Log.chat("attach \(bot.name) FAILED: \(error.localizedDescription)")
             bannerError = error.localizedDescription
@@ -118,6 +143,7 @@ final class BotChat: Identifiable {
             if !fresh.isEmpty, fresh.count >= messages.filter({ !$0.isStreaming }).count || !isStreaming {
                 let live = isStreaming ? messages.last.flatMap { $0.isStreaming ? $0 : nil } : nil
                 messages = fresh + (live.map { [$0] } ?? [])
+                syncArtifacts(live: false)
             }
             earlierCursor = page.earlier
         } catch {
@@ -138,8 +164,10 @@ final class BotChat: Identifiable {
         loadingEarlier = true
         defer { loadingEarlier = false }
         guard let page = try? await machine.transcript(sessionID: sid, bot: bot, before: cursor) else { return }
-        messages = ChatMessage.fromTranscript(page.rows) + messages
+        let older = ChatMessage.fromTranscript(page.rows)
+        messages = older + messages
         earlierCursor = page.earlier
+        syncArtifacts(older.flatMap(\.tools), live: false, older: true)
     }
 
     private func ensureSession() async throws -> String {
@@ -189,18 +217,38 @@ final class BotChat: Identifiable {
         return rid
     }
 
+    /// Feeds finished file-tool calls to the artifact panel. Live calls whose content the args don't
+    /// carry (V4A patches) are read from the machine right away, so that version is kept.
+    private func syncArtifacts(_ tools: [ToolActivity]? = nil, live: Bool, older: Bool = false) {
+        if let machine, let key = transcriptID ?? runtimeID { artifacts.bind(machineID: machine.id, key: key) }
+        let fetch = artifacts.ingest(tools ?? messages.flatMap(\.tools), cwd: workspaceDir, live: live, older: older)
+        guard live, !fetch.isEmpty, let machine else { return }
+        let profile = bot.name
+        Task { [weak self] in
+            for path in fetch {
+                guard let f = try? await machine.readText(path: path, profile: profile), !f.binary else { continue }
+                self?.artifacts.recordRead(path, text: f.text, truncated: f.truncated)
+            }
+        }
+    }
+
     private func adopt(snapshot snap: JSONValue, keepMessages: Bool = false) {
         runtimeID = snap["session_id"]?.string ?? runtimeID
         storedID = snap["stored_session_id"]?.string ?? snap["info"]?["stored_session_id"]?.string ?? storedID
         if let g = snap["execution_generation"]?.double { generation = Int(g) }
         if let m = snap["info"]?["model"]?.string, !m.isEmpty { modelLabel = m }
+        if let c = snap["info"]?["cwd"]?.string, !c.isEmpty { workspaceDir = c }
         if isSideChat, let t = snap["info"]?["title"]?.string ?? snap["title"]?.string, !t.isEmpty { title = t }
         if !keepMessages, let raw = snap["messages"]?.array {
             messages = ChatMessage.fromTranscript(raw)
+            syncArtifacts(live: false)
         }
-        let running = snap["running"]?.bool ?? (snap["status"]?.string == "running")
-        if running {
-            isStreaming = true
+        if let running = snap["running"]?.bool ?? snap["status"]?.string.map({ $0 == "running" }) {
+            // The snapshot is authoritative: a reply that ended while we were disconnected
+            // (missed message.complete) must not leave the chat stuck "streaming".
+            isStreaming = running
+        }
+        if isStreaming {
             if messages.last?.role != .assistant || messages.last?.isStreaming == false {
                 var m = ChatMessage(role: .assistant, text: ""); m.isStreaming = true
                 messages.append(m)
@@ -222,10 +270,43 @@ final class BotChat: Identifiable {
 
     func send(_ override: String? = nil) async {
         let text = (override ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !isStreaming, !text.isEmpty || !attachments.isEmpty, let gateway else { return }
+        guard !text.isEmpty || !attachments.isEmpty, gateway != nil else { return }
         let files = attachments
         draft = ""
+        dictationToken += 1
+        browser.userTookOver()
+        if Voice.shared.isListening && !Voice.shared.conversationMode { Voice.shared.stopListening() }
+        // The keyboard can write its pending autocorrection back into the field just after
+        // it's cleared, bringing the sent text back. Clear it again once that has happened.
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard let self else { return }
+            let left = self.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !left.isEmpty, text.hasSuffix(left) || left == text { self.draft = "" }
+        }
         attachments = []
+        if isStreaming {
+            // Mid-reply: queue it. It goes out when this reply ends, or now via "Send now".
+            queuedMessages.append(QueuedMessage(text: text, attachments: files))
+            Haptics.tap()
+            return
+        }
+        await submit(text: text, files: files)
+    }
+
+    /// Sends one message. `fromQueue` marks a queued message going out after the reply ended: the
+    /// gateway then holds it if the turn is still winding down, instead of treating it as a correction.
+    private func submit(text: String, files: [PendingAttachment], fromQueue: Bool = false) async {
+        guard let gateway else {
+            // Claimed by drainQueueIfIdle but no connection: put it back and release the claim.
+            if fromQueue, let q = submittingQueued {
+                submittingQueued = nil
+                queuedBubblesAdded = false
+                queuedMessages.insert(q, at: 0)
+                isStreaming = false
+            }
+            return
+        }
         bannerError = nil
         Haptics.tap()
 
@@ -236,6 +317,10 @@ final class BotChat: Identifiable {
         placeholder.isStreaming = true
         messages.append(placeholder)
         isStreaming = true
+        if fromQueue {
+            submittingQueued = QueuedMessage(text: text, attachments: files)
+            queuedBubblesAdded = true
+        }
 
         do {
             let sid = try await ensureSession()
@@ -265,23 +350,49 @@ final class BotChat: Identifiable {
 
             // Files ride in the prompt as `@file:` references, ahead of what you typed.
             let body = [fileRefs.joined(separator: "\n"), text].filter { !$0.isEmpty }.joined(separator: "\n\n")
-            let promptText = body.isEmpty ? "What do you see in this image?" : body
+            var promptText = body.isEmpty ? "What do you see in this image?" : body
+            let addsProtocol = !browserProtocolSent && !carMode
+            if addsProtocol { promptText += BrowserProtocol.preamble }
+            if carMode { promptText += CarProtocol.note }
             var params: [String: Any] = ["session_id": sid, "text": promptText,
                                          "profile": bot.name]
             if canonical {
                 params["submission_id"] = UUID().uuidString.lowercased()
                 if !attached.isEmpty { params["attachments"] = attached }
             }
-            Log.chat("submit -> runtime=\(sid) stored=\(storedID ?? "-") canonical=\(canonical)")
+            if fromQueue { params["queued"] = true }
+            Log.chat("submit -> runtime=\(sid) stored=\(storedID ?? "-") canonical=\(canonical) queued=\(fromQueue)")
             let res = try await gateway.request("prompt.submit", params)
             if let g = res["execution_generation"]?.double { generation = Int(g) }
+            if addsProtocol { browserProtocolSent = true }
             Log.chat("submit ok: \(Log.brief(res))")
+            submittingQueued = nil
+            queuedBubblesAdded = false
+        } catch {
+            fail(error.localizedDescription)
+        }
+    }
+
+    /// Browser results go back as a hidden message (kept out of the transcript), starting Hermes's next step.
+    private func submitHidden(_ text: String) async {
+        guard let gateway, !isStreaming, queuedMessages.isEmpty else { return }
+        var placeholder = ChatMessage(role: .assistant, text: "")
+        placeholder.isStreaming = true
+        messages.append(placeholder)
+        isStreaming = true
+        do {
+            let sid = try await ensureSession()
+            var params: [String: Any] = ["session_id": sid, "text": text, "profile": bot.name, "display_kind": "hidden"]
+            if canonical { params["submission_id"] = UUID().uuidString.lowercased() }
+            let res = try await gateway.request("prompt.submit", params)
+            if let g = res["execution_generation"]?.double { generation = Int(g) }
         } catch {
             fail(error.localizedDescription)
         }
     }
 
     func stop() async {
+        browser.userTookOver()
         guard let sid = runtimeID, let gateway else { return }
         Haptics.soft()
         statusLine = "Stopping…"
@@ -293,6 +404,83 @@ final class BotChat: Identifiable {
         }
         do { try await gateway.request("session.interrupt", params) }
         catch { bannerError = error.localizedDescription; statusLine = nil }
+    }
+
+    /// "Send now": interrupt the current reply; the queued messages go out as soon as it stops.
+    func sendQueuedNow() async {
+        guard !queuedMessages.isEmpty else { return }
+        guard gateway?.state == .ready else {
+            // Nothing can go out offline: say so instead of a button that silently does nothing.
+            bannerError = "Not connected. Your queued messages will send when \(machine?.label ?? "Hermes") is back."
+            return
+        }
+        if isStreaming { await stop() } else { drainQueueIfIdle() }
+    }
+
+    /// True while a queued message is being submitted (claimed by drainQueueIfIdle).
+    @ObservationIgnored private var queueSubmitting = false
+    /// The queued message currently being submitted, so a failed submit can put it back.
+    @ObservationIgnored private var submittingQueued: QueuedMessage?
+    /// Whether that queued message's optimistic user + reply bubbles are in `messages`.
+    @ObservationIgnored private var queuedBubblesAdded = false
+
+    func removeQueued(_ id: QueuedMessage.ID) {
+        queuedMessages.removeAll { $0.id == id }
+    }
+
+    /// Steer: slip a queued message into the reply that's running now, picked up at the bot's next
+    /// step without stopping it (Hermes's `session.steer`). Text only. If the reply has already
+    /// ended, it's sent as a normal message; if steering isn't possible, it stays queued.
+    func steerQueued(_ id: QueuedMessage.ID) async {
+        guard let q = queuedMessages.first(where: { $0.id == id }) else { return }
+        guard q.attachments.isEmpty else {
+            bannerError = "Photos and files can't be steered in. This one will send when the reply ends."
+            return
+        }
+        guard isStreaming, let sid = runtimeID, let gateway, gateway.state == .ready else {
+            if !isStreaming { removeQueued(id); await submit(text: q.text, files: []) }
+            else { bannerError = "Not connected. It stays queued until \(machine?.label ?? "Hermes") is back." }
+            return
+        }
+        removeQueued(id)
+        Haptics.tap()
+        do {
+            // The session service only steers the run it names: the reply on screen, not a later one.
+            var params: [String: Any] = ["session_id": sid, "text": q.text, "profile": bot.name]
+            if let generation { params["execution_generation"] = generation }
+            let res = try await gateway.request("session.steer", params)
+            if res["status"]?.string == "rejected" {
+                // The reply finished (or the bot couldn't take it mid-step): send it as a normal message.
+                if isStreaming { queuedMessages.insert(q, at: 0) } else { await submit(text: q.text, files: []) }
+            } else {
+                var m = ChatMessage(role: .user, text: q.text)
+                m.steered = true
+                // Shown just above the live reply, where the bot picks it up.
+                if let i = messages.lastIndex(where: { $0.role == .assistant && $0.isStreaming }) { messages.insert(m, at: i) }
+                else { messages.append(m) }
+            }
+        } catch {
+            queuedMessages.insert(q, at: 0)
+            bannerError = (error as? GatewayClient.RPCError)?.code == 4010
+                ? "\(bot.displayName) can't be steered mid-reply. It stays queued." : error.localizedDescription
+        }
+    }
+
+    /// Sends the oldest queued message once nothing is streaming. The next one waits for that reply.
+    private func drainQueueIfIdle() {
+        // isLoading is only set while the first attach paints an empty chat; don't wait for it.
+        guard !isStreaming, !queueSubmitting, !queuedMessages.isEmpty, !browser.running else { return }
+        guard gateway?.state == .ready else { return }   // stays queued until we reconnect
+        // Claim the turn now: the submit below starts in a new task, and a second drain
+        // (turn end + reconnect) must not send the next queued message in the meantime.
+        isStreaming = true
+        queueSubmitting = true
+        submittingQueued = queuedMessages.first
+        let next = queuedMessages.removeFirst()
+        Task {
+            await submit(text: next.text, files: next.attachments, fromQueue: true)
+            queueSubmitting = false
+        }
     }
 
     func regenerateLast() async {
@@ -352,8 +540,10 @@ final class BotChat: Identifiable {
             guard name != "clarify" else { return }
             mutateLast { m in
                 if let s = m.thinkingStartedAt, m.thinkingDuration == nil { m.thinkingDuration = Date().timeIntervalSince(s) }
+                // `args` is the full call (the gateway sends it since the desktop shows it while the tool runs).
                 m.tools.append(ToolActivity(id: p["tool_id"]?.string ?? UUID().uuidString, name: name,
-                                            preview: p["preview"]?.string ?? p["context"]?.string ?? "", done: false))
+                                            preview: p["preview"]?.string ?? p["context"]?.string ?? "", done: false,
+                                            args: p["args"].map { ChatMessage.jsonString($0) } ?? ""))
             }
             statusLine = "Using \(Self.friendlyToolName(name))…"
         case "tool.complete":
@@ -362,9 +552,13 @@ final class BotChat: Identifiable {
                 if let i = m.tools.lastIndex(where: { $0.id == tid || (!$0.done && $0.name == p["name"]?.string) }) {
                     m.tools[i].done = true
                     if m.tools[i].preview.isEmpty, let s = p["summary"]?.string { m.tools[i].preview = s }
+                    // The result says whether a write failed (artifacts skip failed calls).
+                    if let r = p["result"] { m.tools[i].result = r.string ?? ChatMessage.jsonString(r) }
+                    if m.tools[i].args.isEmpty, let a = p["args"] { m.tools[i].args = ChatMessage.jsonString(a) }
                 }
             }
             statusLine = nil
+            syncArtifacts(live: true)
         case "status.update":
             let kind = p["kind"]?.string ?? ""
             if ["status", "compacting", "lifecycle", "process"].contains(kind), let t = p["text"]?.string, !t.isEmpty {
@@ -387,13 +581,20 @@ final class BotChat: Identifiable {
                 m.tools = m.tools.map { var t = $0; t.done = true; return t }
                 m.isStreaming = false
             }
+            let reply = messages.last(where: { $0.role == .assistant })?.text ?? finalText
+            let browserActions = carMode || p["status"]?.string == "interrupted" || p["error"]?.string?.isEmpty == false
+                ? nil : BrowserProtocol.actions(in: reply)
             finishTurn()
             Haptics.success()
             speakReplyIfNeeded()
+            onReplyComplete?(reply, p["error"]?.string)
             // Repaint from the stored transcript: the authoritative trace, including turns and
             // messages sent from the Webapp, Desktop or the CLI while this screen was open.
             Task {
                 await reloadTranscript()
+                // The reply ended with a browser block: run it (your queued messages win).
+                if let browserActions, queuedMessages.isEmpty { browser.handle(browserActions) }
+                drainQueueIfIdle()
                 await machine?.loadBots()
             }
         case "session.title":
@@ -491,8 +692,12 @@ final class BotChat: Identifiable {
         let v = Voice.shared
         if v.isListening { v.stopListening(); return }
         let base = draft.isEmpty ? "" : draft + " "
+        let token = dictationToken
         await v.startListening(autoStopAfterPause: false,
-                               partial: { [weak self] t in self?.draft = base + t },
+                               partial: { [weak self] t in
+                                   guard let self, self.dictationToken == token else { return }
+                                   self.draft = base + t
+                               },
                                finished: { _ in })
     }
 
@@ -512,8 +717,12 @@ final class BotChat: Identifiable {
     private func listenAndSend() async {
         let v = Voice.shared
         guard v.conversationMode, !isStreaming else { return }
+        let token = dictationToken
         await v.startListening(autoStopAfterPause: true,
-                               partial: { [weak self] t in self?.draft = t },
+                               partial: { [weak self] t in
+                                   guard let self, self.dictationToken == token else { return }
+                                   self.draft = t
+                               },
                                finished: { [weak self] text in
                                    guard let self else { return }
                                    if text.isEmpty { v.conversationMode = false; return }
@@ -523,7 +732,7 @@ final class BotChat: Identifiable {
 
     private func speakReplyIfNeeded() {
         let v = Voice.shared
-        guard v.conversationMode || v.readAloud, let reply = messages.last(where: { $0.role == .assistant })?.text else { return }
+        guard !carMode, v.conversationMode || v.readAloud, let reply = messages.last(where: { $0.role == .assistant })?.text else { return }
         v.speak(reply) { [weak self] in
             guard v.conversationMode else { return }
             Task { await self?.listenAndSend() }
@@ -546,6 +755,19 @@ final class BotChat: Identifiable {
         isStreaming = false
         statusLine = nil
         Haptics.warning()
+        onReplyComplete?("", message)
+        if let q = submittingQueued {
+            // A queued message that couldn't be sent goes back to the front of the queue
+            // instead of being lost, and its optimistic bubbles are removed. It waits for
+            // "Send now" or the next reply to end, so a failing connection isn't retried in a loop.
+            submittingQueued = nil
+            queuedMessages.insert(q, at: 0)
+            if queuedBubblesAdded, let i = messages.lastIndex(where: { $0.role == .user }) { messages.removeSubrange(i...) }
+            queuedBubblesAdded = false
+        } else {
+            // The reply ended with an error: still send what was queued after it.
+            drainQueueIfIdle()
+        }
     }
 
     private func mutateLast(_ f: (inout ChatMessage) -> Void) {
@@ -560,5 +782,17 @@ final class BotChat: Identifiable {
                    "skill_view": "skills", "delegate_task": "sub-agent", "execute_code": "code runner",
                    "vision_analyze": "vision", "todo": "to-do list", "cronjob": "routines"]
         return map[raw] ?? raw.replacingOccurrences(of: "_", with: " ")
+    }
+}
+
+/// A message typed while a reply was streaming, waiting to be sent.
+struct QueuedMessage: Identifiable, Hashable {
+    let id = UUID()
+    let text: String
+    let attachments: [PendingAttachment]
+
+    var preview: String {
+        if !text.isEmpty { return text }
+        return attachments.map(\.filename).joined(separator: ", ")
     }
 }

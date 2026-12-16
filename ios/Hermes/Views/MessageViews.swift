@@ -79,6 +79,10 @@ private struct UserBubble: View {
                             Label("Copy", systemImage: "doc.on.doc")
                         }
                     }
+                if message.steered {
+                    Label("Steered into the reply", systemImage: "arrow.turn.down.right")
+                        .font(.caption2).foregroundStyle(Theme.textTertiary)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -100,6 +104,13 @@ private struct AssistantBlock: View {
             }
             if !message.tools.isEmpty {
                 ToolTimeline(tools: message.tools)
+                // Markdown / HTML files the agent wrote: outside the timeline so a collapsed list can't hide them.
+                let artifacts = ArtifactLogic.refs(message.tools)
+                if !artifacts.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(artifacts) { ArtifactCard(ref: $0) }
+                    }
+                }
             }
             if !message.text.isEmpty {
                 // While streaming, paths may be half-typed: files appear once the reply is complete.
@@ -128,6 +139,7 @@ private struct AssistantBlock: View {
 private struct ThinkingDisclosure: View {
     let message: ChatMessage
     @State private var expanded = false
+    @Environment(\.collapseThinking) private var collapseThinking
 
     private var label: String {
         if let d = message.thinkingDuration { return "Thought for \(max(1, Int(d.rounded())))s" }
@@ -166,6 +178,18 @@ private struct ThinkingDisclosure: View {
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
+        // Typing during a reply: fold the live reasoning away so the keyboard stays responsive.
+        .onChange(of: collapseThinking) { _, collapse in if collapse { expanded = false } }
+    }
+}
+
+private struct CollapseThinkingKey: EnvironmentKey { static let defaultValue = false }
+
+extension EnvironmentValues {
+    /// True while the user types during a reply; expanded thinking sections collapse.
+    var collapseThinking: Bool {
+        get { self[CollapseThinkingKey.self] }
+        set { self[CollapseThinkingKey.self] = newValue }
     }
 }
 

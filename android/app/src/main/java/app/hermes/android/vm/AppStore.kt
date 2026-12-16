@@ -22,7 +22,7 @@ object AppStore {
     var machines by mutableStateOf<List<Machine>>(emptyList())
     var chat by mutableStateOf<BotChat?>(null)
     var group by mutableStateOf<GroupChat?>(null)
-    var appearance by mutableStateOf("dark")   // "system" | "light" | "dark"
+    var appearance by mutableStateOf("system")   // "system" | "light" | "dark"
 
     private var started = false
 

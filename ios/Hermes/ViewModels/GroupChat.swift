@@ -28,6 +28,20 @@ final class GroupChat: Identifiable {
         self.roomID = roomID
         self.id = roomID
         self.name = name
+        // Show the roster from the group list right away; groups.state refreshes it.
+        members = machine.rooms.first { $0.id == roomID }?.memberProfiles ?? []
+    }
+
+    /// True while the machine's connection is down; the screen says "Connecting…" instead of "0 bots".
+    var isOffline: Bool { machine?.gateway.state != .ready }
+
+    /// Reconnects the machine if its connection dropped (phone slept, network switched).
+    @discardableResult
+    private func ensureConnected() async -> Bool {
+        guard let m = machine else { return false }
+        if m.gateway.state == .ready { return true }
+        await m.wake()
+        return m.gateway.state == .ready
     }
 
     func close() { pollTask?.cancel(); pollTask = nil }
@@ -39,7 +53,7 @@ final class GroupChat: Identifiable {
         pollTask?.cancel()
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
-                let busy = self?.isWorking ?? false
+                let busy = (self?.isWorking ?? false) || (self?.isOffline ?? false)
                 try? await Task.sleep(for: .seconds(busy ? 3 : 12))
                 guard let self, !Task.isCancelled else { return }
                 await self.poll()
@@ -48,7 +62,7 @@ final class GroupChat: Identifiable {
     }
 
     func poll() async {
-        guard let g = machine?.gateway, g.state == .ready else { return }
+        guard await ensureConnected(), let g = machine?.gateway else { return }
         do {
             var more = true
             while more {
@@ -77,7 +91,12 @@ final class GroupChat: Identifiable {
 
     func send() async {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, let g = machine?.gateway else { return }
+        guard !text.isEmpty else { return }
+        guard await ensureConnected(), let g = machine?.gateway else {
+            error = "Can't reach \(machine?.label ?? "Hermes") right now. Check your connection, then try again."
+            return
+        }
+        error = nil
         draft = ""
         Haptics.tap()
         let eventID = UUID().uuidString.lowercased()

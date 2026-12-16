@@ -44,8 +44,18 @@ enum MediaRefs {
 struct MediaSource {
     let machine: Machine
     let profile: String
+    /// The chat's working folder, for tool paths that are relative.
+    var cwd: String? = nil
 
     func data(_ path: String) async throws -> Data { try await machine.fileData(path: path, profile: profile) }
+
+    func resolve(_ path: String) -> String { ArtifactLogic.resolve(path, cwd: cwd) }
+    func readText(_ path: String) async throws -> Machine.TextFile {
+        try await machine.readText(path: resolve(path), profile: profile)
+    }
+    func writeText(_ path: String, _ text: String) async throws {
+        try await machine.writeText(path: resolve(path), text: text, profile: profile)
+    }
 }
 
 private struct MediaSourceKey: EnvironmentKey { static let defaultValue: MediaSource? = nil }
@@ -113,9 +123,13 @@ private struct FileCard: View {
     @State private var busy = false
     @State private var error: String?
     @State private var previewURL: URL?
+    @State private var showArtifact = false
 
     var body: some View {
-        Button { Task { await open() } } label: {
+        Button {
+            // Markdown and HTML open in the app's own viewer (HTML sandboxed); anything else goes to the share sheet.
+            if ArtifactKind(path: path) != nil { showArtifact = true } else { Task { await open() } }
+        } label: {
             HStack(spacing: 12) {
                 Image(systemName: icon).font(.title3).foregroundStyle(Theme.textSecondary).frame(width: 28)
                 VStack(alignment: .leading, spacing: 2) {
@@ -133,6 +147,7 @@ private struct FileCard: View {
         .buttonStyle(.plain)
         .disabled(busy)
         .sheet(item: $previewURL) { url in ShareSheet(items: [url]) }
+        .fullScreenCover(isPresented: $showArtifact) { ArtifactStandaloneView(path: path, source: source) }
     }
 
     private var icon: String {
@@ -207,3 +222,4 @@ private struct ImageViewer: View {
         .preferredColorScheme(.dark)
     }
 }
+

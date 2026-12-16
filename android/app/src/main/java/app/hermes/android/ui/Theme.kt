@@ -72,7 +72,7 @@ object Theme {
     val maxContentWidth = 760.dp
 }
 
-/** Dark by default; Settings → Appearance can switch to light or follow the system. */
+/** Follows the system by default; Settings → Appearance can force light or dark. */
 @Composable
 fun HermesTheme(content: @Composable () -> Unit) {
     val dark = when (AppStore.appearance) {

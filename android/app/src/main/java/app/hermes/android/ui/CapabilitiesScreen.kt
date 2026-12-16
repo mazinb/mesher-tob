@@ -62,6 +62,16 @@ import app.hermes.android.core.Haptics
 import app.hermes.android.model.Bot
 import app.hermes.android.net.Http
 import app.hermes.android.vm.AppStore
+import app.hermes.android.vm.cancelNousSignIn
+import app.hermes.android.vm.pollNousSignIn
+import app.hermes.android.vm.startNousSignIn
+import app.hermes.android.vm.nousStatus
+import app.hermes.android.vm.NousSignInStart
+import app.hermes.android.vm.NousStatus
+import app.hermes.android.core.get
+import app.hermes.android.core.str
+import app.hermes.android.core.AppScope
+import androidx.compose.ui.text.style.TextAlign
 import app.hermes.android.vm.ConnectorApp
 import app.hermes.android.vm.HubSkill
 import app.hermes.android.vm.Machine
@@ -114,6 +124,10 @@ fun CapabilitiesScreen() {
     var apps by remember { mutableStateOf<List<ConnectorApp>>(emptyList()) }
     var appsAvailable by remember { mutableStateOf(true) }
     var appsReason by remember { mutableStateOf<String?>(null) }
+    /** The machine's Nous account: null when unknown. Apps need a real (non free-tier) sign-in. */
+    var nous by remember { mutableStateOf<NousStatus?>(null) }
+    /** Bumped after a Nous sign-in so the page reloads. */
+    var reloadKey by remember { mutableStateOf(0) }
     var machineMenu by remember { mutableStateOf(false) }
     var connected by remember { mutableStateOf<Set<String>>(emptySet()) }
     val connecting = remember { mutableStateMapOf<String, String>() }
@@ -131,11 +145,11 @@ fun CapabilitiesScreen() {
         try { val (avail, set) = m.connectorStates(b); if (avail) connected = set } catch (_: Exception) {}
     }
 
-    LaunchedEffect(machine?.id) {
+    LaunchedEffect(machine?.id, reloadKey) {
         val (m, b) = pair ?: return@LaunchedEffect
         // Start clean: nothing from the previous machine may linger while this one loads.
         apps = emptyList(); connected = emptySet(); featured = emptyList(); found = emptyList(); installedByBot = emptyMap()
-        appsAvailable = true; appsReason = null; error = null
+        appsAvailable = true; appsReason = null; error = null; nous = null
         loading = true
         // A result or the machine's error message. Cancellation (switching machines) is never caught,
         // so a cancelled load stops here instead of writing the old machine's results.
@@ -145,6 +159,7 @@ fun CapabilitiesScreen() {
             val c = async { attempt { m.connectorCatalog(b) } }
             val s = async { attempt { m.connectorStates(b) } }
             val f = async { attempt { m.browseSkills(b) } }
+            val n = async { attempt { m.nousStatus() } }
             val (cat, catErr) = c.await(); val (st, stErr) = s.await(); val (fe, feErr) = f.await()
             val have = m.bots.associate { bot -> bot.name to (attempt { m.installedSkills(bot).map { it.name }.toSet() }.first ?: emptySet()) }
             apps = cat.orEmpty()
@@ -154,6 +169,7 @@ fun CapabilitiesScreen() {
             connected = if (available) st?.second.orEmpty() else emptySet()
             featured = fe.orEmpty()
             installedByBot = have
+            nous = n.await().first
             if (feErr != null && featured.isEmpty()) error = "Couldn't load skills from ${m.label}: $feErr"
         }
         loading = false
@@ -263,7 +279,20 @@ fun CapabilitiesScreen() {
 
             if (filter != CapFilter.Skills) {
                 item { SectionHeader("Apps", shownApps.size) }
-                if (!appsAvailable) item {
+                val nousNow = nous
+                if (!appsAvailable && nousNow != null && nousNow.needsSignIn) item {
+                    Column(Modifier.padding(horizontal = 24.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(if (nousNow.freeTier) "${m.label} is on the Nous free tier" else "${m.label} isn't signed in to Nous",
+                            color = Theme.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Apps need a Nous account. Sign in from here, with no terminal needed. It's the same as running `hermes auth upgrade` on the machine, and keeps anything the free tier already connected.",
+                            color = Theme.textSecondary, fontSize = 12.sp)
+                        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(50)).background(Theme.textPrimary)
+                            .clickable { Nav.push("nous-sign-in") { NousSignInScreen(m) { reloadKey++ } } }
+                            .padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                            Text("Sign in with Nous", color = Theme.background, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                } else if (!appsAvailable) item {
                     Column(Modifier.padding(horizontal = 24.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("Apps aren't turned on for ${m.label}.", color = Theme.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         Text("Hermes offers apps only when the machine is signed in to a Nous account that has apps, and apps aren't switched off in its settings. Check Hermes on that machine (Settings → Providers).",
@@ -389,5 +418,94 @@ private fun AppLogo(app: ConnectorApp) {
         val i = img
         if (i != null) Image(i, null, modifier = Modifier.size(30.dp))
         else Text(app.name.take(1), color = Color(0xFF555555), fontWeight = FontWeight.SemiBold)
+    }
+}
+
+/** Shows the Nous sign-in code, opens the Nous page, and waits for Hermes to finish the sign-in. */
+@Composable
+fun NousSignInScreen(machine: Machine, onSignedIn: () -> Unit) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var start by remember { mutableStateOf<NousSignInStart?>(null) }
+    var phase by remember { mutableStateOf("starting") }      // starting / waiting / done / failed
+    var message by remember { mutableStateOf<String?>(null) }
+    var attempt by remember { mutableStateOf(0) }
+    var copied by remember { mutableStateOf(false) }
+
+    fun open(url: String) {
+        try { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: Exception) {}
+    }
+
+    LaunchedEffect(attempt) {
+        phase = "starting"; message = null; copied = false
+        val s = try { machine.startNousSignIn() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
+            phase = "failed"; message = "Couldn't start the sign-in: ${e.message}"; return@LaunchedEffect
+        }
+        start = s; phase = "waiting"
+        s.url?.let { open(it) }
+        while (phase == "waiting") {
+            if (System.currentTimeMillis() > s.expiresAtMs) { phase = "failed"; message = "The code expired. Try again."; break }
+            val res = try { machine.pollNousSignIn(s.sessionId) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
+            if (res == null) { kotlinx.coroutines.delay(3_000); continue }
+            when (res["status"].str ?: "pending") {
+                "pending" -> {}
+                "approved" -> { Haptics.success(); phase = "done"; message = res["account_email"].str }
+                "cancelled" -> { phase = "failed"; message = "The sign-in was cancelled." }
+                else -> { phase = "failed"; message = res["error_message"].str ?: "The sign-in didn't finish. Try again." }
+            }
+        }
+    }
+
+    OverlayScreen("Sign in with Nous", closeIsBack = false, onClose = {
+        if (phase == "done") onSignedIn()
+        start?.takeIf { phase == "waiting" }?.let { s -> AppScope.launch { machine.cancelNousSignIn(s.sessionId) } }
+        Nav.pop()
+    }) {
+        Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(18.dp)) {
+            when (phase) {
+                "starting" -> { Spinner(); Text("Asking ${machine.label} to start the sign-in…", color = Theme.textSecondary) }
+                "waiting" -> start?.let { s ->
+                    Text("Open the Nous page, sign in, and approve this code:", color = Theme.textSecondary, textAlign = TextAlign.Center)
+                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Theme.surface).clickable {
+                        val cm = ctx.getSystemService(android.content.ClipboardManager::class.java)
+                        cm?.setPrimaryClip(android.content.ClipData.newPlainText("Nous code", s.code))
+                        copied = true; Haptics.tap()
+                    }.padding(vertical = 18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(s.code, color = Theme.textPrimary, fontSize = 32.sp, fontWeight = FontWeight.Bold,
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                        Text(if (copied) "Copied" else "Tap to copy", color = Theme.textTertiary, fontSize = 12.sp)
+                    }
+                    s.url?.let { url ->
+                        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(50)).background(Theme.textPrimary).clickable { open(url) }
+                            .padding(vertical = 14.dp), contentAlignment = Alignment.Center) {
+                            Text("Open Nous sign-in", color = Theme.background, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Spinner(16.dp); Spacer(Modifier.width(8.dp))
+                        Text("Waiting for you to approve…", color = Theme.textSecondary, fontSize = 13.sp)
+                    }
+                    Text("This signs ${machine.label} in to your Nous account, the same as `hermes auth upgrade`. Apps the free tier connected carry over.",
+                        color = Theme.textTertiary, fontSize = 12.sp, textAlign = TextAlign.Center)
+                }
+                "done" -> {
+                    Icon(Icons.Default.Check, null, tint = Theme.success, modifier = Modifier.size(52.dp))
+                    Text("Signed in", color = Theme.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                    Text(message?.let { "${machine.label} is now signed in as $it. Apps are ready to connect." }
+                        ?: "${machine.label} is now signed in to Nous. Apps are ready to connect.", color = Theme.textSecondary, textAlign = TextAlign.Center)
+                    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(50)).background(Theme.textPrimary)
+                        .clickable { onSignedIn(); Nav.pop() }.padding(vertical = 14.dp), contentAlignment = Alignment.Center) {
+                        Text("Done", color = Theme.background, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                else -> {
+                    Text(message ?: "The sign-in didn't finish.", color = Theme.textSecondary, textAlign = TextAlign.Center)
+                    Box(Modifier.clip(RoundedCornerShape(50)).border(1.dp, Theme.stroke, RoundedCornerShape(50))
+                        .clickable { attempt++ }.padding(horizontal = 20.dp, vertical = 10.dp)) {
+                        Text("Try again", color = Theme.textPrimary)
+                    }
+                }
+            }
+        }
     }
 }

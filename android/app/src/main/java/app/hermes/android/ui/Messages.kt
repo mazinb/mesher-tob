@@ -52,6 +52,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -73,6 +74,7 @@ import app.hermes.android.core.copyToClipboard
 import app.hermes.android.core.prettyJson
 import app.hermes.android.core.shareText
 import app.hermes.android.model.ChatMessage
+import app.hermes.android.model.ArtifactLogic
 import app.hermes.android.model.PendingApproval
 import app.hermes.android.model.PendingClarify
 import app.hermes.android.model.Role
@@ -137,6 +139,7 @@ private fun UserBubble(message: ChatMessage) {
                     DropdownMenuItem({ Text("Copy") }, { copyToClipboard(message.text); menu = false })
                 }
             }
+            if (message.steered) Text("↳ Steered into the reply", color = Theme.textTertiary, fontSize = 11.sp)
         }
     }
 }
@@ -145,7 +148,12 @@ private fun UserBubble(message: ChatMessage) {
 private fun AssistantBlock(message: ChatMessage, isLast: Boolean, onRegenerate: () -> Unit) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (message.reasoning.isNotEmpty()) ThinkingDisclosure(message)
-        if (message.tools.isNotEmpty()) ToolTimeline(message.tools)
+        if (message.tools.isNotEmpty()) {
+            ToolTimeline(message.tools)
+            // Markdown / HTML files the agent wrote: outside the timeline so a collapsed list can't hide them.
+            val artifacts = remember(message.tools) { ArtifactLogic.refs(message.tools) }
+            for (a in artifacts) ArtifactCard(a)
+        }
         if (message.text.isNotEmpty()) {
             // While streaming, paths may be half-typed: files appear once the reply is complete.
             val (shown, paths) = if (message.isStreaming) message.text to emptyList() else MediaRefs.extract(message.text)
@@ -165,9 +173,15 @@ private fun AssistantBlock(message: ChatMessage, isLast: Boolean, onRegenerate: 
     }
 }
 
+/** True while the user types during a reply; expanded thinking sections collapse. */
+val LocalCollapseThinking = compositionLocalOf { false }
+
 @Composable
 private fun ThinkingDisclosure(message: ChatMessage) {
     var expanded by remember { mutableStateOf(false) }
+    // Typing during a reply: fold the live reasoning away so the keyboard stays responsive.
+    val collapse = LocalCollapseThinking.current
+    LaunchedEffect(collapse) { if (collapse) expanded = false }
     val label = message.thinkingDuration?.let { "Thought for ${max(1, ((it + 500) / 1000).toInt())}s" }
         ?: if (message.isStreaming && message.text.isEmpty()) "Thinking" else "Thoughts"
     Column(Modifier.animateContentSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {

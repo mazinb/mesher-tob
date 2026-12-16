@@ -240,6 +240,8 @@ data class ChatMessage(
     val thinkingStartedAt: Long? = null,
     val thinkingDuration: Long? = null,   // millis
     val errorText: String? = null,
+    /** Sent with Steer into a reply that was running (shown with a small label until the transcript reloads). */
+    val steered: Boolean = false,
 ) {
     companion object {
         /**

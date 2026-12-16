@@ -2,6 +2,9 @@ package app.hermes.android.vm
 
 import app.hermes.android.core.arr
 import app.hermes.android.core.bool
+import app.hermes.android.core.dbl
+import app.hermes.android.core.parseJson
+import okhttp3.RequestBody.Companion.toRequestBody
 import app.hermes.android.core.get
 import app.hermes.android.core.str
 import app.hermes.android.model.Bot
@@ -60,4 +63,48 @@ suspend fun Machine.searchSkills(q: String, bot: Bot): List<HubSkill> =
 private fun hubSkill(j: JsonElement): HubSkill? {
     val n = j["name"].str?.takeIf { it.isNotEmpty() } ?: return null
     return HubSkill(n, j["description"].str ?: "", j["source"].str ?: "", j["identifier"].str)
+}
+
+// Nous sign-in from the phone: what `hermes auth upgrade` does, over Hermes's own Accounts API.
+
+data class NousStatus(val loggedIn: Boolean, val freeTier: Boolean) {
+    val needsSignIn: Boolean get() = !loggedIn || freeTier
+}
+
+data class NousSignInStart(val sessionId: String, val code: String, val url: String?, val expiresAtMs: Long)
+
+private fun Machine.apiUrl(path: String) = "${url.trimEnd('/')}/$path"
+
+/** The machine's Nous login, from Hermes's Accounts list (never a token: only its status). */
+suspend fun Machine.nousStatus(): NousStatus {
+    val (body, code) = http(okhttp3.Request.Builder().url(apiUrl("api/providers/oauth")))
+    if (code !in 200..299) throw httpError(body, code)
+    val j = parseJson(body)
+    val rows = (j["providers"].arr ?: j.arr).orEmpty()
+    val status = rows.firstOrNull { it["id"].str == "nous" }?.get("status")
+    return NousStatus(status["logged_in"].bool ?: false, status["free_tier"].bool ?: false)
+}
+
+/** Starts Hermes's Nous device sign-in. The person approves it on the Nous page in their browser. */
+suspend fun Machine.startNousSignIn(): NousSignInStart {
+    val req = okhttp3.Request.Builder().url(apiUrl("api/providers/oauth/nous/start"))
+        .post(ByteArray(0).toRequestBody(null))
+    val (body, code) = http(req)
+    if (code !in 200..299) throw httpError(body, code)
+    val j = parseJson(body)
+    val sid = j["session_id"].str ?: throw Exception("Hermes didn't start the Nous sign-in")
+    val userCode = j["user_code"].str ?: throw Exception("Hermes didn't start the Nous sign-in")
+    val expires = (j["expires_in"].dbl ?: 900.0).toLong() * 1000
+    return NousSignInStart(sid, userCode, j["verification_url"].str, System.currentTimeMillis() + expires)
+}
+
+/** Waits up to ~20s for the sign-in to finish; returns the session's status fields. */
+suspend fun Machine.pollNousSignIn(sessionId: String): JsonElement? {
+    val (body, code) = http(okhttp3.Request.Builder().url(apiUrl("api/providers/oauth/nous/poll/$sessionId?wait=20")))
+    if (code !in 200..299) throw httpError(body, code)
+    return parseJson(body)
+}
+
+suspend fun Machine.cancelNousSignIn(sessionId: String) {
+    try { http(okhttp3.Request.Builder().url(apiUrl("api/providers/oauth/sessions/$sessionId")).delete()) } catch (_: Exception) {}
 }

@@ -1,6 +1,12 @@
 package app.hermes.android.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import app.hermes.android.core.Haptics
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -66,7 +72,7 @@ fun GroupChatScreen(machineID: String, roomID: String, name: String) {
     var confirmLeave by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().background(Theme.background).navigationBarsPadding().imePadding()) {
-        TopBar(group?.name ?: name, subtitle = "${group?.members?.size ?: 0} bots", onBack = { Nav.back() }) {
+        TopBar(group?.name ?: name, subtitle = group?.let { g -> if (g.members.isEmpty() && g.isOffline) "Connecting…" else "${g.members.size} bot${if (g.members.size == 1) "" else "s"}" } ?: "", onBack = { Nav.back() }) {
             Box {
                 IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Group options", tint = Theme.textPrimary) }
                 DropdownMenu(menu, { menu = false }, containerColor = Theme.surface) {
@@ -152,18 +158,70 @@ private fun GroupMessageRow(message: RoomMessage, bot: Bot?) {
     }
 }
 
+private data class MentionSuggestion(val handle: String, val title: String, val bot: Bot?)
+
+/** The word being typed when it starts with "@" (no space yet), else null. */
+private fun mentionQuery(text: String): String? {
+    val last = text.split(' ').last()
+    return if (last.startsWith("@") && '\n' !in last) last.drop(1).lowercase() else null
+}
+
+private fun mentionSuggestions(group: GroupChat, q: String): List<MentionSuggestion> {
+    val out = group.members.mapNotNull { handle ->
+        val bot = group.machine?.bot(handle)
+        val title = bot?.displayName ?: handle
+        val t = title.lowercase()
+        if (q.isEmpty() || handle.lowercase().startsWith(q) || t.startsWith(q) || t.contains(" $q")) MentionSuggestion(handle, title, bot) else null
+    }.toMutableList()
+    if (q.isEmpty() || "all".startsWith(q) || "everyone".startsWith(q)) out += MentionSuggestion("all", "Everyone", null)
+    // Already typed exactly: nothing left to suggest.
+    return if (out.size == 1 && out[0].handle == q) emptyList() else out
+}
+
 @Composable
 private fun GroupComposer(group: GroupChat) {
     val scope = rememberCoroutineScope()
     val ready = group.draft.isNotBlank()
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(Theme.surface).border(1.dp, Theme.stroke, RoundedCornerShape(26.dp))
-        .padding(10.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Box(Modifier.weight(1f).padding(vertical = 8.dp, horizontal = 6.dp)) {
-            if (group.draft.isEmpty()) Text("Message the group", color = Theme.textTertiary, fontSize = 16.sp)
-            BasicTextField(group.draft, { group.draft = it }, textStyle = TextStyle(color = Theme.textPrimary, fontSize = 16.sp),
-                cursorBrush = SolidColor(Theme.textPrimary), maxLines = 6, modifier = Modifier.fillMaxWidth())
+    var field by remember { mutableStateOf(TextFieldValue(group.draft)) }
+    // Sent or changed elsewhere (cleared after send): follow it, cursor at the end.
+    LaunchedEffect(group.draft) {
+        if (field.text != group.draft) field = TextFieldValue(group.draft, TextRange(group.draft.length))
+    }
+    val suggestions = mentionQuery(group.draft)?.let { mentionSuggestions(group, it) }.orEmpty()
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (suggestions.isNotEmpty()) {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Theme.surface)
+                .border(1.dp, Theme.stroke, RoundedCornerShape(18.dp)).padding(vertical = 4.dp)) {
+                for (sug in suggestions) {
+                    Row(Modifier.fillMaxWidth().clickable {
+                        val words = group.draft.split(' ').dropLast(1) + "@${sug.handle}"
+                        val text = words.joinToString(" ") + " "
+                        group.draft = text
+                        field = TextFieldValue(text, TextRange(text.length))
+                        Haptics.tap()
+                    }.padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (sug.bot != null) BotAvatar(sug.bot, 28.dp)
+                        else Box(Modifier.size(28.dp).clip(CircleShape).background(Theme.surfaceRaised), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.Groups, null, tint = Theme.textSecondary, modifier = Modifier.size(16.dp))
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Text(sug.title, color = Theme.textPrimary)
+                        Spacer(Modifier.width(6.dp))
+                        Text("@${sug.handle}", color = Theme.textTertiary, fontSize = 12.sp)
+                    }
+                }
+            }
         }
-        if (group.isWorking) RoundButton(Icons.Default.Stop, "Stop the discussion", filled = true) { scope.launch { group.stop() } }
-        RoundButton(Icons.Default.ArrowUpward, "Send", filled = ready, enabled = ready) { scope.launch { group.send() } }
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(Theme.surface).border(1.dp, Theme.stroke, RoundedCornerShape(26.dp))
+            .padding(10.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.weight(1f).padding(vertical = 8.dp, horizontal = 6.dp)) {
+                if (field.text.isEmpty()) Text("Message the group", color = Theme.textTertiary, fontSize = 16.sp)
+                BasicTextField(field, { field = it; group.draft = it.text }, textStyle = TextStyle(color = Theme.textPrimary, fontSize = 16.sp),
+                    cursorBrush = SolidColor(Theme.textPrimary), maxLines = 6, modifier = Modifier.fillMaxWidth())
+            }
+            if (group.isWorking) RoundButton(Icons.Default.Stop, "Stop the discussion", filled = true) { scope.launch { group.stop() } }
+            RoundButton(Icons.Default.ArrowUpward, "Send", filled = ready, enabled = ready) { scope.launch { group.send() } }
+        }
     }
 }

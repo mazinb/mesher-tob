@@ -255,6 +255,8 @@ struct ChatMessage: Identifiable, Hashable {
     var thinkingStartedAt: Date?
     var thinkingDuration: TimeInterval?
     var errorText: String?
+    /// Sent with Steer into a reply that was running (shown with a small label until the transcript reloads).
+    var steered = false
 
     init(id: String = UUID().uuidString, role: Role, text: String) {
         self.id = id
@@ -297,7 +299,7 @@ struct ChatMessage: Identifiable, Hashable {
 
             switch role {
             case "user":
-                let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let t = BrowserProtocol.strip(text).trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !t.isEmpty, !t.hasPrefix("[System:") else { continue }
                 let split = Self.splitFileRefs(t)
                 var u = ChatMessage(id: "u\(rowID)", role: .user, text: split.text)

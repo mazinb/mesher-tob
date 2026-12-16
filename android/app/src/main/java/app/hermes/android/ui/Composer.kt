@@ -39,12 +39,14 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicNone
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,13 +55,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -126,7 +132,25 @@ fun Composer(chat: BotChat, onModelTap: () -> Unit) {
     }
 
     val draftEmpty = chat.draft.isBlank() && chat.attachments.isEmpty()
+    // The text field keeps its own cursor; a picked @mention moves it to the end.
+    var field by remember { mutableStateOf(TextFieldValue(chat.draft)) }
+    LaunchedEffect(chat.draft) {
+        if (field.text != chat.draft) field = TextFieldValue(chat.draft, TextRange(chat.draft.length))
+    }
+    // Teammates this bot can message (`message_agent` is only offered in a bot's main chat).
+    val teammates = if (chat.isSideChat) emptyList() else chat.machine?.bots.orEmpty().filter { it.name != chat.bot.name }.map {
+        // Hermes names the machine's default bot "hermes" when it messages it.
+        MentionCandidate(if (it.isDefault) "hermes" else it.name, it.displayName, it)
+    }
+    // Flips only on start/stop of mid-reply typing, so the transcript doesn't recompose per keystroke.
+    val typingMidTurn = chat.isStreaming && chat.draft.isNotEmpty()
+    LaunchedEffect(typingMidTurn) { chat.typingMidTurn = typingMidTurn }
 
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    MentionSuggestionList(chat.draft, teammates) { text ->
+        chat.draft = text
+        field = TextFieldValue(text, TextRange(text.length))
+    }
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Theme.surface)
         .border(1.dp, Theme.stroke, RoundedCornerShape(28.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         error?.let { Text(it, color = Theme.danger, fontSize = 12.sp, modifier = Modifier.clickable { error = null }) }
@@ -136,10 +160,12 @@ fun Composer(chat: BotChat, onModelTap: () -> Unit) {
             }
         }
 
+        if (chat.queuedMessages.isNotEmpty()) QueuedList(chat)
+
         Box(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp)) {
             if (chat.draft.isEmpty()) Text("Message ${chat.bot.displayName}", color = Theme.textTertiary, fontSize = 16.sp)
             BasicTextField(
-                value = chat.draft, onValueChange = { chat.draft = it },
+                value = field, onValueChange = { field = it; chat.draft = it.text },
                 textStyle = TextStyle(color = Theme.textPrimary, fontSize = 16.sp),
                 cursorBrush = SolidColor(Theme.textPrimary), maxLines = 8,
                 modifier = Modifier.fillMaxWidth(),
@@ -176,17 +202,21 @@ fun Composer(chat: BotChat, onModelTap: () -> Unit) {
                     scope.launch { chat.toggleDictation() }
                 }
             }
+            // Mid-reply: nothing typed → Stop (or "Send now" if messages are queued);
+            // something typed → Send, which queues it for when the reply ends.
             when {
-                chat.isStreaming -> RoundButton(Icons.Default.Stop, "Stop", filled = true) { scope.launch { chat.stop() } }
+                draftEmpty && chat.queuedMessages.isNotEmpty() -> SendNowButton(chat.isStreaming) { scope.launch { chat.sendQueuedNow() } }
+                chat.isStreaming && draftEmpty -> RoundButton(Icons.Default.Stop, "Stop", filled = true) { scope.launch { chat.stop() } }
                 draftEmpty && !Voice.isListening -> RoundButton(Icons.Default.GraphicEq, "Start voice conversation", filled = true) {
                     scope.launch { chat.toggleConversation() }
                 }
-                else -> RoundButton(Icons.Default.ArrowUpward, "Send", filled = chat.canSend, enabled = chat.canSend) {
+                else -> RoundButton(Icons.Default.ArrowUpward, if (chat.isStreaming) "Queue message" else "Send", filled = chat.canSend, enabled = chat.canSend) {
                     if (Voice.isListening) Voice.stopListening()
                     scope.launch { chat.send() }
                 }
             }
         }
+    }
     }
 }
 
@@ -198,6 +228,47 @@ fun RoundButton(icon: ImageVector, description: String, outlined: Boolean = fals
         .let { if (outlined && !filled) it.border(1.dp, Theme.strokeStrong, CircleShape) else it }
         .clickable(enabled = enabled, onClick = onClick), contentAlignment = Alignment.Center) {
         Icon(icon, description, tint = fg, modifier = Modifier.size(18.dp))
+    }
+}
+
+/** "Send now" while messages are queued: stops this reply so the queue goes out right away. */
+@Composable
+private fun SendNowButton(streaming: Boolean, onClick: () -> Unit) {
+    val label = if (streaming) "Stop this reply and send the queued messages now" else "Send queued messages now"
+    Row(Modifier.height(36.dp).clip(CircleShape).background(Theme.textPrimary).clickable(onClick = onClick)
+        .semantics { contentDescription = label }
+        .padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Default.ArrowUpward, null, tint = Theme.onPrimary, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(5.dp))
+        Text("Send now", color = Theme.onPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+/** Messages waiting to go out after the current reply; each can be removed before it's sent. */
+@Composable
+private fun QueuedList(chat: BotChat) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(if (chat.isStreaming) "Queued · sends when this reply ends" else "Queued",
+            color = Theme.textTertiary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        for (q in chat.queuedMessages) {
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Theme.surfaceRaised.copy(alpha = 0.6f))
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Default.Schedule, null, tint = Theme.textSecondary, modifier = Modifier.size(14.dp))
+                Text(q.preview, color = Theme.textSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f))
+                if (chat.isStreaming && q.attachments.isEmpty()) {
+                    val scope = rememberCoroutineScope()
+                    Text("Steer", color = Theme.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clip(CircleShape).background(Theme.surface)
+                            .clickable { scope.launch { chat.steerQueued(q.id) } }
+                            .semantics { contentDescription = "Steer this message into the current reply" }
+                            .padding(horizontal = 10.dp, vertical = 4.dp))
+                }
+                Icon(Icons.Default.Close, "Remove queued message", tint = Theme.textSecondary,
+                    modifier = Modifier.size(16.dp).clickable { chat.removeQueued(q.id) })
+            }
+        }
     }
 }
 
@@ -219,5 +290,41 @@ private fun AttachmentChip(a: PendingAttachment, onRemove: () -> Unit) {
             }
         }
         Icon(Icons.Default.Close, "Remove ${a.filename}", tint = Theme.textSecondary, modifier = Modifier.size(16.dp).clickable(onClick = onRemove))
+    }
+}
+
+
+// @mentions
+
+data class MentionCandidate(val handle: String, val title: String, val bot: app.hermes.android.model.Bot?)
+
+/** Suggestions shown while the last word being typed starts with "@"; [onPick] gets the new draft. */
+@Composable
+fun MentionSuggestionList(draft: String, candidates: List<MentionCandidate>, onPick: (String) -> Unit) {
+    if (candidates.isEmpty()) return
+    val last = draft.split(' ').last()
+    if (!last.startsWith("@") || '\n' in last) return
+    val q = last.drop(1).lowercase()
+    val shown = candidates.filter { c ->
+        val t = c.title.lowercase()
+        q.isEmpty() || c.handle.lowercase().startsWith(q) || t.startsWith(q) || t.contains(" $q")
+    }
+    // Already typed exactly: nothing left to suggest.
+    if (shown.isEmpty() || (shown.size == 1 && shown[0].handle.lowercase() == q)) return
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Theme.surface)
+        .border(1.dp, Theme.stroke, RoundedCornerShape(18.dp)).padding(vertical = 4.dp)) {
+        for (c in shown) {
+            Row(Modifier.fillMaxWidth().clickable {
+                val text = (draft.split(' ').dropLast(1) + "@${c.handle}").joinToString(" ") + " "
+                app.hermes.android.core.Haptics.tap()
+                onPick(text)
+            }.padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                c.bot?.let { BotAvatar(it, 28.dp) }
+                Spacer(Modifier.width(10.dp))
+                Text(c.title, color = Theme.textPrimary)
+                Spacer(Modifier.width(6.dp))
+                Text("@${c.handle}", color = Theme.textTertiary, fontSize = 12.sp)
+            }
+        }
     }
 }

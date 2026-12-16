@@ -24,9 +24,11 @@ import app.hermes.android.model.SecureRequest
 import app.hermes.android.model.ToolActivity
 import app.hermes.android.net.GatewayClient
 import app.hermes.android.net.RpcError
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import java.lang.ref.WeakReference
 
 /** One bot's canonical "Bot Chat" (one per bot, titled "Bot Chat"), or an ordinary side chat. */
@@ -64,9 +66,21 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
     var pendingClarify by mutableStateOf<PendingClarify?>(null)
     var secureRequest by mutableStateOf<SecureRequest?>(null)
     var modelLabel by mutableStateOf(bot.model ?: "Default model")
+    /** The chat's working folder on the machine (relative file paths in tool calls start here). */
+    var workspaceDir by mutableStateOf<String?>(null)
+    /** Markdown files and HTML mini-apps the agent wrote in this chat (the pinned panel), saved on the phone. */
+    val artifacts = ArtifactBook()
 
     var draft by mutableStateOf("")
     var attachments by mutableStateOf<List<PendingAttachment>>(emptyList())
+    /**
+     * Messages sent while a reply is streaming. They wait here (oldest first) and go out one at a time
+     * when the current reply ends, or right away after "Send now" interrupts it. Kept on the phone,
+     * like Hermes Desktop's composer queue.
+     */
+    var queuedMessages by mutableStateOf<List<QueuedMessage>>(emptyList())
+    /** True while you're typing during a reply: collapses expanded thinking so typing stays smooth. */
+    var typingMidTurn by mutableStateOf(false)
     var earlierCursor by mutableStateOf<String?>(null)
     var loadingEarlier by mutableStateOf(false)
 
@@ -80,7 +94,8 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
 
     fun owns(sessionID: String): Boolean = sessionID == runtimeID || sessionID == storedID
 
-    val canSend: Boolean get() = !isStreaming && !isLoading && (draft.isNotBlank() || attachments.isNotEmpty())
+    /** Mid-reply sends are allowed: they're queued (see [queuedMessages]). */
+    val canSend: Boolean get() = !isLoading && (draft.isNotBlank() || attachments.isNotEmpty())
 
     private val transcriptID: String?
         get() {
@@ -104,8 +119,9 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
             val snap = gw.request("session.resume", params)
             adopt(snap, keepMessages = true)
             Log.chat("attach ${bot.name} resume=$resumeID runtime=$runtimeID stored=$storedID running=$isStreaming")
-            if (!wasStreaming) reloadTranscript()
+            if (!wasStreaming || !isStreaming) reloadTranscript()
             ensureLivePlaceholder()
+            drainQueueIfIdle()   // the reply may have ended while we were disconnected
         } catch (e: Exception) {
             Log.chat("attach ${bot.name} FAILED: ${e.message}")
             bannerError = e.message
@@ -133,6 +149,7 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
             if (fresh.isNotEmpty() && (fresh.size >= messages.count { !it.isStreaming } || !isStreaming)) {
                 val live = if (isStreaming) messages.lastOrNull()?.takeIf { it.isStreaming } else null
                 messages = fresh + listOfNotNull(live)
+                syncArtifacts(live = false)
             }
             earlierCursor = earlier
         } catch (e: Exception) {
@@ -153,8 +170,10 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
         loadingEarlier = true
         try {
             val (rows, earlier) = m.transcript(sid, bot, before = cursor)
-            messages = ChatMessage.fromTranscript(rows) + messages
+            val older = ChatMessage.fromTranscript(rows)
+            messages = older + messages
             earlierCursor = earlier
+            syncArtifacts(older.flatMap { it.tools }, live = false, older = true)
         } catch (_: Exception) {
         } finally { loadingEarlier = false }
     }
@@ -188,15 +207,37 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
         return rid
     }
 
+    /**
+     * Feeds finished file-tool calls to the artifact panel. Live calls whose content the args don't carry
+     * (V4A patches) are read from the machine right away, so that version is kept.
+     */
+    private fun syncArtifacts(tools: List<ToolActivity>? = null, live: Boolean, older: Boolean = false) {
+        val m = machine
+        val key = transcriptID ?: runtimeID
+        if (m != null && key != null) artifacts.bind(m.id, key)
+        val fetch = artifacts.ingest(tools ?: messages.flatMap { it.tools }, workspaceDir, live, older)
+        if (!live || fetch.isEmpty() || m == null) return
+        val profile = bot.name
+        AppScope.launch {
+            for (path in fetch) {
+                val f = try { m.readText(path, profile) } catch (e: CancellationException) { throw e } catch (_: Exception) { null } ?: continue
+                if (!f.binary) artifacts.recordRead(path, f.text, f.truncated)
+            }
+        }
+    }
+
     private fun adopt(snap: JsonElement, keepMessages: Boolean = false) {
         runtimeID = snap["session_id"].str ?: runtimeID
         storedID = snap["stored_session_id"].str ?: snap["info"]["stored_session_id"].str ?: storedID
         snap["execution_generation"].dbl?.let { generation = it.toInt() }
         snap["info"]["model"].str?.takeIf { it.isNotEmpty() }?.let { modelLabel = it }
+        snap["info"]["cwd"].str?.takeIf { it.isNotEmpty() }?.let { workspaceDir = it }
         if (isSideChat) (snap["info"]["title"].str ?: snap["title"].str)?.takeIf { it.isNotEmpty() }?.let { title = it }
-        if (!keepMessages) snap["messages"].arr?.let { messages = ChatMessage.fromTranscript(it) }
-        val running = snap["running"].bool ?: (snap["status"].str == "running")
-        if (running) { isStreaming = true; ensureLivePlaceholder() }
+        if (!keepMessages) snap["messages"].arr?.let { messages = ChatMessage.fromTranscript(it); syncArtifacts(live = false) }
+        // The snapshot is authoritative: a reply that ended while we were disconnected
+        // (missed message.complete) must not leave the chat stuck "streaming".
+        (snap["running"].bool ?: snap["status"].str?.let { it == "running" })?.let { isStreaming = it }
+        if (isStreaming) ensureLivePlaceholder()
         for (p in snap["prompts"].arr.orEmpty()) {
             val pid = p["prompt_id"].str ?: newId()
             val gen = p["execution_generation"].dbl?.toInt()
@@ -209,17 +250,45 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
 
     suspend fun send(override: String? = null) {
         val text = (override ?: draft).trim()
-        val gw = gateway ?: return
-        if (isStreaming || (text.isEmpty() && attachments.isEmpty())) return
+        if (gateway == null || (text.isEmpty() && attachments.isEmpty())) return
         val files = attachments
         draft = ""
         attachments = emptyList()
+        if (isStreaming) {
+            // Mid-reply: queue it. It goes out when this reply ends, or now via "Send now".
+            queuedMessages = queuedMessages + QueuedMessage(text, files)
+            Haptics.tap()
+            return
+        }
+        submit(text, files)
+    }
+
+    /**
+     * Sends one message. [fromQueue] marks a queued message going out after the reply ended: the gateway
+     * then holds it if the turn is still winding down, instead of treating it as a correction.
+     */
+    private suspend fun submit(text: String, files: List<PendingAttachment>, fromQueue: Boolean = false) {
+        val gw = gateway ?: run {
+            // Claimed by drainQueueIfIdle but no connection: put it back and release the claim.
+            val q = submittingQueued
+            if (fromQueue && q != null) {
+                submittingQueued = null
+                queuedBubblesAdded = false
+                queuedMessages = listOf(q) + queuedMessages
+                isStreaming = false
+            }
+            return
+        }
         bannerError = null
         Haptics.tap()
 
         messages = messages + ChatMessage(role = Role.USER, text = text, attachments = files.map { it.filename }) +
             ChatMessage(role = Role.ASSISTANT, text = "", isStreaming = true)
         isStreaming = true
+        if (fromQueue) {
+            submittingQueued = QueuedMessage(text, files)
+            queuedBubblesAdded = true
+        }
 
         try {
             val sid = ensureSession()
@@ -248,9 +317,12 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
                 params["submission_id"] = newId()
                 if (attached.isNotEmpty()) params["attachments"] = attached
             }
-            Log.chat("submit -> runtime=$sid stored=$storedID canonical=$canonical")
+            if (fromQueue) params["queued"] = true
+            Log.chat("submit -> runtime=$sid stored=$storedID canonical=$canonical queued=$fromQueue")
             val res = gw.request("prompt.submit", params)
             res["execution_generation"].dbl?.let { generation = it.toInt() }
+            submittingQueued = null
+            queuedBubblesAdded = false
         } catch (e: Exception) {
             fail(e.message ?: "Couldn't send")
         }
@@ -268,6 +340,87 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
             params["hold_queue"] = true
         }
         try { gw.request("session.interrupt", params) } catch (e: Exception) { bannerError = e.message; statusLine = null }
+    }
+
+    /** "Send now": interrupt the current reply; the queued messages go out as soon as it stops. */
+    suspend fun sendQueuedNow() {
+        if (queuedMessages.isEmpty()) return
+        if (gateway?.state != GatewayClient.State.Ready) {
+            // Nothing can go out offline: say so instead of a button that silently does nothing.
+            bannerError = "Not connected. Your queued messages will send when ${machine?.label ?: "Hermes"} is back."
+            return
+        }
+        if (isStreaming) stop() else drainQueueIfIdle()
+    }
+
+    fun removeQueued(id: String) {
+        queuedMessages = queuedMessages.filter { it.id != id }
+    }
+
+    /**
+     * Steer: slip a queued message into the reply that's running now, picked up at the bot's next step
+     * without stopping it (Hermes's `session.steer`). Text only. If the reply has already ended, it's
+     * sent as a normal message; if steering isn't possible, it stays queued.
+     */
+    suspend fun steerQueued(id: String) {
+        val q = queuedMessages.firstOrNull { it.id == id } ?: return
+        if (q.attachments.isNotEmpty()) {
+            bannerError = "Photos and files can't be steered in. This one will send when the reply ends."
+            return
+        }
+        val gw = gateway
+        val sid = runtimeID
+        if (!isStreaming || sid == null || gw == null || gw.state != GatewayClient.State.Ready) {
+            if (!isStreaming) { removeQueued(id); submit(q.text, emptyList()) }
+            else bannerError = "Not connected. It stays queued until ${machine?.label ?: "Hermes"} is back."
+            return
+        }
+        removeQueued(id)
+        Haptics.tap()
+        try {
+            // The session service only steers the run it names: the reply on screen, not a later one.
+            val params = mutableMapOf<String, Any?>("session_id" to sid, "text" to q.text, "profile" to bot.name)
+            generation?.let { params["execution_generation"] = it }
+            val res = gw.request("session.steer", params)
+            if (res["status"].str == "rejected") {
+                // The reply finished (or the bot couldn't take it mid-step): send it as a normal message.
+                if (isStreaming) queuedMessages = listOf(q) + queuedMessages else submit(q.text, emptyList())
+            } else {
+                val m = ChatMessage(role = Role.USER, text = q.text, steered = true)
+                // Shown just above the live reply, where the bot picks it up.
+                val i = messages.indexOfLast { it.role == Role.ASSISTANT && it.isStreaming }
+                messages = if (i >= 0) messages.toMutableList().also { it.add(i, m) } else messages + m
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            queuedMessages = listOf(q) + queuedMessages
+            bannerError = if ((e as? RpcError)?.code == 4010) "${bot.displayName} can't be steered mid-reply. It stays queued." else e.message
+        }
+    }
+
+    /** True while a queued message is being submitted (claimed by drainQueueIfIdle). */
+    private var queueSubmitting = false
+    /** The queued message currently being submitted, so a failed submit can put it back. */
+    private var submittingQueued: QueuedMessage? = null
+    /** Whether that queued message's optimistic user + reply bubbles are in `messages`. */
+    private var queuedBubblesAdded = false
+
+    /** Sends the oldest queued message once nothing is streaming. The next one waits for that reply. */
+    private fun drainQueueIfIdle() {
+        // isLoading is only set while the first attach paints an empty chat; don't wait for it.
+        if (isStreaming || queueSubmitting || queuedMessages.isEmpty()) return
+        if (gateway?.state != GatewayClient.State.Ready) return   // stays queued until we reconnect
+        // Claim the turn now: the submit below starts in a new coroutine, and a second drain
+        // (turn end + reconnect) must not send the next queued message in the meantime.
+        isStreaming = true
+        queueSubmitting = true
+        submittingQueued = queuedMessages.first()
+        val next = queuedMessages.first()
+        queuedMessages = queuedMessages.drop(1)
+        AppScope.launch {
+            try { submit(next.text, next.attachments, fromQueue = true) } finally { queueSubmitting = false }
+        }
     }
 
     suspend fun regenerateLast() {
@@ -330,7 +483,9 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
                 val now = System.currentTimeMillis()
                 mutateLast { m ->
                     m.copy(thinkingDuration = m.thinkingDuration ?: m.thinkingStartedAt?.let { now - it },
-                        tools = m.tools + ToolActivity(p["tool_id"].str ?: newId(), name, p["preview"].str ?: p["context"].str ?: "", false))
+                        // `args` is the full call (the gateway sends it since the desktop shows it while the tool runs).
+                        tools = m.tools + ToolActivity(p["tool_id"].str ?: newId(), name, p["preview"].str ?: p["context"].str ?: "", false,
+                            args = (p["args"] as? JsonObject)?.toString() ?: ""))
                 }
                 statusLine = "Using ${friendlyToolName(name)}…"
             }
@@ -340,10 +495,14 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
                 mutateLast { m ->
                     val i = m.tools.indexOfLast { it.id == tid || (!it.done && it.name == pname) }
                     if (i < 0) m else m.copy(tools = m.tools.mapIndexed { idx, t ->
-                        if (idx != i) t else t.copy(done = true, preview = if (t.preview.isEmpty()) p["summary"].str ?: "" else t.preview)
+                        if (idx != i) t else t.copy(done = true, preview = if (t.preview.isEmpty()) p["summary"].str ?: "" else t.preview,
+                            // The result says whether a write failed (artifacts skip failed calls).
+                            result = p["result"]?.let { r -> r.str ?: r.toString() } ?: t.result,
+                            args = t.args.ifEmpty { (p["args"] as? JsonObject)?.toString() ?: "" })
                     })
                 }
                 statusLine = null
+                syncArtifacts(live = true)
             }
             "status.update" -> {
                 val kind = p["kind"].str ?: ""
@@ -372,6 +531,7 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
                 speakReplyIfNeeded()
                 AppScope.launch {
                     reloadTranscript()
+                    drainQueueIfIdle()
                     machine?.loadBots()
                 }
             }
@@ -506,6 +666,20 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
         isStreaming = false
         statusLine = null
         Haptics.warning()
+        val q = submittingQueued
+        if (q != null) {
+            // A queued message that couldn't be sent goes back to the front of the queue
+            // instead of being lost, and its optimistic bubbles are removed. It waits for
+            // "Send now" or the next reply to end, so a failing connection isn't retried in a loop.
+            submittingQueued = null
+            queuedMessages = listOf(q) + queuedMessages
+            val i = messages.indexOfLast { it.role == Role.USER }
+            if (queuedBubblesAdded && i >= 0) messages = messages.take(i)
+            queuedBubblesAdded = false
+        } else {
+            // The reply ended with an error: still send what was queued after it.
+            drainQueueIfIdle()
+        }
     }
 
     private fun mutateLast(f: (ChatMessage) -> ChatMessage) {
@@ -513,4 +687,10 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
         if (i < 0) return
         messages = messages.toMutableList().also { it[i] = f(it[i]) }
     }
+}
+
+/** A message typed while a reply was streaming, waiting to be sent. */
+class QueuedMessage(val text: String, val attachments: List<PendingAttachment>) {
+    val id: String = newId()
+    val preview: String get() = text.ifEmpty { attachments.joinToString(", ") { it.filename } }
 }

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // "Add capabilities": Grok-style "Connect apps" for Hermes. Two kinds of capability, both per bot:
 //  - Apps: Hermes's hosted connectors (Gmail, Notion, Google Calendar…), the Webapp's Capabilities →
@@ -124,6 +125,9 @@ struct CapabilitiesSheet: View {
     @State private var apps: [ConnectorApp] = []
     @State private var appsAvailable = true
     @State private var appsReason: String?
+    /// The machine's Nous account: nil when unknown. Apps need a real (non free-tier) sign-in.
+    @State private var nous: NousStatus?
+    @State private var signingIn = false
     @State private var connected: Set<String> = []
     @State private var connecting: [String: String] = [:]      // slug → status line
     @State private var featured: [HubSkill] = []
@@ -202,7 +206,22 @@ struct CapabilitiesSheet: View {
 
                     if filter != .skills {
                         Section {
-                            if !appsAvailable {
+                            if !appsAvailable, let nous, nous.needsSignIn {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    Text(nous.freeTier ? "\(m.label) is on the Nous free tier" : "\(m.label) isn't signed in to Nous")
+                                        .font(.footnote.weight(.semibold)).foregroundStyle(Theme.textPrimary)
+                                    Text("Apps need a Nous account. Sign in from here, with no terminal needed. It's the same as running `hermes auth upgrade` on the machine, and keeps anything the free tier already connected.")
+                                        .font(.footnote).foregroundStyle(Theme.textSecondary)
+                                    Button { signingIn = true } label: {
+                                        Text("Sign in with Nous").font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(Theme.background)
+                                            .frame(maxWidth: .infinity).padding(.vertical, 10)
+                                            .background(Theme.textPrimary, in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(.vertical, 4)
+                            } else if !appsAvailable {
                                 VStack(alignment: .leading, spacing: 6) {
                                     Text("Apps aren't turned on for \(m.label).").font(.footnote.weight(.semibold)).foregroundStyle(Theme.textPrimary)
                                     Text("Hermes offers apps only when the machine is signed in to a Nous account that has apps, and apps aren't switched off in its settings. Check Hermes on that machine (Settings → Providers).")
@@ -260,6 +279,11 @@ struct CapabilitiesSheet: View {
             }
             .refreshable { await load() }
             .task(id: scope?.0.id) { await load() }
+            .sheet(isPresented: $signingIn) {
+                if let m = scope?.0 {
+                    NousSignInSheet(machine: m) { Task { await load() } }
+                }
+            }
             // Coming back from the browser: pick up a connection the machine just finished.
             .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await refreshConnected() } } }
         }
@@ -364,12 +388,13 @@ struct CapabilitiesSheet: View {
         guard case let (m, b)? = scope else { return }
         // Start clean: nothing from the previous machine may linger while this one loads.
         apps = []; connected = []; featured = []; found = []; installedByBot = [:]
-        appsAvailable = true; appsReason = nil; error = nil
+        appsAvailable = true; appsReason = nil; error = nil; nous = nil
         loading = true
         defer { if scope?.0.id == m.id { loading = false } }
         let c = await Self.attempt { try await m.connectorCatalog(b) }
         let s = await Self.attempt { try await m.connectorStates(b) }
         let f = await Self.attempt { try await m.browseSkills(b) }
+        let n = await Self.attempt { try await m.nousStatus() }
         var have: [String: Set<String>] = [:]
         for bot in m.bots { have[bot.name] = Set(((try? await m.installedSkills(for: bot)) ?? []).map(\.name)) }
         // A switch to another machine cancelled this load: drop what it found.
@@ -379,6 +404,7 @@ struct CapabilitiesSheet: View {
         appsAvailable = available || !apps.isEmpty
         appsReason = appsAvailable ? nil : (c.error ?? s.error)
         connected = available ? (s.value?.connected ?? []) : []
+        nous = n.value
         featured = f.value ?? []
         installedByBot = have
         if let e = f.error, featured.isEmpty { error = "Couldn't load skills from \(m.label): \(e)" }
@@ -449,6 +475,202 @@ struct CapabilitiesSheet: View {
             }
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+}
+
+
+// MARK: - Nous sign-in (what `hermes auth upgrade` does, from the phone)
+
+struct NousStatus {
+    var loggedIn: Bool
+    var freeTier: Bool
+    var needsSignIn: Bool { !loggedIn || freeTier }
+}
+
+struct NousSignInStart {
+    let sessionID: String
+    let code: String
+    let url: URL?
+    let expiresAt: Date
+}
+
+extension Machine {
+    private func providersURL(_ path: String, _ query: [URLQueryItem] = []) -> URL {
+        var c = URLComponents(url: url.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
+        if !query.isEmpty { c.queryItems = query }
+        return c.url!
+    }
+
+    private func json(_ req: URLRequest) async throws -> JSONValue {
+        let (data, code) = try await http(req)
+        guard (200..<300).contains(code) else { throw httpError(data, code) }
+        return (try? JSONDecoder().decode(JSONValue.self, from: data)) ?? .null
+    }
+
+    /// The machine's Nous login, from Hermes's Accounts list (never a token: only its status).
+    func nousStatus() async throws -> NousStatus {
+        let res = try await json(URLRequest(url: providersURL("api/providers/oauth")))
+        let rows = res["providers"]?.array ?? res.array ?? []
+        let status = rows.first { $0["id"]?.string == "nous" }?["status"]
+        return NousStatus(loggedIn: status?["logged_in"]?.bool ?? false, freeTier: status?["free_tier"]?.bool ?? false)
+    }
+
+    /// Starts Hermes's Nous device sign-in. The person approves it on the Nous page in their browser.
+    func startNousSignIn() async throws -> NousSignInStart {
+        var req = URLRequest(url: providersURL("api/providers/oauth/nous/start"))
+        req.httpMethod = "POST"
+        let res = try await json(req)
+        guard let sid = res["session_id"]?.string, let code = res["user_code"]?.string else {
+            throw GatewayClient.RPCError(code: -1, message: "Hermes didn't start the Nous sign-in")
+        }
+        return NousSignInStart(sessionID: sid, code: code, url: res["verification_url"]?.string.flatMap(URL.init(string:)),
+                               expiresAt: Date().addingTimeInterval(res["expires_in"]?.double ?? 900))
+    }
+
+    /// Waits up to ~20s for the sign-in to finish; returns the session's status fields.
+    func pollNousSignIn(_ sid: String) async throws -> JSONValue {
+        var req = URLRequest(url: providersURL("api/providers/oauth/nous/poll/\(sid)", [.init(name: "wait", value: "20")]))
+        req.timeoutInterval = 40
+        return try await json(req)
+    }
+
+    func cancelNousSignIn(_ sid: String) async {
+        var req = URLRequest(url: providersURL("api/providers/oauth/sessions/\(sid)"))
+        req.httpMethod = "DELETE"
+        _ = try? await http(req)
+    }
+}
+
+/// Shows the Nous sign-in code, opens the Nous page, and waits for Hermes to finish the sign-in.
+struct NousSignInSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    let machine: Machine
+    var onSignedIn: () -> Void
+
+    @State private var start: NousSignInStart?
+    @State private var phase: Phase = .starting
+    @State private var copied = false
+
+    enum Phase: Equatable { case starting, waiting, done(String?), failed(String) }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 22) {
+                switch phase {
+                case .starting:
+                    ProgressView("Asking \(machine.label) to start the sign-in…").padding(.top, 40)
+                case .waiting:
+                    if let start { waitingView(start) }
+                case .done(let email):
+                    VStack(spacing: 12) {
+                        Image(systemName: "checkmark.circle.fill").font(.system(size: 52)).foregroundStyle(Theme.success)
+                        Text("Signed in").font(.title3.weight(.semibold))
+                        Text(email.map { "\(machine.label) is now signed in as \($0). Apps are ready to connect." }
+                             ?? "\(machine.label) is now signed in to Nous. Apps are ready to connect.")
+                            .multilineTextAlignment(.center).foregroundStyle(Theme.textSecondary)
+                    }
+                    .padding(.top, 40)
+                case .failed(let message):
+                    VStack(spacing: 12) {
+                        Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 44)).foregroundStyle(.orange)
+                        Text(message).multilineTextAlignment(.center).foregroundStyle(Theme.textSecondary)
+                        Button("Try again") { Task { await begin() } }.buttonStyle(.bordered)
+                    }
+                    .padding(.top, 40)
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 24)
+            .frame(maxWidth: .infinity)
+            .background(Theme.background)
+            .navigationTitle("Sign in with Nous")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    if case .done = phase {
+                        Button("Done") { onSignedIn(); dismiss() }.fontWeight(.semibold)
+                    } else {
+                        Button("Cancel") {
+                            if let sid = start?.sessionID { Task { await machine.cancelNousSignIn(sid) } }
+                            dismiss()
+                        }
+                    }
+                }
+            }
+        }
+        .tint(Theme.textPrimary)
+        .presentationBackground(Theme.background)
+        .interactiveDismissDisabled(phase == .waiting)
+        .task { await begin() }
+    }
+
+    private func waitingView(_ s: NousSignInStart) -> some View {
+        VStack(spacing: 18) {
+            Text("Open the Nous page, sign in, and approve this code:")
+                .multilineTextAlignment(.center).foregroundStyle(Theme.textSecondary).padding(.top, 12)
+            Button {
+                UIPasteboard.general.string = s.code
+                copied = true
+                Haptics.tap()
+            } label: {
+                VStack(spacing: 6) {
+                    Text(s.code).font(.system(size: 34, weight: .bold, design: .monospaced)).foregroundStyle(Theme.textPrimary)
+                    Text(copied ? "Copied" : "Tap to copy").font(.caption).foregroundStyle(Theme.textTertiary)
+                }
+                .frame(maxWidth: .infinity).padding(.vertical, 18)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            if let url = s.url {
+                Button { openURL(url) } label: {
+                    Label("Open Nous sign-in", systemImage: "safari").font(.headline)
+                        .foregroundStyle(Theme.background)
+                        .frame(maxWidth: .infinity).padding(.vertical, 14)
+                        .background(Theme.textPrimary, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            HStack(spacing: 8) {
+                ProgressView()
+                Text("Waiting for you to approve…").font(.footnote).foregroundStyle(Theme.textSecondary)
+            }
+            Text("This signs \(machine.label) in to your Nous account, the same as `hermes auth upgrade`. Apps the free tier connected carry over.")
+                .font(.caption).multilineTextAlignment(.center).foregroundStyle(Theme.textTertiary)
+        }
+    }
+
+    private func begin() async {
+        phase = .starting
+        copied = false
+        do {
+            let s = try await machine.startNousSignIn()
+            start = s
+            phase = .waiting
+            if let url = s.url { openURL(url) }
+            await wait(s)
+        } catch {
+            phase = .failed("Couldn't start the sign-in: \(error.localizedDescription)")
+        }
+    }
+
+    private func wait(_ s: NousSignInStart) async {
+        while !Task.isCancelled, phase == .waiting {
+            if Date() > s.expiresAt { phase = .failed("The code expired. Try again."); return }
+            guard let res = try? await machine.pollNousSignIn(s.sessionID) else {
+                try? await Task.sleep(for: .seconds(3)); continue
+            }
+            switch res["status"]?.string ?? "pending" {
+            case "pending": continue
+            case "approved":
+                Haptics.success()
+                phase = .done(res["account_email"]?.string)
+            case "cancelled":
+                phase = .failed("The sign-in was cancelled.")
+            default:
+                phase = .failed(res["error_message"]?.string ?? "The sign-in didn't finish. Try again.")
+            }
         }
     }
 }

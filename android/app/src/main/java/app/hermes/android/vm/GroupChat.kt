@@ -28,7 +28,8 @@ class GroupChat(machine: Machine, val roomID: String, name: String) {
 
     var name by mutableStateOf(name)
     var messages by mutableStateOf<List<RoomMessage>>(emptyList())
-    var members by mutableStateOf<List<String>>(emptyList())
+    // The roster from the group list shows right away; groups.state refreshes it.
+    var members by mutableStateOf(machine.rooms.firstOrNull { it.id == roomID }?.memberProfiles.orEmpty())
     var working by mutableStateOf<List<String>>(emptyList())
     var isWorking by mutableStateOf(false)
     var isLoading by mutableStateOf(false)
@@ -40,6 +41,17 @@ class GroupChat(machine: Machine, val roomID: String, name: String) {
 
     fun close() { pollJob?.cancel(); pollJob = null }
 
+    /** True while the machine's connection is down; the screen says "Connecting…" instead of "0 bots". */
+    val isOffline: Boolean get() = machine?.gateway?.state != GatewayClient.State.Ready
+
+    /** Reconnects the machine if its connection dropped (phone slept, network switched). */
+    private suspend fun ensureConnected(): Boolean {
+        val m = machine ?: return false
+        if (m.gateway.state == GatewayClient.State.Ready) return true
+        m.wake()
+        return m.gateway.state == GatewayClient.State.Ready
+    }
+
     suspend fun load() {
         isLoading = messages.isEmpty()
         poll()
@@ -47,15 +59,15 @@ class GroupChat(machine: Machine, val roomID: String, name: String) {
         pollJob?.cancel()
         pollJob = AppScope.launch {
             while (true) {
-                delay(if (isWorking) 3_000 else 12_000)
+                delay(if (isWorking || isOffline) 3_000 else 12_000)
                 poll()
             }
         }
     }
 
     suspend fun poll() {
+        if (!ensureConnected()) return
         val g = machine?.gateway ?: return
-        if (g.state != GatewayClient.State.Ready) return
         try {
             var more = true
             while (more) {
@@ -82,8 +94,10 @@ class GroupChat(machine: Machine, val roomID: String, name: String) {
 
     suspend fun send() {
         val text = draft.trim()
-        val g = machine?.gateway ?: return
         if (text.isEmpty()) return
+        val g = if (ensureConnected()) machine?.gateway else null
+        if (g == null) { error = "Can't reach ${machine?.label ?: "Hermes"} right now. Check your connection, then try again."; return }
+        error = null
         draft = ""
         Haptics.tap()
         val eventID = newId()

@@ -52,7 +52,7 @@ object ServerSettings {
     }
 
     var appearance: String
-        get() = prefs.getString("appearance", "dark") ?: "dark"
+        get() = prefs.getString("appearance", "system") ?: "system"
         set(v) { prefs.edit().putString("appearance", v).apply() }
 
     var readAloud: Boolean

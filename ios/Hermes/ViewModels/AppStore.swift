@@ -5,6 +5,9 @@ import Observation
 @MainActor
 @Observable
 final class AppStore {
+    /// One store for the phone UI and the CarPlay scene.
+    static let shared = AppStore()
+
     var machines: [Machine] = []
     var chat: BotChat?          // the open Bot Chat or side chat
     var group: GroupChat?       // the open group chat

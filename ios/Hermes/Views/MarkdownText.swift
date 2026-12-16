@@ -217,7 +217,11 @@ private struct BlockView: View {
                 Text(inlineMarkdown(text)).foregroundStyle(Theme.textSecondary).italic()
             }
         case .code(let lang, let body):
-            CodeBlock(language: lang, code: body)
+            if lang == BrowserProtocol.fence {
+                BrowserActionLog(json: body)
+            } else {
+                CodeBlock(language: lang, code: body)
+            }
         case .table(let rows):
             TableBlock(rows: rows)
         case .rule:

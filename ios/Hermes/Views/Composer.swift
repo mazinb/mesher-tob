@@ -16,7 +16,23 @@ struct Composer: View {
 
     private var draftEmpty: Bool { chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && chat.attachments.isEmpty }
 
+    /// Teammates this bot can message (`message_agent` is only offered in a bot's main chat).
+    private var teammates: [MentionCandidate] {
+        guard !chat.isSideChat, let m = chat.machine else { return [] }
+        return m.bots.filter { $0.name != chat.bot.name }.map {
+            // Hermes names the machine's default bot "hermes" when it messages it.
+            MentionCandidate(handle: $0.isDefault ? "hermes" : $0.name, title: $0.displayName, bot: $0)
+        }
+    }
+
     var body: some View {
+        VStack(spacing: 8) {
+            MentionSuggestionList(draft: $chat.draft, candidates: teammates)
+            card
+        }
+    }
+
+    private var card: some View {
         VStack(alignment: .leading, spacing: 10) {
             if !chat.attachments.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -26,6 +42,10 @@ struct Composer: View {
                         }
                     }
                 }
+            }
+
+            if !chat.queuedMessages.isEmpty {
+                QueuedList(chat: chat)
             }
 
             TextField("Message \(chat.bot.displayName)", text: $chat.draft, axis: .vertical)
@@ -79,7 +99,21 @@ struct Composer: View {
                     .accessibilityLabel(voice.isListening ? "Stop dictation" : "Dictate")
                 }
 
-                if chat.isStreaming {
+                // Mid-reply: nothing typed → Stop (or "Send now" if messages are queued);
+                // something typed → Send, which queues it for when the reply ends.
+                if draftEmpty && !chat.queuedMessages.isEmpty {
+                    Button { Task { await chat.sendQueuedNow() } } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold))
+                            Text("Send now").font(.subheadline.weight(.semibold))
+                        }
+                        .foregroundStyle(Theme.onPrimary)
+                        .padding(.horizontal, 14)
+                        .frame(height: 36)
+                        .background(Theme.textPrimary, in: Capsule())
+                    }
+                    .accessibilityLabel(chat.isStreaming ? "Stop this reply and send the queued messages now" : "Send queued messages now")
+                } else if chat.isStreaming && draftEmpty {
                     Button { Task { await chat.stop() } } label: {
                         Image(systemName: "stop.fill")
                             .font(.system(size: 13, weight: .bold))
@@ -109,7 +143,7 @@ struct Composer: View {
                             .background(chat.canSend ? Theme.textPrimary : Theme.surfaceRaised, in: Circle())
                     }
                     .disabled(!chat.canSend)
-                    .accessibilityLabel("Send")
+                    .accessibilityLabel(chat.isStreaming ? "Queue message" : "Send")
                 }
             }
         }
@@ -118,6 +152,9 @@ struct Composer: View {
         .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).stroke(Theme.stroke))
         .animation(.snappy, value: chat.isStreaming)
         .animation(.snappy, value: chat.attachments.count)
+        .animation(.snappy, value: chat.queuedMessages.count)
+        .onChange(of: chat.draft) { _, _ in updateTypingMidTurn() }
+        .onChange(of: chat.isStreaming) { _, _ in updateTypingMidTurn() }
         .photosPicker(isPresented: $showPhotos, selection: $photoItems, maxSelectionCount: 4, matching: .images)
         .fileImporter(isPresented: $showFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             guard case .success(let urls) = result else { return }
@@ -158,9 +195,54 @@ struct Composer: View {
         chat.attachments.append(PendingAttachment(filename: url.lastPathComponent, data: data, mime: mime))
     }
 
+    /// Flips only on start/stop of mid-reply typing, so the transcript doesn't redraw per keystroke.
+    private func updateTypingMidTurn() {
+        let typing = chat.isStreaming && !chat.draft.isEmpty
+        if chat.typingMidTurn != typing { chat.typingMidTurn = typing }
+    }
+
     private func shortName(_ s: String) -> String {
         let last = s.split(separator: "/").last.map(String.init) ?? s
         return last.count > 22 ? String(last.prefix(20)) + "…" : last
+    }
+}
+
+/// Messages waiting to go out after the current reply; each can be removed before it's sent.
+private struct QueuedList: View {
+    let chat: BotChat
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(chat.isStreaming ? "Queued · sends when this reply ends" : "Queued")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(Theme.textTertiary)
+            ForEach(chat.queuedMessages) { q in
+                HStack(spacing: 8) {
+                    Image(systemName: "clock").font(.caption)
+                    Text(q.preview).font(.subheadline).lineLimit(1)
+                    Spacer(minLength: 0)
+                    if chat.isStreaming && q.attachments.isEmpty {
+                        Button { Task { await chat.steerQueued(q.id) } } label: {
+                            Label("Steer", systemImage: "arrow.turn.down.right")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 8).padding(.vertical, 4)
+                                .background(Theme.surface, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Steer this message into the current reply")
+                    }
+                    Button { chat.removeQueued(q.id) } label: {
+                        Image(systemName: "xmark").font(.caption2.weight(.bold))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Remove queued message")
+                }
+                .foregroundStyle(Theme.textSecondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Theme.surfaceRaised.opacity(0.6), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+        }
     }
 }
 
@@ -191,5 +273,79 @@ private struct AttachmentChip: View {
         .foregroundStyle(Theme.textSecondary)
         .padding(6)
         .background(Theme.surfaceRaised.opacity(0.6), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+
+// MARK: - @mentions
+
+struct MentionCandidate: Identifiable {
+    var id: String { handle }
+    let handle: String
+    let title: String
+    let bot: Bot?
+}
+
+/// Suggestions shown while the last word being typed starts with "@"; tapping one fills in its handle.
+struct MentionSuggestionList: View {
+    @Binding var draft: String
+    let candidates: [MentionCandidate]
+
+    private var query: String? {
+        guard let last = draft.split(separator: " ", omittingEmptySubsequences: false).last,
+              last.hasPrefix("@"), !last.contains("\n") else { return nil }
+        return String(last.dropFirst()).lowercased()
+    }
+
+    private var shown: [MentionCandidate] {
+        guard let q = query, !candidates.isEmpty else { return [] }
+        let out = candidates.filter { c in
+            let t = c.title.lowercased()
+            return q.isEmpty || c.handle.lowercased().hasPrefix(q) || t.hasPrefix(q) || t.contains(" " + q)
+        }
+        // Already typed exactly: nothing left to suggest.
+        if out.count == 1, out[0].handle.lowercased() == q { return [] }
+        return out
+    }
+
+    var body: some View {
+        let list = shown
+        Group {
+            if !list.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(list) { c in
+                        Button { pick(c) } label: {
+                            HStack(spacing: 10) {
+                                if let b = c.bot { BotAvatar(bot: b, size: 28) }
+                                else {
+                                    Image(systemName: "person.3.fill").font(.system(size: 12))
+                                        .foregroundStyle(Theme.textSecondary)
+                                        .frame(width: 28, height: 28).background(Theme.surfaceRaised, in: Circle())
+                                }
+                                Text(c.title).foregroundStyle(Theme.textPrimary)
+                                Text("@" + c.handle).font(.caption).foregroundStyle(Theme.textTertiary)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 14).padding(.vertical, 9)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.vertical, 4)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Theme.stroke))
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: list.map(\.id))
+    }
+
+    private func pick(_ c: MentionCandidate) {
+        var words = draft.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
+        if !words.isEmpty { words.removeLast() }
+        words.append("@" + c.handle)
+        draft = words.joined(separator: " ") + " "
+        Haptics.tap()
     }
 }

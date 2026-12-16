@@ -69,7 +69,7 @@ struct GroupChatView: View {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 0) {
                     Text(group?.name ?? name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.textPrimary)
-                    Text("\(group?.members.count ?? 0) bots").font(.caption2).foregroundStyle(Theme.textTertiary)
+                    Text(subtitle).font(.caption2).foregroundStyle(Theme.textTertiary)
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -95,6 +95,13 @@ struct GroupChatView: View {
             Text("Its history stays on \(machine?.label ?? "the machine"), but no one can post in it again.")
         }
         .onAppear { store.openGroup(machineID: machineID, roomID: roomID, name: name) }
+    }
+
+    private var subtitle: String {
+        guard let group else { return "" }
+        if group.members.isEmpty && group.isOffline { return "Connecting…" }
+        let n = group.members.count
+        return "\(n) bot\(n == 1 ? "" : "s")"
     }
 
     private func emptyState(_ group: GroupChat) -> some View {
@@ -148,7 +155,75 @@ private struct GroupComposer: View {
     @Bindable var group: GroupChat
     @FocusState.Binding var focused: Bool
 
+    /// The word being typed when it starts with "@" (no space yet), else nil.
+    private var mentionQuery: String? {
+        let text = group.draft
+        guard let last = text.split(separator: " ", omittingEmptySubsequences: false).last,
+              last.hasPrefix("@"), !last.contains("\n") else { return nil }
+        return String(last.dropFirst()).lowercased()
+    }
+
+    private struct Suggestion: Identifiable { let id: String; let title: String; let bot: Bot? }
+
+    private var suggestions: [Suggestion] {
+        guard let q = mentionQuery else { return [] }
+        var out: [Suggestion] = group.members.compactMap { handle in
+            let bot = group.machine?.bot(named: handle)
+            let title = bot?.displayName ?? handle
+            guard q.isEmpty || handle.lowercased().hasPrefix(q) || title.lowercased().hasPrefix(q)
+                    || title.lowercased().contains(" " + q) else { return nil }
+            return Suggestion(id: handle, title: title, bot: bot)
+        }
+        if q.isEmpty || "all".hasPrefix(q) || "everyone".hasPrefix(q) {
+            out.append(Suggestion(id: "all", title: "Everyone", bot: nil))
+        }
+        // Already typed exactly: nothing left to suggest.
+        if out.count == 1, out[0].id == q { return [] }
+        return out
+    }
+
+    private func pick(_ s: Suggestion) {
+        var words = group.draft.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
+        if !words.isEmpty { words.removeLast() }
+        words.append("@" + s.id)
+        group.draft = words.joined(separator: " ") + " "
+        Haptics.tap()
+    }
+
     var body: some View {
+        VStack(spacing: 8) {
+            if !suggestions.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(suggestions) { s in
+                        Button { pick(s) } label: {
+                            HStack(spacing: 10) {
+                                if let b = s.bot { BotAvatar(bot: b, size: 28) }
+                                else {
+                                    Image(systemName: "person.3.fill").font(.system(size: 12))
+                                        .foregroundStyle(Theme.textSecondary)
+                                        .frame(width: 28, height: 28).background(Theme.surfaceRaised, in: Circle())
+                                }
+                                Text(s.title).foregroundStyle(Theme.textPrimary)
+                                Text("@" + s.id).font(.caption).foregroundStyle(Theme.textTertiary)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 14).padding(.vertical, 9)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.vertical, 4)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Theme.stroke))
+                .transition(.opacity)
+            }
+            composer
+        }
+        .animation(.easeOut(duration: 0.15), value: suggestions.map(\.id))
+    }
+
+    private var composer: some View {
         HStack(alignment: .bottom, spacing: 8) {
             TextField("Message the group", text: $group.draft, axis: .vertical)
                 .lineLimit(1...6)

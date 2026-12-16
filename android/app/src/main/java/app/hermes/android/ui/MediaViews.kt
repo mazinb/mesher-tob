@@ -57,6 +57,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import app.hermes.android.core.AppContext
+import app.hermes.android.model.ArtifactKind
+import app.hermes.android.model.ArtifactLogic
 import app.hermes.android.vm.Machine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -98,8 +100,13 @@ object MediaRefs {
 }
 
 /** Reads files from the machine a chat belongs to. Provided by the chat screen. */
-class MediaSource(val machine: Machine, val profile: String) {
+class MediaSource(val machine: Machine, val profile: String, val cwd: String? = null) {
     suspend fun data(path: String): ByteArray = machine.fileData(path, profile)
+
+    /** [cwd] is the chat's working folder, for tool paths that are relative. */
+    fun resolve(path: String): String = ArtifactLogic.resolve(path, cwd)
+    suspend fun readText(path: String): Machine.TextFile = machine.readText(resolve(path), profile)
+    suspend fun writeText(path: String, text: String) = machine.writeText(resolve(path), text, profile)
 }
 
 val LocalMediaSource = compositionLocalOf<MediaSource?> { null }
@@ -156,6 +163,11 @@ private fun FileCard(path: String, source: MediaSource) {
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Theme.surface)
         .border(1.dp, Theme.stroke, RoundedCornerShape(14.dp))
         .clickable(enabled = !busy) {
+            // Markdown and HTML open in the app's own viewer (HTML sandboxed); anything else goes to another app.
+            if (ArtifactKind.of(path) != null) {
+                Nav.push("artifact-$path") { ArtifactStandaloneScreen(source.resolve(path), source) }
+                return@clickable
+            }
             scope.launch {
                 busy = true; error = null
                 try { openFile(path, source.data(path), share = false) } catch (e: Exception) { error = e.message }
