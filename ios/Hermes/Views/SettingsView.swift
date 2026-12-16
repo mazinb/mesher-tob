@@ -7,44 +7,40 @@ struct SettingsView: View {
     @State private var showAdd = false
     @State private var voice = Voice.shared
     @AppStorage("appearance") private var appearance: AppearanceMode = .dark
+    @State private var recon = ReconConnection.shared
+    #if DEBUG
+    @State private var shotRecon = UserDefaults.standard.string(forKey: "Shot") == "recon"
+    @State private var shotMachine = UserDefaults.standard.string(forKey: "Shot") == "machine"
+    #endif
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    HStack(spacing: 14) {
-                        HermesMark(size: 44)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Your Hermes machines").font(.headline)
-                            Text("Each machine is a Hermes gateway serving the Webapp. Their bots all appear on the home screen.")
-                                .font(.footnote).foregroundStyle(Theme.textSecondary)
-                        }
-                    }
-                    .padding(.vertical, 6)
-                }
-
-                Section("Machines") {
                     ForEach(store.machines) { m in
                         NavigationLink { MachineDetailView(machine: m) } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "desktopcomputer").foregroundStyle(Theme.textSecondary)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(m.label)
-                                    Text(m.url.absoluteString).font(.caption).foregroundStyle(Theme.textTertiary).lineLimit(1)
-                                }
-                                Spacer()
-                                Text("\(m.bots.count) bots").font(.caption).foregroundStyle(Theme.textTertiary)
-                                MachineStatusDot(status: m.shownStatus)
-                            }
+                            AccountRow(icon: "desktopcomputer", title: m.label,
+                                       status: MachineDetailView.statusLabel(m), statusColor: MachineDetailView.statusColor(m))
                         }
                     }
-                    Button { showAdd = true } label: { Label("Add a machine", systemImage: "plus") }
-                }
-
-                Section("Events") {
-                    NavigationLink { EventsSettingsView(showsDone: false) } label: {
-                        Label("Recon mailbox key", systemImage: "key.horizontal")
+                    NavigationLink { ReconAccountView() } label: {
+                        AccountRow(icon: "tray.full", title: "Recon", status: reconStatus, statusColor: recon.connected ? Theme.success : Theme.textTertiary)
                     }
+                    Button { showAdd = true } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundStyle(Theme.textPrimary)
+                                .frame(width: 34, height: 34)
+                                .background(Theme.surfaceRaised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            Text("Add a Hermes machine").foregroundStyle(Theme.textPrimary)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                } header: {
+                    Text("Accounts")
+                } footer: {
+                    Text("Hermes machines serve your bots and chats. Recon holds your mailbox and recorded meetings for the Events tab.")
                 }
 
                 Section("Appearance") {
@@ -76,9 +72,22 @@ struct SettingsView: View {
                 ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() }.fontWeight(.semibold) }
             }
             .sheet(isPresented: $showAdd) { AddMachineSheet() }
+            #if DEBUG
+            .navigationDestination(isPresented: $shotRecon) { ReconAccountView() }
+            .navigationDestination(isPresented: $shotMachine) { if let m = store.machines.first { MachineDetailView(machine: m) } }
+            #endif
         }
         .tint(Theme.textPrimary)
-        .onAppear { if !store.hasMachines { showAdd = true } }
+        .onAppear {
+            recon.refresh()
+            if !store.hasMachines { showAdd = true }
+        }
+    }
+
+    private var reconStatus: String {
+        guard recon.connected else { return "Not connected" }
+        if let e = recon.email, !e.isEmpty { return "Connected as \(e)" }
+        return "Connected"
     }
 }
 
@@ -160,7 +169,7 @@ struct AddMachineSheet: View {
     }
 }
 
-private struct MachineDetailView: View {
+struct MachineDetailView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let machine: Machine
@@ -171,22 +180,45 @@ private struct MachineDetailView: View {
     @State private var confirmRemove = false
 
     var body: some View {
-        Form {
+        List {
             Section {
-                TextField("Name", text: $label).onSubmit { store.rename(machine, to: label) }
-                LabeledContent("Address", value: machine.url.absoluteString)
-                LabeledContent("Status") {
-                    HStack(spacing: 6) {
-                        MachineStatusDot(status: machine.shownStatus)
-                        Text(statusText).foregroundStyle(Theme.textSecondary)
+                VStack(spacing: 10) {
+                    Image(systemName: "desktopcomputer")
+                        .font(.system(size: 30, weight: .light))
+                        .foregroundStyle(Theme.textPrimary)
+                        .frame(width: 64, height: 64)
+                        .background(Theme.surfaceRaised, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    Text(machine.label).font(.title3.weight(.semibold)).foregroundStyle(Theme.textPrimary)
+                    AccountStatusLabel(text: Self.statusLabel(machine), color: Self.statusColor(machine))
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .listRowBackground(Color.clear)
+            }
+
+            Section {
+                if !machine.isSignedIn {
+                    PrimaryActionButton(title: "Connect", icon: "person.crop.circle.badge.checkmark", busy: busy) { signIn() }
+                } else if !machine.isShownConnected {
+                    PrimaryActionButton(title: "Reconnect", icon: "arrow.clockwise", busy: busy) {
+                        Task { busy = true; defer { busy = false }; await machine.connect() }
                     }
                 }
-                if let p = machine.tokens?.provider, !p.isEmpty {
-                    LabeledContent("Signed in with", value: p == "nous" ? "Nous account" : p.capitalized)
+                if let error { Text(error).font(.footnote).foregroundStyle(Theme.danger) }
+            }
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+
+            Section("Details") {
+                TextField("Name", text: $label).onSubmit { store.rename(machine, to: label) }
+                LabeledContent("Address", value: machine.url.absoluteString)
+                if let pr = machine.tokens?.provider, !pr.isEmpty {
+                    LabeledContent("Signed in with", value: pr == "nous" ? "Nous account" : pr.capitalized)
                 }
                 LabeledContent("Bots", value: "\(machine.bots.count)")
                 LabeledContent("Group chats", value: "\(machine.rooms.count)")
             }
+
             if machine.isSignedIn {
                 MachineModelsSection(machine: machine)
                 Section {
@@ -197,33 +229,32 @@ private struct MachineDetailView: View {
                     Text("Logins, cards and addresses your bots can fill without the model seeing them. Opens with \(DeviceAuth.biometryName).")
                 }
             }
-            Section {
-                Button {
-                    Task {
-                        busy = true; defer { busy = false }
-                        do { try await machine.signIn(); error = nil } catch SignInError.cancelled {} catch { self.error = error.localizedDescription }
-                    }
-                } label: { HStack { Text(machine.isSignedIn ? "Sign in again" : "Sign in"); Spacer(); if busy { ProgressView() } } }
-                SecureField("Or paste an access token", text: $token)
+
+            Section("Advanced") {
+                if machine.isSignedIn {
+                    Button("Sign in again") { signIn() }
+                }
+                SecureField("Use an access token instead", text: $token)
                 if !token.isEmpty {
                     Button("Connect with token") {
                         Task { do { try await machine.useAccessToken(token); token = "" } catch { self.error = error.localizedDescription } }
                     }
                 }
-                if machine.isSignedIn {
-                    Button("Reconnect") { Task { await machine.connect() } }
-                    Button("Sign out", role: .destructive) { machine.signOut() }
-                }
             }
+
             Section {
-                Button("Remove this machine", role: .destructive) { confirmRemove = true }
+                if machine.isSignedIn {
+                    DestructiveActionButton(title: "Disconnect") { machine.signOut() }
+                }
+                DestructiveActionButton(title: "Remove this machine") { confirmRemove = true }
             }
-            if let error { Text(error).font(.footnote).foregroundStyle(Theme.danger) }
+            .listRowBackground(Theme.surface)
         }
         .listRowBackground(Theme.surface)
         .scrollContentBackground(.hidden)
         .background(Theme.background)
         .navigationTitle(machine.label)
+        .navigationBarTitleDisplayMode(.inline)
         .onAppear { label = machine.label }
         .onDisappear { if label != machine.label && !label.isEmpty { store.rename(machine, to: label) } }
         .confirmationDialog("Remove \(machine.label)?", isPresented: $confirmRemove, titleVisibility: .visible) {
@@ -233,14 +264,34 @@ private struct MachineDetailView: View {
         }
     }
 
-    private var statusText: String {
-        switch machine.shownStatus {
-        case .signedOut: return "Signed out"
-        case .connecting: return "Connecting…"
-        case .connected: return machine.gateway.canonical ? "Connected" : "Connected (older gateway)"
-        case .failed(let m): return m
+    private func signIn() {
+        Task {
+            busy = true; defer { busy = false }
+            do { try await machine.signIn(); error = nil } catch SignInError.cancelled {} catch { self.error = error.localizedDescription }
         }
     }
+
+    static func statusLabel(_ m: Machine) -> String {
+        switch m.shownStatus {
+        case .signedOut: return "Not connected"
+        case .connecting: return "Connecting…"
+        case .connected:
+            let who = m.tokens?.provider ?? ""
+            let base = m.gateway.canonical ? "Connected" : "Connected (older gateway)"
+            return who.isEmpty ? base : "\(base) · \(who == "nous" ? "Nous account" : who.capitalized)"
+        case .failed(let msg): return msg
+        }
+    }
+
+    static func statusColor(_ m: Machine) -> Color {
+        switch m.shownStatus {
+        case .connected: return Theme.success
+        case .connecting: return .yellow
+        case .signedOut: return Theme.textTertiary
+        case .failed: return Theme.danger
+        }
+    }
+
 }
 
 

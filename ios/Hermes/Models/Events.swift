@@ -1,5 +1,8 @@
 import Foundation
 import Security
+import AuthenticationServices
+import Observation
+import UIKit
 
 // MARK: - Events feed (recon emails + Vexa meetings), read-only.
 // Served by the events-api adapter at https://recon.getzoro.com/events-api, authorised with the
@@ -158,6 +161,12 @@ enum EventsSettings {
 
     static var hasKey: Bool { apiKey != nil }
 
+    /// Email of the recon account the app key belongs to (from the connect callback).
+    static var email: String? {
+        get { UserDefaults.standard.string(forKey: "events.email") }
+        set { if let v = newValue, !v.isEmpty { UserDefaults.standard.set(v, forKey: "events.email") } else { UserDefaults.standard.removeObject(forKey: "events.email") } }
+    }
+
     /// Debug-only: launch with "-EventsDemo YES" to show bundled sample data (screenshots, no network).
     static var demoMode: Bool {
         #if DEBUG
@@ -265,5 +274,99 @@ enum EventsDemo {
         }
         guard let data = try? JSONSerialization.data(withJSONObject: obj) else { return nil }
         return try? JSONDecoder().decode(EventDetail.self, from: data)
+    }
+}
+
+// MARK: - Recon connection state (observable) + one-tap connect
+
+@MainActor @Observable
+final class ReconConnection {
+    static let shared = ReconConnection()
+    private(set) var connected: Bool = EventsSettings.hasKey
+    private(set) var email: String? = EventsSettings.email
+    var connecting = false
+    var lastError: String?
+
+    func refresh() {
+        connected = EventsSettings.hasKey || EventsSettings.demoMode
+        email = EventsSettings.demoMode && EventsSettings.email == nil ? "demo@example.com" : EventsSettings.email
+    }
+
+    /// Opens recon in a secure web sheet: Google sign-in if needed, then "Connect Zoro local agent?".
+    func connect() async {
+        guard !connecting else { return }
+        connecting = true
+        lastError = nil
+        defer { connecting = false }
+        do {
+            let result = try await ReconConnectFlow().start()
+            EventsSettings.apiKey = result.key
+            EventsSettings.email = result.email
+            refresh()
+            NotificationCenter.default.post(name: .reconConnectionChanged, object: nil)
+        } catch ReconConnectFlow.Failure.cancelled {
+            // user closed the sheet
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    func disconnect() {
+        EventsSettings.apiKey = nil
+        EventsSettings.email = nil
+        lastError = nil
+        refresh()
+        NotificationCenter.default.post(name: .reconConnectionChanged, object: nil)
+    }
+}
+
+extension Notification.Name {
+    static let reconConnectionChanged = Notification.Name("reconConnectionChanged")
+}
+
+@MainActor
+final class ReconConnectFlow: NSObject, ASWebAuthenticationPresentationContextProviding {
+    enum Failure: LocalizedError {
+        case cancelled, denied, badCallback, cannotStart
+        var errorDescription: String? {
+            switch self {
+            case .cancelled: return "Cancelled."
+            case .denied: return "Connection was cancelled on recon."
+            case .badCallback: return "Recon didn't return a key. Try again."
+            case .cannotStart: return "Couldn't open the recon sign-in."
+            }
+        }
+    }
+
+    static let scheme = "zoroagent"
+    static let callback = "zoroagent://recon-callback"
+    private var session: ASWebAuthenticationSession?
+
+    func start() async throws -> (key: String, email: String?) {
+        let state = UUID().uuidString
+        var comps = URLComponents(string: "https://recon.getzoro.com/app/connect")!
+        comps.queryItems = [URLQueryItem(name: "redirect_uri", value: Self.callback), URLQueryItem(name: "state", value: state)]
+        let url = comps.url!
+        let callback: URL = try await withCheckedThrowingContinuation { cont in
+            let s = ASWebAuthenticationSession(url: url, callbackURLScheme: Self.scheme) { cb, err in
+                if let cb { cont.resume(returning: cb) }
+                else if let e = err as? ASWebAuthenticationSessionError, e.code == .canceledLogin { cont.resume(throwing: Failure.cancelled) }
+                else { cont.resume(throwing: err ?? Failure.badCallback) }
+            }
+            s.presentationContextProvider = self
+            s.prefersEphemeralWebBrowserSession = false   // reuse the Safari Google login
+            self.session = s
+            if !s.start() { cont.resume(throwing: Failure.cannotStart) }
+        }
+        let q = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        if q.first(where: { $0.name == "error" }) != nil { throw Failure.denied }
+        guard q.first(where: { $0.name == "state" })?.value == state,
+              let key = q.first(where: { $0.name == "key" })?.value, key.hasPrefix("mbk_") else { throw Failure.badCallback }
+        return (key, q.first(where: { $0.name == "email" })?.value)
+    }
+
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        return scenes.flatMap(\.windows).first(where: \.isKeyWindow) ?? scenes.first?.windows.first ?? ASPresentationAnchor()
     }
 }

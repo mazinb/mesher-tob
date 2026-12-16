@@ -54,6 +54,15 @@ struct RootView: View {
             .onAppear {
                 if !store.anySignedIn && !EventsSettings.demoMode { showSettings = true }
                 #if DEBUG
+                switch UserDefaults.standard.string(forKey: "Shot") ?? "" {
+                case "settings", "recon", "machine": showSettings = true
+                case "chats": tab = .chats; showSettings = false
+                case "bots": tab = .bots; showSettings = false
+                case "events": tab = .events; showSettings = false
+                default: break
+                }
+                #endif
+                #if DEBUG
                 if EventsSettings.demoMode {   // screenshots: open straight onto Events (optionally one event)
                     tab = .events
                     if let id = UserDefaults.standard.string(forKey: "EventsDemoOpen"),

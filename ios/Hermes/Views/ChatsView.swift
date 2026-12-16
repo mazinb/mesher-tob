@@ -10,6 +10,7 @@ struct ChatsView: View {
     @State private var loading = false
     @State private var showNewChat = false
     @State private var error: String?
+    @AppStorage("chats.groupByBot") private var groupByBot = false
 
     private var filtered: [ChatListItem] {
         let q = query.trimmingCharacters(in: .whitespaces)
@@ -57,7 +58,7 @@ struct ChatsView: View {
 
             ForEach(sections) { section in
                 Section {
-                    ForEach(section.items) { item in
+                    ForEach(groupByBot ? section.items.sorted { $0.bot.displayName.localizedCaseInsensitiveCompare($1.bot.displayName) == .orderedAscending } : section.items) { item in
                         Button { openRoute(.side(item.bot, sessionID: item.sessionID, title: item.title)) } label: {
                             ChatListRow(item: item, showMachine: store.machines.count > 1,
                                         machineLabel: store.machine(item.bot.machineID)?.label)
@@ -96,11 +97,19 @@ struct ChatsView: View {
                 .accessibilityLabel("Settings")
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button { showNewChat = true } label: {
-                    Image(systemName: "square.and.pencil").foregroundStyle(Theme.textPrimary)
+                Menu {
+                    Button { showNewChat = true } label: { Label("New chat", systemImage: "square.and.pencil") }
+                        .disabled(store.allBots.isEmpty)
+                    Button { Task { await load() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                    Picker("Order", selection: $groupByBot) {
+                        Label("Newest first", systemImage: "clock").tag(false)
+                        Label("By bot", systemImage: "person.2").tag(true)
+                    }
+                    .pickerStyle(.menu)
+                } label: {
+                    Image(systemName: "ellipsis").foregroundStyle(Theme.textPrimary)
                 }
-                .disabled(store.allBots.isEmpty)
-                .accessibilityLabel("New chat")
+                .accessibilityLabel("Chats menu")
             }
         }
         .sheet(isPresented: $showNewChat) {

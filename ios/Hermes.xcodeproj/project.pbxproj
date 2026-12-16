@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		C377E622952AD7B00C79E169 /* EventsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9C58AB78C779D853E2340A9 /* EventsView.swift */; };
+		A1C0ACC7A1C0ACC7A1C0ACC7 /* Accounts.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2C0ACC7A2C0ACC7A2C0ACC7 /* Accounts.swift */; };
 		46FE6558F3D13701DC92E29F /* Events.swift in Sources */ = {isa = PBXBuildFile; fileRef = 635DB1C0D837FD35AAA0C436 /* Events.swift */; };
 		0BA20DA946F2E58B62572893 /* MessageViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FD8DBBB6BA6610CF1A94F6D /* MessageViews.swift */; };
 		1DCF233DECD0BB6A5024A740 /* ServerSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 566DB1DFE107C18057393621 /* ServerSettings.swift */; };
@@ -43,6 +44,7 @@
 
 /* Begin PBXFileReference section */
 		F9C58AB78C779D853E2340A9 /* EventsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EventsView.swift; sourceTree = "<group>"; };
+		A2C0ACC7A2C0ACC7A2C0ACC7 /* Accounts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Accounts.swift; sourceTree = "<group>"; };
 		635DB1C0D837FD35AAA0C436 /* Events.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Events.swift; sourceTree = "<group>"; };
 		03AA38B2FAC310CC8A8D770C /* Composer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Composer.swift; sourceTree = "<group>"; };
 		140023E6FDEC663EE220CCE1 /* BotsHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotsHomeView.swift; sourceTree = "<group>"; };
@@ -160,6 +162,7 @@
 				F6B463227B366D1D310AF1D4 /* SettingsView.swift */,
 				C413438DA5FC6656C7199888 /* ChatsView.swift */,
 				F9C58AB78C779D853E2340A9 /* EventsView.swift */,
+				A2C0ACC7A2C0ACC7A2C0ACC7 /* Accounts.swift */,
 				7B14708DBC5C8843E270AF02 /* VaultView.swift */,
 				B365742615E6D440CA922861 /* SecureEntry.swift */,
 				359E663F02E8181547E80F02 /* CapabilitiesView.swift */,
@@ -286,6 +289,7 @@
 				F987B1D0CE7AE6249771F8B1 /* SettingsView.swift in Sources */,
 				537E48139219A98255DAFA62 /* ChatsView.swift in Sources */,
 				C377E622952AD7B00C79E169 /* EventsView.swift in Sources */,
+				A1C0ACC7A1C0ACC7A1C0ACC7 /* Accounts.swift in Sources */,
 				76E14821A82EE65B7514333F /* VaultView.swift in Sources */,
 				F0F829A8BB4D1CFFC54C5C4F /* SecureEntry.swift in Sources */,
 				F69D6F53AB48E0C8A080C930 /* CapabilitiesView.swift in Sources */,

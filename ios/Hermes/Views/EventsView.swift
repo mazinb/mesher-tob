@@ -16,7 +16,8 @@ struct EventsView: View {
     @State private var loading = false
     @State private var error: String?
     @State private var hasKey = EventsSettings.hasKey || EventsSettings.demoMode
-    @State private var showKeySheet = false
+    @State private var recon = ReconConnection.shared
+    @Environment(\.openURL) private var openURL
 
     private struct DaySection: Identifiable { var id: String { title }; let title: String; let items: [EventItem] }
 
@@ -44,9 +45,13 @@ struct EventsView: View {
             .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
 
             if !hasKey {
-                emptyState(icon: "key.horizontal", title: "Connect your recon mailbox",
-                           text: "Add your recon API key to see emails and meetings, and whether a workflow ran on each.") {
-                    pill("Add key", style: .primary) { showKeySheet = true }
+                emptyState(icon: "tray.full", title: "Connect recon",
+                           text: "Sign in with Google to see your emails and meetings, and whether a workflow ran on each.") {
+                    PrimaryActionButton(title: "Connect recon", icon: "person.crop.circle.badge.checkmark", busy: recon.connecting) {
+                        Task { await recon.connect(); await load() }
+                    }
+                    .frame(maxWidth: 320)
+                    if let e = recon.lastError { Text(e).font(.footnote).foregroundStyle(Theme.danger) }
                 }
             } else if items.isEmpty && !loading && error == nil {
                 emptyState(icon: "tray", title: "No events yet",
@@ -91,15 +96,25 @@ struct EventsView: View {
                     .accessibilityLabel("Settings")
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button { showKeySheet = true } label: { Image(systemName: "key.horizontal").foregroundStyle(Theme.textPrimary) }
-                    .accessibilityLabel("Events key")
+                Menu {
+                    Picker("Show", selection: $filter) {
+                        ForEach(Filter.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.menu)
+                    Button { Task { await load() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                    if hasKey {
+                        Button { openURL(URL(string: "https://recon.getzoro.com/")!) } label: {
+                            Label("Manage workflows & mailboxes", systemImage: "safari")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis").foregroundStyle(Theme.textPrimary)
+                }
+                .accessibilityLabel("Events menu")
             }
         }
-        .sheet(isPresented: $showKeySheet, onDismiss: {
-            hasKey = EventsSettings.hasKey || EventsSettings.demoMode
+        .onReceive(NotificationCenter.default.publisher(for: .reconConnectionChanged)) { _ in
             Task { await load() }
-        }) {
-            NavigationStack { EventsSettingsView() }
         }
         .task { await load() }
         .onChange(of: filter) { _, _ in items = []; Task { await load() } }
@@ -462,63 +477,3 @@ struct TranscriptView: View {
     }
 }
 
-// MARK: - Settings → Events
-
-struct EventsSettingsView: View {
-    var showsDone = true
-    @Environment(\.dismiss) private var dismiss
-    @State private var key = ""
-    @State private var base = EventsSettings.baseURL.absoluteString
-    @State private var saved = EventsSettings.hasKey
-    @State private var status: String?
-    @State private var testing = false
-
-    var body: some View {
-        Form {
-            Section {
-                Text("Events shows mail from your recon mailbox and meetings recorded by the bot, and whether a workflow ran on each. Paste your recon API key (starts with mbk_).")
-                    .font(.footnote).foregroundStyle(Theme.textSecondary)
-            }
-            Section("Recon API key") {
-                if saved {
-                    LabeledContent("Saved", value: "In Keychain")
-                    Button("Remove key", role: .destructive) { EventsSettings.apiKey = nil; saved = false; status = nil }
-                }
-                SecureField(saved ? "Replace key" : "mbk_…", text: $key)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                Button("Save key") {
-                    EventsSettings.apiKey = key
-                    key = ""
-                    saved = EventsSettings.hasKey
-                    Task { await test() }
-                }
-                .disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-            Section("Server") {
-                TextField("Events service", text: $base)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                    .onSubmit { if let u = URL(string: base) { EventsSettings.baseURL = u } }
-                Button(testing ? "Testing…" : "Test connection") {
-                    if let u = URL(string: base) { EventsSettings.baseURL = u }
-                    Task { await test() }
-                }
-                .disabled(!saved || testing)
-                if let status { Text(status).font(.footnote).foregroundStyle(Theme.textSecondary) }
-            }
-        }
-        .listRowBackground(Theme.surface)
-        .scrollContentBackground(.hidden)
-        .background(Theme.background)
-        .navigationTitle("Events")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar { if showsDone { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() }.fontWeight(.semibold) } } }
-        .tint(Theme.textPrimary)
-    }
-
-    private func test() async {
-        testing = true
-        defer { testing = false }
-        do { _ = try await EventsClient().test(); status = "Connected." }
-        catch { status = error.localizedDescription }
-    }
-}

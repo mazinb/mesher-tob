@@ -18,12 +18,23 @@
 	<string>$(PRODUCT_BUNDLE_PACKAGE_TYPE)</string>
 	<key>CFBundleShortVersionString</key>
 	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.getzoro.localagent.recon</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>zoroagent</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
-	<key>LSRequiresIPhoneOS</key>
-	<true/>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>LSRequiresIPhoneOS</key>
+	<true/>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>
@@ -37,10 +48,10 @@
 	<string>Hermes connects to the Hermes machines on your local network.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Talk to your Hermes bots with dictation and voice conversations.</string>
-	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Turns what you say into messages for your Hermes bots, on this device when possible.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Attach photos to your messages to Hermes.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Turns what you say into messages for your Hermes bots, on this device when possible.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

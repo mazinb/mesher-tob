@@ -9,6 +9,7 @@ struct BotsHomeView: View {
     @Binding var showSettings: Bool
     @State private var showNewBot = false
     @State private var showNewGroup = false
+    @AppStorage("bots.sort") private var sort: BotSort = .recent
 
     var body: some View {
         ScrollView {
@@ -20,7 +21,7 @@ struct BotsHomeView: View {
                 }
 
                 ForEach(store.machines) { m in
-                    MachineSection(machine: m, showSettings: $showSettings)
+                    MachineSection(machine: m, showSettings: $showSettings, sort: sort)
                 }
 
                 if store.machines.contains(where: \.isShownConnected) {
@@ -40,12 +41,22 @@ struct BotsHomeView: View {
         .background(Theme.background.ignoresSafeArea())
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                HStack(spacing: 8) {
-                    HermesMark(size: 26)
-                    Text("Hermes").font(.headline).foregroundStyle(Theme.textPrimary)
-                }
+                // Logo only. The "Hermes" word next to it showed up as a stray "|" in the iOS 26 toolbar.
+                HermesMark(size: 26)
+                    .accessibilityLabel("Hermes")
             }
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Menu {
+                    Button { showNewBot = true } label: { Label("New bot", systemImage: "plus") }
+                    Button { showNewGroup = true } label: { Label("New group", systemImage: "person.3") }
+                    Picker("Sort", selection: $sort) {
+                        ForEach(BotSort.allCases) { Label($0.label, systemImage: $0.icon).tag($0) }
+                    }
+                    .pickerStyle(.menu)
+                } label: {
+                    Image(systemName: "ellipsis").foregroundStyle(Theme.textPrimary)
+                }
+                .accessibilityLabel("Bots menu")
                 Button { showSettings = true } label: {
                     Image(systemName: "gearshape")
                         .font(.system(size: 17, weight: .medium))
@@ -91,13 +102,29 @@ struct BotsHomeView: View {
     }
 }
 
+/// Bots tab "…" menu → Sort.
+enum BotSort: String, CaseIterable, Identifiable {
+    case recent = "recent", name = "name"
+    var id: String { rawValue }
+    var label: String { self == .recent ? "Recent activity" : "Name" }
+    var icon: String { self == .recent ? "clock" : "textformat" }
+    func sorted(_ bots: [Bot]) -> [Bot] {
+        switch self {
+        case .recent: return bots.sorted { ($0.lastActive ?? .distantPast) > ($1.lastActive ?? .distantPast) }
+        case .name: return bots.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+        }
+    }
+}
+
 private struct MachineSection: View {
     @Environment(AppStore.self) private var store
     let machine: Machine
     @Binding var showSettings: Bool
+    var sort: BotSort = .recent
     @AppStorage private var collapsed: Bool
 
-    init(machine: Machine, showSettings: Binding<Bool>) {
+    init(machine: Machine, showSettings: Binding<Bool>, sort: BotSort = .recent) {
+        self.sort = sort
         self.machine = machine
         _showSettings = showSettings
         _collapsed = AppStorage(wrappedValue: false, "collapsed-\(machine.id.uuidString)")
@@ -147,7 +174,7 @@ private struct MachineSection: View {
                 if machine.isLoading && machine.bots.isEmpty {
                     ForEach(0..<2, id: \.self) { _ in BotRowSkeleton() }
                 } else {
-                    ForEach(machine.bots) { bot in
+                    ForEach(sort.sorted(machine.bots)) { bot in
                         NavigationLink(value: ChatRoute.bot(bot)) { BotRow(bot: bot) }
                             .buttonStyle(PressableRowStyle())
                     }
