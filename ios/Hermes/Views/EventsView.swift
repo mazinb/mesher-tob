@@ -2,15 +2,16 @@ import SwiftUI
 import UIKit
 
 /// The Events tab: everything that happened in the person's recon mailbox and in Vexa meetings,
-/// newest first, with whether a workflow ran against each one. Read-only; workflows live on getzoro.
+/// newest first, with whether a workflow ran against each one. Defaults to the "To review"
+/// queue (anything not ran clean). Read-only; workflows live on getzoro.
 struct EventsView: View {
-    enum Filter: String, CaseIterable, Identifiable { case all = "All", emails = "Emails", meetings = "Meetings"
+    enum Filter: String, CaseIterable, Identifiable { case review = "To review", emails = "Emails", meetings = "Meetings"
         var id: String { rawValue }
         var kind: EventKind? { self == .emails ? .email : self == .meetings ? .meeting : nil }
     }
 
     @Binding var showSettings: Bool
-    @AppStorage("events.filter") private var filter: Filter = .all
+    @AppStorage("events.filter.v2") private var filter: Filter = .review
     @State private var items: [EventItem] = []
     @State private var nextBefore: String?
     @State private var loading = false
@@ -26,7 +27,8 @@ struct EventsView: View {
         let fmt = DateFormatter(); fmt.setLocalizedDateFormatFromTemplate("EEEEdMMM")
         var order: [String] = []
         var buckets: [String: [EventItem]] = [:]
-        for i in items.sorted(by: { $0.date > $1.date }) {
+        let visible = filter == .review ? items.filter { $0.needsReview } : items
+        for i in visible.sorted(by: { $0.date > $1.date }) {
             let key = cal.isDateInToday(i.date) ? "Today" : cal.isDateInYesterday(i.date) ? "Yesterday" : fmt.string(from: i.date)
             if buckets[key] == nil { order.append(key) }
             buckets[key, default: []].append(i)
@@ -53,9 +55,11 @@ struct EventsView: View {
                     .frame(maxWidth: 320)
                     if let e = recon.lastError { Text(e).font(.footnote).foregroundStyle(Theme.danger) }
                 }
-            } else if items.isEmpty && !loading && error == nil {
-                emptyState(icon: "tray", title: "No events yet",
-                           text: filter == .meetings ? "Meetings recorded by the bot will show up here." : "New mail and meetings will show up here.") { EmptyView() }
+            } else if sections.isEmpty && !loading && error == nil {
+                emptyState(icon: filter == .review ? "checkmark.circle" : "tray", title: filter == .review ? "All clear" : "No events yet",
+                           text: filter == .review ? "Everything has run or been handled."
+                                 : filter == .meetings ? "Meetings recorded by the bot will show up here."
+                                 : "New mail and meetings will show up here.") { EmptyView() }
             }
 
             ForEach(sections) { section in
@@ -148,6 +152,12 @@ struct EventsView: View {
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
     }
+}
+
+/// "To review" = anything that has not run clean: workflow error or pending, mail no rule
+/// matched, failed joins, meetings with no workflow yet. `ran` is the only done state.
+extension EventItem {
+    var needsReview: Bool { workflow?.status != .ran }
 }
 
 // MARK: - Row
