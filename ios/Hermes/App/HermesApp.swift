@@ -131,8 +131,20 @@ struct RootView: View {
         NavigationStack(path: $eventsPath) {
             EventsView(showSettings: $showSettings)
         }
+        .environment(\.openEventChat, startEventChat)
         .tabItem { Label("Events", systemImage: "tray.full.fill") }
         .tag(Tab.events)
+    }
+
+    /// Events -> chat: stage the event as the composer seed of a NEW side chat, then land on
+    /// the Chats tab (the live-chat machinery lives there; Events keeps no chat of its own).
+    /// `bot == nil` means the machine's default bot -- an ordinary chat.
+    private func startEventChat(_ seed: String, _ title: String, _ bot: Bot?) {
+        let target = bot ?? store.allBots.first(where: \.isDefault) ?? store.allBots.first
+        guard let target else { return }
+        store.stageChatSeed(text: seed, title: title)
+        chatsPath.append(.side(target, sessionID: nil, title: title))
+        tab = .chats
     }
 
     /// Re-attach the chat on top of the tab you switch to (only one chat is live at a time).
@@ -187,5 +199,20 @@ private struct LiveAppearance: ViewModifier {
             .environment(\.colorScheme, scheme)
             .preferredColorScheme(scheme)
             .presentationBackground(Theme.background)
+    }
+}
+
+
+// MARK: - Events -> chat handoff (cross-tab; the closure is installed on the Events stack)
+
+private struct EventChatKey: EnvironmentKey {
+    static let defaultValue: (String, String, Bot?) -> Void = { _, _, _ in }
+}
+
+extension EnvironmentValues {
+    /// (composer seed, chat title, bot) -- bot nil resolves to the default bot.
+    var openEventChat: (String, String, Bot?) -> Void {
+        get { self[EventChatKey.self] }
+        set { self[EventChatKey.self] = newValue }
     }
 }

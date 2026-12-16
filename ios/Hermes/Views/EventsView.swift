@@ -250,6 +250,8 @@ struct EventDetailView: View {
     @State private var detail: EventDetail?
     @State private var error: String?
     @Environment(\.openURL) private var openURL
+    @Environment(AppStore.self) private var store
+    @Environment(\.openEventChat) private var startChat
 
     var body: some View {
         ScrollView {
@@ -258,6 +260,7 @@ struct EventDetailView: View {
                 if item.botCouldNotJoin { joinFailedCard }
                 workflowCard
                 if item.type == .email { emailSection } else { meetingSection }
+                chatCard
                 if let link = item.source_link, let url = URL(string: link) {
                     Button { openURL(url) } label: {
                         Text(item.type == .email ? "Open in recon" : "Open Google Meet link")
@@ -390,6 +393,89 @@ struct EventDetailView: View {
         } else if detail == nil && error == nil && !item.botCouldNotJoin {
             ProgressView().tint(Theme.textSecondary).frame(maxWidth: .infinity)
         }
+    }
+
+    // MARK: Chat about this (read-only handoff; drafting/sending mail comes later)
+
+    private var chatCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionTitle("Chat about this")
+            if store.allBots.isEmpty {
+                Text("No bots yet -- connect a machine in the Bots tab.")
+                    .font(.footnote).foregroundStyle(Theme.textTertiary)
+            } else {
+                HStack(spacing: 10) {
+                    chatPill("bubble.left", "New chat") { startChat(chatContext, chatTitle, nil) }
+                    Menu {
+                        ForEach(store.allBots) { bot in
+                            Button { startChat(chatContext, chatTitle, bot) } label: {
+                                store.machines.count > 1
+                                    ? Text("\(bot.displayName) \u{00b7} \(store.machine(bot.machineID)?.label ?? "")")
+                                    : Text(bot.displayName)
+                            }
+                        }
+                    } label: {
+                        chatPillLabel("person.crop.circle", "A specific bot")
+                    }
+                }
+            }
+        }
+    }
+
+    private func chatPill(_ icon: String, _ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { chatPillLabel(icon, title) }.buttonStyle(.plain)
+    }
+
+    private func chatPillLabel(_ icon: String, _ title: String) -> some View {
+        Label(title, systemImage: icon)
+            .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.textPrimary)
+            .padding(.horizontal, 14).padding(.vertical, 9)
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.strokeStrong))
+    }
+
+    private var chatTitle: String {
+        let t = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.count > 40 ? "\(t.prefix(40))\u{2026}" : t
+    }
+
+    /// The event as composer context; the person types their ask below it. Read-only:
+    /// nothing is sent or changed by staging this.
+    private var chatContext: String {
+        func clipped(_ s: String, _ n: Int) -> String { s.count > n ? "\(s.prefix(n))\u{2026}" : s }
+        let when = item.date.formatted(.dateTime.day().month(.abbreviated).hour().minute())
+        var lines: [String]
+        if item.type == .email {
+            let from = detail?.from ?? item.people.first ?? "unknown sender"
+            lines = ["About this email \u{201c}\(item.title)\u{201d} from \(from), \(when)."]
+            let to = detail?.to.joined(separator: ", ") ?? ""
+            if !to.isEmpty { lines.append("To: \(to).") }
+            let state = switch item.workflowState {
+                case .ran: "a workflow ran"
+                case .error: "workflow error"
+                case .pending: "workflow pending"
+                case .none: "no workflow matched"
+            }
+            lines.append("Status: \(state).")
+            if let body = detail?.bodyPreview, !body.isEmpty { lines.append(""); lines.append(clipped(body, 1200)) }
+        } else {
+            let people = (detail?.item.people.isEmpty == false ? detail!.item.people : item.people)
+                .joined(separator: ", ")
+            lines = ["About this meeting \u{201c}\(item.title)\u{201d}, \(when)."]
+            if !people.isEmpty { lines.append("Participants: \(people).") }
+            if item.botCouldNotJoin {
+                lines.append("The recording bot couldn't join (\(item.attempts ?? 1) attempt\(item.attempts == 1 ? "" : "s")).")
+            }
+            let segs = detail?.segments ?? []
+            if !segs.isEmpty {
+                lines.append("")
+                lines.append("Transcript (start):")
+                lines.append(clipped(segs.prefix(8).map { "\($0.speaker ?? "?"): \($0.text)" }.joined(separator: "\n"), 1200))
+            } else if let p = item.preview, !p.isEmpty {
+                lines.append(""); lines.append(clipped(p, 600))
+            }
+        }
+        lines.append("")   // the ask goes here
+        return lines.joined(separator: "\n")
     }
 
     private func sectionTitle(_ s: String) -> some View {

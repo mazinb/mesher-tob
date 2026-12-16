@@ -101,7 +101,15 @@ struct BotChatView: View {
         .sheet(isPresented: $showModels) {
             if let chat { ModelPickerSheet(bot: currentBot) { label in chat.modelLabel = label } }
         }
-        .onAppear { store.openBotChat(bot, sessionID: sideSessionID, side: isSideChat) }
+        .onAppear {
+            store.openBotChat(bot, sessionID: sideSessionID, side: isSideChat)
+            // Events handoff: a brand-new side chat carries the staged context in its draft.
+            if isSideChat, sideSessionID == nil, let seed = store.consumeChatSeed() {
+                chat?.draft = seed.text
+                if let t = seed.title { chat?.title = t }
+                Task { try? await Task.sleep(nanoseconds: 350_000_000); composerFocused = true }
+            }
+        }
         .onDisappear {
             if voice.conversationMode { voice.conversationMode = false; voice.stopListening(); voice.stopSpeaking() }
         }

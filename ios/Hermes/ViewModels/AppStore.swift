@@ -9,6 +9,11 @@ final class AppStore {
     var chat: BotChat?          // the open Bot Chat or side chat
     var group: GroupChat?       // the open group chat
 
+    // Context staged for the next NEW side chat (Events -> "chat about this").
+    // Consumed once by BotChatView when that chat first appears.
+    private(set) var pendingChatSeed: String?
+    private(set) var pendingChatTitle: String?
+
     init() {
         machines = ServerSettings.machines.map(Machine.init(saved:))
         machines.forEach(wire)
@@ -86,6 +91,19 @@ final class AppStore {
         let c = BotChat(machine: m, bot: bot, sideSessionID: side ? sessionID : nil, isSideChat: side)
         chat = c
         Task { await c.attach() }
+    }
+
+    /// Stage context for the next new side chat (Events handoff); see consumeChatSeed.
+    func stageChatSeed(text: String, title: String?) {
+        pendingChatSeed = text
+        pendingChatTitle = title
+    }
+
+    /// One-shot for the Events handoff: the seed lands in the new chat's composer draft.
+    func consumeChatSeed() -> (text: String, title: String?)? {
+        guard let text = pendingChatSeed else { return nil }
+        defer { pendingChatSeed = nil; pendingChatTitle = nil }
+        return (text, pendingChatTitle)
     }
 
     func openGroup(machineID: UUID, roomID: String, name: String) {
