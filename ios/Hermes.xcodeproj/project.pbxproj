@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		C377E622952AD7B00C79E169 /* EventsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9C58AB78C779D853E2340A9 /* EventsView.swift */; };
+		46FE6558F3D13701DC92E29F /* Events.swift in Sources */ = {isa = PBXBuildFile; fileRef = 635DB1C0D837FD35AAA0C436 /* Events.swift */; };
 		0BA20DA946F2E58B62572893 /* MessageViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FD8DBBB6BA6610CF1A94F6D /* MessageViews.swift */; };
 		1DCF233DECD0BB6A5024A740 /* ServerSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 566DB1DFE107C18057393621 /* ServerSettings.swift */; };
 		1DF9168CB3CFE96D40C880E1 /* HermesApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7E3E946DA5EF682FCF0E458 /* HermesApp.swift */; };
@@ -40,6 +42,8 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		F9C58AB78C779D853E2340A9 /* EventsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EventsView.swift; sourceTree = "<group>"; };
+		635DB1C0D837FD35AAA0C436 /* Events.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Events.swift; sourceTree = "<group>"; };
 		03AA38B2FAC310CC8A8D770C /* Composer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Composer.swift; sourceTree = "<group>"; };
 		140023E6FDEC663EE220CCE1 /* BotsHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotsHomeView.swift; sourceTree = "<group>"; };
 		1F8B526FD4FF74601EAE797C /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -155,6 +159,7 @@
 				AACDCE48805DF2E32D1B0488 /* RoutinesView.swift */,
 				F6B463227B366D1D310AF1D4 /* SettingsView.swift */,
 				C413438DA5FC6656C7199888 /* ChatsView.swift */,
+				F9C58AB78C779D853E2340A9 /* EventsView.swift */,
 				7B14708DBC5C8843E270AF02 /* VaultView.swift */,
 				B365742615E6D440CA922861 /* SecureEntry.swift */,
 				359E663F02E8181547E80F02 /* CapabilitiesView.swift */,
@@ -169,6 +174,7 @@
 			children = (
 				226CC1546036E8AFB3C3F3B1 /* JSONValue.swift */,
 				EB9F140373739FFE8D5D417C /* Models.swift */,
+				635DB1C0D837FD35AAA0C436 /* Events.swift */,
 			);
 			path = Models;
 			sourceTree = "<group>";
@@ -261,6 +267,7 @@
 				C89CE5A5BD45787A37871F98 /* Theme.swift in Sources */,
 				9F8634583C9376660D34432A /* JSONValue.swift in Sources */,
 				2CC92242A78A44F1E13AF123 /* Models.swift in Sources */,
+				46FE6558F3D13701DC92E29F /* Events.swift in Sources */,
 				A0765D0AC020A3BBCED6D7AA /* GatewayClient.swift in Sources */,
 				4861DB23451912E6A57D8E63 /* NativeSignIn.swift in Sources */,
 				508E862655495223794E7F08 /* AppStore.swift in Sources */,
@@ -278,6 +285,7 @@
 				F6B5AF8B02BEA90D5C39A47B /* RoutinesView.swift in Sources */,
 				F987B1D0CE7AE6249771F8B1 /* SettingsView.swift in Sources */,
 				537E48139219A98255DAFA62 /* ChatsView.swift in Sources */,
+				C377E622952AD7B00C79E169 /* EventsView.swift in Sources */,
 				76E14821A82EE65B7514333F /* VaultView.swift in Sources */,
 				F0F829A8BB4D1CFFC54C5C4F /* SecureEntry.swift in Sources */,
 				F69D6F53AB48E0C8A080C930 /* CapabilitiesView.swift in Sources */,

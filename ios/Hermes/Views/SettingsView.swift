@@ -41,6 +41,12 @@ struct SettingsView: View {
                     Button { showAdd = true } label: { Label("Add a machine", systemImage: "plus") }
                 }
 
+                Section("Events") {
+                    NavigationLink { EventsSettingsView(showsDone: false) } label: {
+                        Label("Recon mailbox key", systemImage: "key.horizontal")
+                    }
+                }
+
                 Section("Appearance") {
                     Picker("Appearance", selection: $appearance) {
                         ForEach(AppearanceMode.allCases) { Text($0.label).tag($0) }

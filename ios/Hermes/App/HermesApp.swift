@@ -27,17 +27,19 @@ struct HermesApp: App {
     }
 }
 
-/// Two tabs: **Bots** (the default, Bot Mode across every machine) and
-/// **Chats** (every ordinary conversation, newest first). Each tab keeps its
+/// Three tabs: **Bots** (the default, Bot Mode across every machine),
+/// **Chats** (every ordinary conversation, newest first) and **Events** (recon mail and
+/// recorded meetings, with whether a workflow ran on each). Each tab keeps its
 /// own navigation stack; Settings is on both tabs' top bars.
 struct RootView: View {
-    enum Tab: Hashable { case bots, chats }
+    enum Tab: Hashable { case bots, chats, events }
 
     @Environment(AppStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
     @State private var tab: Tab = .bots
     @State private var botsPath: [ChatRoute] = []
     @State private var chatsPath: [ChatRoute] = []
+    @State private var eventsPath = NavigationPath()
     @State private var showSettings = false
     @State private var showCapabilities = false
 
@@ -49,7 +51,16 @@ struct RootView: View {
             .overlay(alignment: .bottomLeading) { capabilitiesButton }
             .sheet(isPresented: $showCapabilities) { CapabilitiesSheet() }
             .sheet(isPresented: $showSettings) { SettingsView().modifier(LiveAppearance()) }
-            .onAppear { if !store.anySignedIn { showSettings = true } }
+            .onAppear {
+                if !store.anySignedIn && !EventsSettings.demoMode { showSettings = true }
+                #if DEBUG
+                if EventsSettings.demoMode {   // screenshots: open straight onto Events (optionally one event)
+                    tab = .events
+                    if let id = UserDefaults.standard.string(forKey: "EventsDemoOpen"),
+                       let item = EventsDemo.page(nil).data.first(where: { $0.id == id }) { eventsPath.append(item) }
+                }
+                #endif
+            }
             .onChange(of: botsPath) { old, new in pathChanged(old, new, visible: tab == .bots) }
             .onChange(of: chatsPath) { old, new in pathChanged(old, new, visible: tab == .chats) }
             .onChange(of: tab) { _, newTab in tabChanged(newTab) }
@@ -83,6 +94,7 @@ struct RootView: View {
         TabView(selection: $tab) {
             botsTab
             chatsTab
+            eventsTab
         }
     }
 
@@ -106,8 +118,17 @@ struct RootView: View {
         .tag(Tab.chats)
     }
 
+    private var eventsTab: some View {
+        NavigationStack(path: $eventsPath) {
+            EventsView(showSettings: $showSettings)
+        }
+        .tabItem { Label("Events", systemImage: "tray.full.fill") }
+        .tag(Tab.events)
+    }
+
     /// Re-attach the chat on top of the tab you switch to (only one chat is live at a time).
     private func tabChanged(_ newTab: Tab) {
+        guard newTab != .events else { return }   // Events has no live chat to re-attach
         let top: ChatRoute? = (newTab == .bots ? botsPath : chatsPath).last
         reopen(top)
     }
