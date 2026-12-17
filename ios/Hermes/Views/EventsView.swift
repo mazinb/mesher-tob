@@ -117,9 +117,12 @@ struct EventsView: View {
         }
         #if DEBUG
         .task {  // screenshot/simulator harness: `-EventsKey <k>` seeds the keychain once; `-EventsShot proposal` auto-opens the sheet on the first reviewable email
+            let dbg = Logger(subsystem: "com.vikassridhar.hermes", category: "p35hook")
+            dbg.log("hook start hasKey=\(EventsSettings.hasKey) arg=\(UserDefaults.standard.string(forKey: "EventsKey") ?? "<nil>", privacy: .public) shot=\(UserDefaults.standard.string(forKey: "EventsShot") ?? "<nil>", privacy: .public)")
             if !EventsSettings.hasKey, let k = UserDefaults.standard.string(forKey: "EventsKey"), !k.isEmpty {
                 EventsSettings.apiKey = k
                 hasKey = true
+                dbg.log("seeded, loading")
                 await load()
             }
             guard UserDefaults.standard.string(forKey: "EventsShot") == "proposal" else { return }
