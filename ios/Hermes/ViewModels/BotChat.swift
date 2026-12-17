@@ -227,12 +227,38 @@ final class BotChat: Identifiable {
     private func syncArtifacts(_ tools: [ToolActivity]? = nil, live: Bool, older: Bool = false) {
         if let machine, let key = transcriptID ?? runtimeID { artifacts.bind(machineID: machine.id, key: key) }
         let fetch = artifacts.ingest(tools ?? messages.flatMap(\.tools), cwd: workspaceDir, live: live, older: older)
+        if !live { syncPinnedPlans() }
         guard live, !fetch.isEmpty, let machine else { return }
         let profile = bot.name
         Task { [weak self] in
             for path in fetch {
                 guard let f = try? await machine.readText(path: path, profile: profile), !f.binary else { continue }
                 self?.artifacts.recordRead(path, text: f.text, truncated: f.truncated)
+            }
+        }
+    }
+
+    @ObservationIgnored private var plansCheckedAt: Date?
+
+    /// Plans Hermes pinned on the machine (<profile home>/plans/PINNED, one path per line). A cron tick
+    /// writes them, not this chat, so the tool-call scan never sees them; they're pinned here instead.
+    private func syncPinnedPlans() {
+        guard let machine, artifacts.key != nil else { return }
+        if let t = plansCheckedAt, Date().timeIntervalSince(t) < 20 { return }
+        plansCheckedAt = Date()
+        let profile = bot.name
+        let index = (bot.path.isEmpty ? "~/.hermes" : bot.path) + "/plans/PINNED"
+        Task { [weak self] in
+            guard let f = try? await machine.readText(path: index, profile: profile), !f.binary else { return }
+            let paths = f.text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty && !$0.hasPrefix("#") && $0.lowercased().hasSuffix(".md") }
+            for p in paths {
+                guard let self else { return }
+                let added = self.artifacts.pin(p)
+                let have = self.artifacts.artifacts.first(where: { $0.path == p })?.current != nil
+                if added || !have, let t = try? await machine.readText(path: p, profile: profile), !t.binary {
+                    self.artifacts.recordRead(p, text: t.text, truncated: t.truncated)
+                }
             }
         }
     }

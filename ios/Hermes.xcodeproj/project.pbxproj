@@ -44,7 +44,9 @@
 		9293062553B0DB2361BE6058 /* MediaViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36C62D4A2EDECE6053F258BA /* MediaViews.swift */; };
 		76E14821A82EE65B7514333F /* VaultView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B14708DBC5C8843E270AF02 /* VaultView.swift */; };
 		A17F0C3E5B2D4E6F80912A02 /* Artifacts.swift in Sources */ = {isa = PBXBuildFile; fileRef = A17F0C3E5B2D4E6F80912A01 /* Artifacts.swift */; };
+		B2C40D5E6F708192A3B4C502 /* Plans.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2C40D5E6F708192A3B4C501 /* Plans.swift */; };
 		A17F0C3E5B2D4E6F80912A04 /* ArtifactViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A17F0C3E5B2D4E6F80912A03 /* ArtifactViews.swift */; };
+		B2C40D5E6F708192A3B4C504 /* PlanViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2C40D5E6F708192A3B4C503 /* PlanViews.swift */; };
 		B27E1D4F6C3E5F7091A23B06 /* BrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B27E1D4F6C3E5F7091A23B05 /* BrowserView.swift */; };
 		B27E1D4F6C3E5F7091A23B08 /* BrowserAgent.swift in Sources */ = {isa = PBXBuildFile; fileRef = B27E1D4F6C3E5F7091A23B07 /* BrowserAgent.swift */; };
 /* End PBXBuildFile section */
@@ -90,7 +92,9 @@
 		36C62D4A2EDECE6053F258BA /* MediaViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaViews.swift; sourceTree = "<group>"; };
 		7B14708DBC5C8843E270AF02 /* VaultView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultView.swift; sourceTree = "<group>"; };
 		A17F0C3E5B2D4E6F80912A01 /* Artifacts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Artifacts.swift; sourceTree = "<group>"; };
+		B2C40D5E6F708192A3B4C501 /* Plans.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Plans.swift; sourceTree = "<group>"; };
 		A17F0C3E5B2D4E6F80912A03 /* ArtifactViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtifactViews.swift; sourceTree = "<group>"; };
+		B2C40D5E6F708192A3B4C503 /* PlanViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlanViews.swift; sourceTree = "<group>"; };
 		B27E1D4F6C3E5F7091A23B05 /* BrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserView.swift; sourceTree = "<group>"; };
 		B27E1D4F6C3E5F7091A23B07 /* BrowserAgent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserAgent.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -185,6 +189,7 @@
 				359E663F02E8181547E80F02 /* CapabilitiesView.swift */,
 				36C62D4A2EDECE6053F258BA /* MediaViews.swift */,
 				A17F0C3E5B2D4E6F80912A03 /* ArtifactViews.swift */,
+				B2C40D5E6F708192A3B4C503 /* PlanViews.swift */,
 				B27E1D4F6C3E5F7091A23B07 /* BrowserAgent.swift */,
 				B27E1D4F6C3E5F7091A23B05 /* BrowserView.swift */,
 				81F98959519CC6180F1042BD /* ProvidersView.swift */,
@@ -198,6 +203,7 @@
 				AA11P35F0000000000000001 /* RuleProposal.swift */,
 				226CC1546036E8AFB3C3F3B1 /* JSONValue.swift */,
 				A17F0C3E5B2D4E6F80912A01 /* Artifacts.swift */,
+				B2C40D5E6F708192A3B4C501 /* Plans.swift */,
 				EB9F140373739FFE8D5D417C /* Models.swift */,
 				635DB1C0D837FD35AAA0C436 /* Events.swift */,
 			);
@@ -294,6 +300,7 @@
 				C89CE5A5BD45787A37871F98 /* Theme.swift in Sources */,
 				9F8634583C9376660D34432A /* JSONValue.swift in Sources */,
 				A17F0C3E5B2D4E6F80912A02 /* Artifacts.swift in Sources */,
+				B2C40D5E6F708192A3B4C502 /* Plans.swift in Sources */,
 				2CC92242A78A44F1E13AF123 /* Models.swift in Sources */,
 				46FE6558F3D13701DC92E29F /* Events.swift in Sources */,
 				A0765D0AC020A3BBCED6D7AA /* GatewayClient.swift in Sources */,
@@ -322,6 +329,7 @@
 				F69D6F53AB48E0C8A080C930 /* CapabilitiesView.swift in Sources */,
 				9293062553B0DB2361BE6058 /* MediaViews.swift in Sources */,
 				A17F0C3E5B2D4E6F80912A04 /* ArtifactViews.swift in Sources */,
+				B2C40D5E6F708192A3B4C504 /* PlanViews.swift in Sources */,
 				B27E1D4F6C3E5F7091A23B08 /* BrowserAgent.swift in Sources */,
 				B27E1D4F6C3E5F7091A23B06 /* BrowserView.swift in Sources */,
 				078613F3EF2E102559F79392 /* Vault.swift in Sources */,

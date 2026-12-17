@@ -11,6 +11,7 @@ import app.hermes.android.model.ArtifactKind
 import app.hermes.android.model.ArtifactLogic
 import app.hermes.android.model.ArtifactState
 import app.hermes.android.model.ToolActivity
+import app.hermes.android.model.pin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -111,6 +112,13 @@ class ArtifactBook() {
         state = ArtifactLogic.recordSave(state, path, text, now(), "phone-" + UUID.randomUUID())
         drafts.remove(path)
         persist()
+    }
+
+    /** A plan Hermes pinned on the machine (plans/PINNED), added without a tool call. True when it's new. */
+    fun pin(path: String): Boolean {
+        val (next, added) = ArtifactLogic.pin(state, path, now())
+        if (added) { state = next; persist() }
+        return added
     }
 
     fun select(path: String, expand: Boolean = true) {

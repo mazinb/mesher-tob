@@ -418,6 +418,14 @@ final class ArtifactBook {
         persist()
     }
 
+    /// A plan Hermes pinned on the machine (plans/PINNED), added without a tool call. True when it's new.
+    @discardableResult
+    func pin(_ path: String) -> Bool {
+        let (next, added) = ArtifactLogic.pin(state, path: path, now: Date().timeIntervalSince1970)
+        if added { state = next; persist() }
+        return added
+    }
+
     func select(_ path: String, expand: Bool = true) {
         state.selected = path
         dotted.remove(path)

@@ -17,7 +17,17 @@ struct HermesApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView()
+            Group {
+                #if DEBUG
+                if let shot = UserDefaults.standard.string(forKey: "PlanShot") {
+                    PlanShotHarness(path: shot)   // screenshot harness: -PlanShot <plan .md path>
+                } else {
+                    RootView()
+                }
+                #else
+                RootView()
+                #endif
+            }
                 .environment(store)
                 .preferredColorScheme(appearance.colorScheme)
                 .task { await store.connectAll() }

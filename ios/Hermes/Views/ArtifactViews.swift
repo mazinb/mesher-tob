@@ -94,6 +94,7 @@ struct ArtifactPanel: View {
             }
             .background(Theme.surface)
             .transition(.move(edge: .top).combined(with: .opacity))
+            .task(id: art.path) { await pollPlan(source) }
             .fullScreenCover(isPresented: $fullScreen) {
                 NavigationStack {
                     ArtifactPane(book: book, source: source, fullScreen: true, onFullScreen: nil,
@@ -104,11 +105,29 @@ struct ArtifactPanel: View {
         }
     }
 
+    /// A selected plan file is re-read every few seconds while it's live (every 30 s otherwise), so the
+    /// checklist, spinners and the collapsed summary follow Hermes's ticks without a pull to refresh.
+    private func pollPlan(_ source: MediaSource) async {
+        while !Task.isCancelled {
+            guard let art = book.selected, art.kind == .markdown else { return }
+            let plan = art.latestContent.flatMap(PlanParser.parse)
+            if art.latestContent != nil && plan == nil { return }   // an ordinary markdown file
+            try? await Task.sleep(for: .seconds(plan?.isLive == false ? 30 : 6))
+            if Task.isCancelled { return }
+            guard book.selected?.path == art.path, !book.isDirty(art.path), !book.editing.contains(art.path) else { continue }
+            if let f = try? await source.readText(art.path), !f.binary {
+                book.recordRead(art.path, text: f.text, truncated: f.truncated)
+            }
+        }
+    }
+
     private func collapsedBar(_ art: Artifact) -> some View {
         Button { Haptics.tap(); withAnimation(.snappy) { book.setExpanded(true) } } label: {
             HStack(spacing: 10) {
-                Image(systemName: art.kind.icon).font(.subheadline).foregroundStyle(Theme.textSecondary)
-                Text(art.name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
+                let plan = art.latestContent.flatMap(PlanParser.parse)
+                Image(systemName: plan != nil ? "checklist" : art.kind.icon).font(.subheadline).foregroundStyle(Theme.textSecondary)
+                Text(plan?.title ?? art.name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
+                if let plan { PlanBarSummary(plan: plan) }
                 if book.artifacts.count > 1 {
                     Text("· \(book.artifacts.count) files").font(.caption).foregroundStyle(Theme.textTertiary)
                 }
@@ -165,6 +184,7 @@ struct ArtifactPane: View {
     @State private var confirmDiscard = false
     @State private var discardThenClose = false
     @State private var confirmOverwrite = false
+    @State private var planBusy = false
 
     private var art: Artifact? { book.selected }
 
@@ -351,6 +371,15 @@ struct ArtifactPane: View {
                 } else if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Text("This file is empty.").font(.subheadline).foregroundStyle(Theme.textTertiary).padding(24)
                     Spacer()
+                } else if let plan = PlanParser.parse(text) {
+                    ScrollView {
+                        PlanChecklistView(
+                            plan: plan,
+                            onSetState: idx == nil ? { s in Task { await editPlan(art.path) { PlanParser.setState($0, to: s) } } } : nil,
+                            onApprove: idx == nil ? { st in Task { await editPlan(art.path) { PlanParser.approve($0, step: st.id) } } } : nil,
+                            busy: planBusy)
+                    }
+                    .refreshable { if idx == nil && !book.isDirty(art.path) { await load(art.path) } }
                 } else {
                     ScrollView {
                         MarkdownText(text: text)
@@ -426,6 +455,23 @@ struct ArtifactPane: View {
             if Task.isCancelled { return }
             book.offline.insert(path)
             if book.selected?.latestContent == nil { loadError = error.localizedDescription }
+        }
+    }
+
+    /// Pause / resume / stop / approve on a plan: re-read the file, make the one line edit, write it back.
+    private func editPlan(_ path: String, _ change: (String) -> String?) async {
+        guard !planBusy else { return }
+        planBusy = true
+        defer { planBusy = false }
+        do {
+            let f = try await source.readText(path)
+            guard let next = change(f.text), next != f.text else { return }
+            try await source.writeText(path, next)
+            book.recordRead(path, text: next, truncated: false)
+            Haptics.success()
+        } catch {
+            Haptics.warning()
+            show(error.localizedDescription, isError: true)
         }
     }
 

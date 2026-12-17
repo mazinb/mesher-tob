@@ -221,12 +221,42 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
         val key = transcriptID ?: runtimeID
         if (m != null && key != null) artifacts.bind(m.id, key)
         val fetch = artifacts.ingest(tools ?: messages.flatMap { it.tools }, workspaceDir, live, older)
+        if (!live) syncPinnedPlans()
         if (!live || fetch.isEmpty() || m == null) return
         val profile = bot.name
         AppScope.launch {
             for (path in fetch) {
                 val f = try { m.readText(path, profile) } catch (e: CancellationException) { throw e } catch (_: Exception) { null } ?: continue
                 if (!f.binary) artifacts.recordRead(path, f.text, f.truncated)
+            }
+        }
+    }
+
+    private var plansCheckedAt = 0L
+
+    /**
+     * Plans Hermes pinned on the machine (<profile home>/plans/PINNED, one path per line). A cron tick writes
+     * them, not this chat, so the tool-call scan never sees them; they're pinned here instead.
+     */
+    private fun syncPinnedPlans() {
+        val m = machine ?: return
+        if ((transcriptID ?: runtimeID) == null) return
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - plansCheckedAt < 20_000) return
+        plansCheckedAt = nowMs
+        val profile = bot.name
+        val index = bot.path.ifEmpty { "~/.hermes" } + "/plans/PINNED"
+        AppScope.launch {
+            val f = try { m.readText(index, profile) } catch (e: CancellationException) { throw e } catch (_: Exception) { null } ?: return@launch
+            if (f.binary) return@launch
+            val paths = f.text.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") && it.lowercase().endsWith(".md") }
+            for (p in paths) {
+                val added = artifacts.pin(p)
+                val have = artifacts.state.artifacts.firstOrNull { it.path == p }?.current != null
+                if (added || !have) {
+                    val t = try { m.readText(p, profile) } catch (e: CancellationException) { throw e } catch (_: Exception) { null } ?: continue
+                    if (!t.binary) artifacts.recordRead(p, t.text, t.truncated)
+                }
             }
         }
     }

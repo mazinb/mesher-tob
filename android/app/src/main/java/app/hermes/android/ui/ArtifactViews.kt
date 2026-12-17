@@ -36,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Fullscreen
@@ -68,6 +69,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import app.hermes.android.model.PlanParser
+import app.hermes.android.model.PlanState
+import app.hermes.android.model.PlanStep
 import app.hermes.android.core.Haptics
 import app.hermes.android.model.Artifact
 import app.hermes.android.model.ArtifactKind
@@ -131,6 +135,23 @@ fun ArtifactCard(ref: ArtifactRef) {
 fun ArtifactPanel(book: ArtifactBook, source: MediaSource?) {
     if (book.isEmpty || source == null) return
     val art = book.selected ?: return
+    // A selected plan file is re-read every few seconds while it's live (30 s otherwise), so the checklist,
+    // spinners and the collapsed summary follow Hermes's ticks without a pull to refresh.
+    LaunchedEffect(art.path) {
+        while (true) {
+            val a = book.selected ?: break
+            if (a.kind != ArtifactKind.MARKDOWN) break
+            val c = a.latestContent
+            val plan = c?.let { PlanParser.parse(it) }
+            if (c != null && plan == null) break
+            delay(if (plan?.isLive == false) 30_000L else 6_000L)
+            if (book.selected?.path != a.path || book.isDirty(a.path) || book.editing[a.path] == true) continue
+            try {
+                val f = source.readText(a.path)
+                if (!f.binary) book.recordRead(a.path, f.text, f.truncated)
+            } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+        }
+    }
     Column(Modifier.fillMaxWidth().background(Theme.surface)) {
         if (book.expanded) {
             ArtifactPane(book, source, fullScreen = false,
@@ -140,10 +161,12 @@ fun ArtifactPanel(book: ArtifactBook, source: MediaSource?) {
         } else {
             Row(Modifier.fillMaxWidth().height(44.dp).clickable { Haptics.tap(); book.setExpanded(true) }.padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                Icon(art.kind.kindIcon, null, tint = Theme.textSecondary, modifier = Modifier.size(18.dp))
+                val plan = art.latestContent?.let { PlanParser.parse(it) }
+                Icon(if (plan != null) Icons.Default.Checklist else art.kind.kindIcon, null, tint = Theme.textSecondary, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(10.dp))
-                Text(art.name, color = Theme.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                Text(plan?.title ?: art.name, color = Theme.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                if (plan != null) { Spacer(Modifier.width(8.dp)); PlanBarSummary(plan) }
                 if (book.artifacts.size > 1) {
                     Spacer(Modifier.width(6.dp))
                     Text("· " + book.artifacts.size + " files", color = Theme.textTertiary, fontSize = 12.sp)
@@ -242,6 +265,34 @@ fun ArtifactPane(book: ArtifactBook, source: MediaSource, fullScreen: Boolean, o
         }
     }
 
+    var planBusy by remember { mutableStateOf(false) }
+
+    /** Pause / resume / stop / approve on a plan: re-read the file, make the one line edit, write it back. */
+    suspend fun editPlan(path: String, change: (String) -> String?) {
+        if (planBusy) return
+        planBusy = true
+        try {
+            val f = source.readText(path)
+            val next = change(f.text)
+            if (next != null && next != f.text) {
+                source.writeText(path, next)
+                book.recordRead(path, next, false)
+                Haptics.success()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Haptics.warning()
+            toast = (e.message ?: "Couldn't update the plan.") to true
+        } finally {
+            planBusy = false
+        }
+    }
+    val planSetState: ((PlanState) -> Unit)? =
+        if (latest) ({ st: PlanState -> scope.launch { editPlan(art.path) { PlanParser.setState(it, st) } }; Unit }) else null
+    val planApprove: ((PlanStep) -> Unit)? =
+        if (latest) ({ s: PlanStep -> scope.launch { editPlan(art.path) { PlanParser.approve(it, s.id) } }; Unit }) else null
+
     fun setEditing(on: Boolean) {
         if (on) {
             book.editing[art.path] = true
@@ -332,6 +383,10 @@ fun ArtifactPane(book: ArtifactBook, source: MediaSource, fullScreen: Boolean, o
                     }
                     text != null && art.kind == ArtifactKind.HTML -> SandboxedHtml(text, Modifier.fillMaxSize())
                     text != null && text.isBlank() -> Text("This file is empty.", color = Theme.textTertiary, fontSize = 14.sp, modifier = Modifier.padding(24.dp))
+                    text != null && art.kind == ArtifactKind.MARKDOWN && PlanParser.parse(text) != null ->
+                        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
+                            PlanChecklist(PlanParser.parse(text)!!, onSetState = planSetState, onApprove = planApprove, busy = planBusy)
+                        }
                     text != null -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
                         Column(Modifier.widthIn(max = Theme.maxContentWidth).fillMaxWidth().padding(16.dp)) { MarkdownText(text) }
                     }
