@@ -17,7 +17,7 @@ struct RuleProposalView: View {
     @State private var note: String?
     @Environment(\.dismiss) private var dismiss
 
-    private enum Phase { suggesting, ready }
+    private enum Phase { case suggesting, ready }
 
     private var client: ProposalClient { ProposalClient() }
 

@@ -111,28 +111,30 @@ struct ProposedRule: Codable, Hashable {
 
 /// Renders a loosely-typed JSON diff cell for display.
 private func JSONText(_ v: JSONValue?) -> String {
+    guard let v else { return "—" }
     switch v {
     case .string(let s): return s
     case .bool(let b): return b ? "true" : "false"
     case .number(let n): return n == n.rounded() ? String(Int(n)) : String(n)
-    case .array(let a): return "[" + a.compactMap { JSONText($0) == nil ? nil : JSONText($0) }.joined(separator: ", ") + "]"
+    case .array(let a): return "[" + a.map { JSONText($0) }.joined(separator: ", ") + "]"
     case .object(let o):
         let parts = o.keys.sorted().compactMap { k -> String? in
             guard let t = scalarText(o[k]) else { return nil }
             return "\"\(k)\": \(t)"
         }
         return "{" + parts.joined(separator: ", ") + "}"
-    case .null, .none: return "—"
+    case .null: return "—"
     }
 }
 
 private func scalarText(_ v: JSONValue?) -> String? {
+    guard let v else { return nil }
     switch v {
     case .string(let s): return "\"\(s)\""
     case .bool(let b): return b ? "true" : "false"
     case .number(let n): return n == n.rounded() ? String(Int(n)) : String(n)
     case .object, .array: return nil // nested shapes collapse; the card shows the top-level fields
-    case .null, .none: return nil
+    case .null: return nil
     }
 }
 
