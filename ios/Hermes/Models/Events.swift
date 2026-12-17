@@ -147,26 +147,44 @@ enum EventsSettings {
         set { UserDefaults.standard.set(newValue.absoluteString, forKey: baseKey) }
     }
 
+    /// Keychain-backed; DEBUG builds fall back to defaults when keychain ops fail (simulator/previews).
     static var apiKey: String? {
         get {
-            let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-                                    kSecAttrAccount as String: account, kSecReturnData as String: true,
-                                    kSecMatchLimit as String: kSecMatchLimitOne]
-            var out: AnyObject?
-            guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
-            let s = String(data: d, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            return (s?.isEmpty ?? true) ? nil : s
+            if let k = keychainValue() { return k }
+            #if DEBUG
+            return UserDefaults.standard.string(forKey: "events.key.debug")
+            #else
+            return nil
+            #endif
         }
         set {
-            let base: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-                                       kSecAttrAccount as String: account]
-            SecItemDelete(base as CFDictionary)
-            guard let v = newValue?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty else { return }
-            var add = base
-            add[kSecValueData as String] = Data(v.utf8)
-            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-            SecItemAdd(add as CFDictionary, nil)
+            setKeychain(newValue)
+            #if DEBUG
+            if let v = newValue, !v.isEmpty { UserDefaults.standard.set(v, forKey: "events.key.debug") }
+            else { UserDefaults.standard.removeObject(forKey: "events.key.debug") }
+            #endif
         }
+    }
+
+    private static func keychainValue() -> String? {
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+                                kSecAttrAccount as String: account, kSecReturnData as String: true,
+                                kSecMatchLimit as String: kSecMatchLimitOne]
+        var out: AnyObject?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
+        let s = String(data: d, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (s?.isEmpty ?? true) ? nil : s
+    }
+
+    private static func setKeychain(_ newValue: String?) {
+        let base: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+                                   kSecAttrAccount as String: account]
+        SecItemDelete(base as CFDictionary)
+        guard let v = newValue?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty else { return }
+        var add = base
+        add[kSecValueData as String] = Data(v.utf8)
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        SecItemAdd(add as CFDictionary, nil)
     }
 
     static var hasKey: Bool { apiKey != nil }
