@@ -18,7 +18,15 @@ struct EventsView: View {
     @State private var error: String?
     @State private var hasKey = EventsSettings.hasKey || EventsSettings.demoMode
     @State private var recon = ReconConnection.shared
+    @State private var proposalSubject: ProposalSubject?
     @Environment(\.openURL) private var openURL
+
+    /// Identifies the email a rule proposal is being drafted for (sheet item).
+    struct ProposalSubject: Identifiable {
+        let title: String
+        let messageId: String
+        var id: String { messageId }
+    }
 
     private struct DaySection: Identifiable { var id: String { title }; let title: String; let items: [EventItem] }
 
@@ -68,6 +76,16 @@ struct EventsView: View {
                         NavigationLink(value: item) { EventRow(item: item) }
                             .listRowBackground(Theme.background)
                             .listRowSeparatorTint(Theme.stroke)
+                            .contextMenu {
+                                if item.type == .email, item.needsReview,
+                                   let id = item.mailbridgeMessageId {
+                                    Button {
+                                        proposalSubject = ProposalSubject(title: item.title, messageId: id)
+                                    } label: {
+                                        Label("Suggest a rule", systemImage: "wand.and.stars")
+                                    }
+                                }
+                            }
                     }
                 } header: {
                     Text(section.title.uppercased()).font(.caption.weight(.semibold)).foregroundStyle(Theme.textTertiary)
@@ -94,6 +112,9 @@ struct EventsView: View {
         .navigationBarTitleDisplayMode(.large)
         .toolbarBackground(Theme.background, for: .navigationBar)
         .navigationDestination(for: EventItem.self) { EventDetailView(item: $0) }
+        .sheet(item: $proposalSubject) { subject in
+            RuleProposalView(emailTitle: subject.title, messageId: subject.messageId)
+        }
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Button { showSettings = true } label: { Image(systemName: "gearshape").foregroundStyle(Theme.textPrimary) }
@@ -249,6 +270,7 @@ struct EventDetailView: View {
     let item: EventItem
     @State private var detail: EventDetail?
     @State private var error: String?
+    @State private var showProposal = false
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -257,6 +279,16 @@ struct EventDetailView: View {
                 header
                 if item.botCouldNotJoin { joinFailedCard }
                 workflowCard
+                if item.type == .email, item.needsReview, item.mailbridgeMessageId != nil {
+                    Button {
+                        showProposal = true
+                    } label: {
+                        Label("Suggest a rule", systemImage: "wand.and.stars")
+                            .font(.body.weight(.semibold)).foregroundStyle(Theme.textPrimary)
+                            .frame(maxWidth: .infinity).padding(.vertical, 12)
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.strokeStrong))
+                    }
+                }
                 if item.type == .email { emailSection } else { meetingSection }
                 if let link = item.source_link, let url = URL(string: link) {
                     Button { openURL(url) } label: {
@@ -276,6 +308,11 @@ struct EventDetailView: View {
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Theme.background, for: .navigationBar)
+        .sheet(isPresented: $showProposal) {
+            if let id = item.mailbridgeMessageId {
+                RuleProposalView(emailTitle: item.title, messageId: id)
+            }
+        }
         .task { await load() }
         .refreshable { await load() }
     }

@@ -72,6 +72,7 @@ The app supports both the canonical session-authority wire (current Webapp gatew
 
 ## Notes and limits
 
+- **Rule suggestions from Events.** Email events that need review offer "Suggest a rule" (row long-press or the event page): the recon assistant drafts a rule, you refine it by text or on-device dictation (the transcript is sent as text, `input_kind: voice`), then Approve/Reject. Nothing touches the rules until you press Approve.
 - **One machine per group chat.** A group chat lives on one machine, so its members must be bots on that machine. Desktop can invite peer bots across machines, and the app doesn't do that yet.
 - **Voice runs on the phone.** It uses on-device speech recognition and iOS voices. The gateway's own `voice.*` calls drive the machine's microphone and speakers, so the app doesn't use them.
 - **Pets show their first frame.** A pet appears as its idle frame, not animated.

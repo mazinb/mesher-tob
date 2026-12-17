@@ -8,6 +8,8 @@
 
 /* Begin PBXBuildFile section */
 		C377E622952AD7B00C79E169 /* EventsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9C58AB78C779D853E2340A9 /* EventsView.swift */; };
+		AA11P35A0000000000000002 /* RuleProposalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11P35F0000000000000002 /* RuleProposalView.swift */; };
+		AA11P35A0000000000000001 /* RuleProposal.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11P35F0000000000000001 /* RuleProposal.swift */; };
 		A1C0ACC7A1C0ACC7A1C0ACC7 /* Accounts.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2C0ACC7A2C0ACC7A2C0ACC7 /* Accounts.swift */; };
 		46FE6558F3D13701DC92E29F /* Events.swift in Sources */ = {isa = PBXBuildFile; fileRef = 635DB1C0D837FD35AAA0C436 /* Events.swift */; };
 		0BA20DA946F2E58B62572893 /* MessageViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FD8DBBB6BA6610CF1A94F6D /* MessageViews.swift */; };
@@ -49,6 +51,8 @@
 
 /* Begin PBXFileReference section */
 		F9C58AB78C779D853E2340A9 /* EventsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EventsView.swift; sourceTree = "<group>"; };
+		AA11P35F0000000000000002 /* RuleProposalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RuleProposalView.swift; sourceTree = "<group>"; };
+		AA11P35F0000000000000001 /* RuleProposal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RuleProposal.swift; sourceTree = "<group>"; };
 		A2C0ACC7A2C0ACC7A2C0ACC7 /* Accounts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Accounts.swift; sourceTree = "<group>"; };
 		635DB1C0D837FD35AAA0C436 /* Events.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Events.swift; sourceTree = "<group>"; };
 		03AA38B2FAC310CC8A8D770C /* Composer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Composer.swift; sourceTree = "<group>"; };
@@ -163,6 +167,7 @@
 		91B42EC8C07BA594F68CC4BF /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				AA11P35F0000000000000002 /* RuleProposalView.swift */,
 				F24CEDF9AABAE24CC7BA580A /* BotChatView.swift */,
 				65AA07692776250B0534E54D /* BotEditorView.swift */,
 				140023E6FDEC663EE220CCE1 /* BotsHomeView.swift */,
@@ -190,6 +195,7 @@
 		BDA0940AFB400B2D73EDE989 /* Models */ = {
 			isa = PBXGroup;
 			children = (
+				AA11P35F0000000000000001 /* RuleProposal.swift */,
 				226CC1546036E8AFB3C3F3B1 /* JSONValue.swift */,
 				A17F0C3E5B2D4E6F80912A01 /* Artifacts.swift */,
 				EB9F140373739FFE8D5D417C /* Models.swift */,
@@ -308,6 +314,8 @@
 				F987B1D0CE7AE6249771F8B1 /* SettingsView.swift in Sources */,
 				537E48139219A98255DAFA62 /* ChatsView.swift in Sources */,
 				C377E622952AD7B00C79E169 /* EventsView.swift in Sources */,
+				AA11P35A0000000000000002 /* RuleProposalView.swift in Sources */,
+				AA11P35A0000000000000001 /* RuleProposal.swift in Sources */,
 				A1C0ACC7A1C0ACC7A1C0ACC7 /* Accounts.swift in Sources */,
 				76E14821A82EE65B7514333F /* VaultView.swift in Sources */,
 				F0F829A8BB4D1CFFC54C5C4F /* SecureEntry.swift in Sources */,

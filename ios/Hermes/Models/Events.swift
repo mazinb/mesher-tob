@@ -71,6 +71,16 @@ struct EventItem: Codable, Hashable, Identifiable {
     var people: [String] { participants ?? [] }
 }
 
+extension EventItem {
+    /// The mailbridge message id behind an email event ("email:<uuid>" → uuid),
+    /// used by the rule-proposal flow on the recon server.
+    var mailbridgeMessageId: String? {
+        guard type == .email else { return nil }
+        if id.hasPrefix("email:") { return String(id.dropFirst("email:".count)) }
+        return id
+    }
+}
+
 struct EventAttachment: Codable, Hashable, Identifiable {
     var id: String { "\(filename ?? "file")-\(size ?? 0)" }
     let filename: String?
