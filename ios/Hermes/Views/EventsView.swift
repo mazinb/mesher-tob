@@ -122,7 +122,7 @@ struct EventsView: View {
             if !EventsSettings.hasKey, let k = UserDefaults.standard.string(forKey: "EventsKey"), !k.isEmpty {
                 EventsSettings.apiKey = k
                 hasKey = true
-                dbg("seeded, loading")
+                dbg("seeded readback=\(EventsSettings.apiKey?.isEmpty == false) keychainWriteTried")
                 await load()
             }
             guard UserDefaults.standard.string(forKey: "EventsShot") == "proposal" else { return }
