@@ -197,12 +197,12 @@ struct ProposalClient {
     }
 
     /// Refines the proposal; `kind` is "text" or "voice" (dictated on this phone, sent as text).
-    func revise(_ id: String, instruction: String, kind: String) async throws -> RuleProposal {
+    func revise(id: String, instruction: String, kind: String) async throws -> RuleProposal {
         try JSONDecoder().decode(RuleProposal.self, from: try await request("POST", "v1/rule-proposals/\(id)/revise", body: ["instruction": instruction, "input_kind": kind]))
     }
 
     /// Approve (writes the rule through the normal versioned path) or reject.
-    func decide(_ id: String, approve: Bool) async throws -> RuleProposal {
+    func decide(id: String, approve: Bool) async throws -> RuleProposal {
         try JSONDecoder().decode(RuleProposal.self, from: try await request("POST", "v1/rule-proposals/\(id)/\(approve ? "approve" : "reject")", body: [:]))
     }
 }

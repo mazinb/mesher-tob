@@ -249,7 +249,7 @@ struct RuleProposalView: View {
         busy = true; error = nil
         defer { busy = false }
         do {
-            let next = try await client.decide(proposal?.id ?? "", approve: approve)
+            let next = try await client.decide(id: proposal?.id ?? "", approve: approve)
             proposal = next
             note = approve ? "Saved to your rules." : "Rejected — your rules are unchanged."
         } catch { self.error = error.localizedDescription }
