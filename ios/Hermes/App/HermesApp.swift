@@ -20,7 +20,9 @@ struct HermesApp: App {
         WindowGroup {
             Group {
                 #if DEBUG
-                if let shot = UserDefaults.standard.string(forKey: "PlanShot") {
+                if let cs = UserDefaults.standard.string(forKey: "CosmeticShot"), cs.hasPrefix("chat") {
+                    CosmeticChatShot()
+                } else if let shot = UserDefaults.standard.string(forKey: "PlanShot") {
                     PlanShotHarness(path: shot)   // screenshot harness: -PlanShot <plan .md path>
                 } else {
                     RootView()

@@ -236,14 +236,14 @@ struct NotificationsSection: View {
         } header: {
             Text("Notifications")
         } footer: {
-            Text(footer)
+            if let f = footer { Text(f) }
         }
         .task { await push.refresh() }
         .onChange(of: scenePhase) { _, p in if p == .active { Task { await push.refresh() } } }
     }
 
-    private var footer: String {
-        if push.isOn, push.token == nil, let e = push.lastError { return "Couldn't register for alerts: \(e)" }
-        return "A push when a plan needs your approval or is stuck, and when it finishes. Tap it to jump to the chat running the plan. Off: alerts go to Telegram."
+    private var footer: String? {
+        if push.isOn, push.token == nil, let e = push.lastError { return "Couldn't register: \(e)" }
+        return nil
     }
 }

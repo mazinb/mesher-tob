@@ -12,6 +12,7 @@ struct SettingsView: View {
     @State private var shotRecon = UserDefaults.standard.string(forKey: "Shot") == "recon"
     @State private var shotMachine = UserDefaults.standard.string(forKey: "Shot") == "machine"
     #endif
+    @Environment(\.openURL) private var openURL
     @State private var confirmClearBrowser = false
     @State private var browserCleared = false
 
@@ -25,24 +26,26 @@ struct SettingsView: View {
                                        status: MachineDetailView.statusLabel(m), statusColor: MachineDetailView.statusColor(m))
                         }
                     }
-                    NavigationLink { ReconAccountView() } label: {
-                        AccountRow(icon: "tray.full", title: "Recon", status: reconStatus, statusColor: recon.connected ? Theme.success : Theme.textTertiary)
-                    }
-                    Button { showAdd = true } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "plus")
-                                .font(.system(size: 16, weight: .medium))
-                                .foregroundStyle(Theme.textPrimary)
-                                .frame(width: 34, height: 34)
-                                .background(Theme.surfaceRaised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            Text("Add a Hermes machine").foregroundStyle(Theme.textPrimary)
-                        }
-                        .padding(.vertical, 2)
-                    }
+                    Button { showAdd = true } label: { AddRow(title: "Add machine") }
                 } header: {
                     Text("Accounts")
-                } footer: {
-                    Text("Hermes machines serve your bots and chats. Recon holds your mailbox and recorded meetings for the Events tab.")
+                }
+
+                Section {
+                    if recon.connected {
+                        NavigationLink { ReconAccountView() } label: {
+                            AccountRow(icon: "envelope", title: mailboxTitle, status: "Connected", statusColor: Theme.success)
+                        }
+                    }
+                    if recon.connected {
+                        Button { openURL(URL(string: "https://recon.getzoro.com/")!) } label: { AddRow(title: "Add mailbox") }
+                    } else {
+                        Button { Task { await recon.connect() } } label: { AddRow(title: "Add mailbox", busy: recon.connecting) }
+                            .disabled(recon.connecting)
+                    }
+                    if let e = recon.lastError { Text(e).font(.footnote).foregroundStyle(Theme.danger) }
+                } header: {
+                    Text("Mailboxes")
                 }
 
                 NotificationsSection()
@@ -56,15 +59,11 @@ struct SettingsView: View {
 
                 Section("Voice") {
                     Toggle("Read replies aloud", isOn: $voice.readAloud).tint(Theme.success)
-                    Text("Tap the waveform in any chat for a hands-free conversation. Dictation and speech run on this phone.")
-                        .font(.caption).foregroundStyle(Theme.textSecondary)
                 }
 
                 Section("Browser") {
                     Button(browserCleared ? "Browsing data cleared" : "Clear browsing data", role: .destructive) { confirmClearBrowser = true }
                         .disabled(browserCleared)
-                    Text("Links from chats and artifacts open in the in-app browser. Its cookies and logins stay on this phone until you clear them.")
-                        .font(.caption).foregroundStyle(Theme.textSecondary)
                 }
                 .confirmationDialog("Clear browsing data?", isPresented: $confirmClearBrowser, titleVisibility: .visible) {
                     Button("Clear cookies, logins and site data", role: .destructive) {
@@ -99,10 +98,9 @@ struct SettingsView: View {
         }
     }
 
-    private var reconStatus: String {
-        guard recon.connected else { return "Not connected" }
-        if let e = recon.email, !e.isEmpty { return "Connected as \(e)" }
-        return "Connected"
+    private var mailboxTitle: String {
+        if let e = recon.email, !e.isEmpty { return e }
+        return "Mailbox"
     }
 }
 
@@ -240,8 +238,6 @@ struct MachineDetailView: View {
                     NavigationLink { VaultGate(machine: machine) } label: {
                         Label("Vault", systemImage: "lock.shield")
                     }
-                } footer: {
-                    Text("Logins, cards and addresses your bots can fill without the model seeing them. Opens with \(DeviceAuth.biometryName).")
                 }
             }
 

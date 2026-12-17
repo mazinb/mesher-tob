@@ -211,8 +211,8 @@ enum EventsError: LocalizedError {
     case noKey, unauthorized, notFound, serviceMissing(String), upstream, server(Int), unreachable(String), transport(String)
     var errorDescription: String? {
         switch self {
-        case .noKey: return "Add your recon key in Settings → Events."
-        case .unauthorized: return "Key rejected (401). Check your recon key in Settings → Events."
+        case .noKey: return "Add a mailbox in Settings."
+        case .unauthorized: return "Key rejected (401). Reconnect the mailbox in Settings."
         case .notFound: return "This event no longer exists."
         case .serviceMissing(let base): return "Can't find the events service at \(base) (404). Check the server in Settings → Events."
         case .upstream: return "The events service can't reach the mailbox or meetings right now (502). Pull to retry."
@@ -411,9 +411,9 @@ final class ReconConnectFlow: NSObject, ASWebAuthenticationPresentationContextPr
         var errorDescription: String? {
             switch self {
             case .cancelled: return "Cancelled."
-            case .denied: return "Connection was cancelled on recon."
-            case .badCallback: return "Recon didn't return a key. Try again."
-            case .cannotStart: return "Couldn't open the recon sign-in."
+            case .denied: return "Connection was cancelled."
+            case .badCallback: return "No key came back. Try again."
+            case .cannotStart: return "Couldn't open the sign-in."
             }
         }
     }

@@ -144,7 +144,7 @@ enum ProposalError: LocalizedError {
     case noKey, http(Int, String)
     var errorDescription: String? {
         switch self {
-        case .noKey: return "Add your recon key in Settings → Events."
+        case .noKey: return "Add a mailbox in Settings."
         case .http(let code, let msg): return "The proposal didn't work (\(code)). \(msg)"
         }
     }
@@ -177,7 +177,7 @@ struct ProposalClient {
         }
         let data: Data, resp: URLResponse
         do { (data, resp) = try await session.data(for: req) }
-        catch { throw ProposalError.http(0, "couldn't reach recon: \(error.localizedDescription)") }
+        catch { throw ProposalError.http(0, "couldn't reach the mailbox: \(error.localizedDescription)") }
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(code) else {
             let msg = (try? JSONSerialization.jsonObject(with: data)).flatMap { $0 as? [String: Any] }

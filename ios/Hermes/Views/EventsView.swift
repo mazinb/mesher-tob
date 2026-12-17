@@ -56,9 +56,9 @@ struct EventsView: View {
             .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
 
             if !hasKey {
-                emptyState(icon: "tray.full", title: "Connect recon",
-                           text: "Sign in with Google to see your emails and meetings, and whether a workflow ran on each.") {
-                    PrimaryActionButton(title: "Connect recon", icon: "person.crop.circle.badge.checkmark", busy: recon.connecting) {
+                emptyState(icon: "envelope", title: "No mailbox",
+                           text: "") {
+                    PrimaryActionButton(title: "Add mailbox", icon: "person.crop.circle.badge.checkmark", busy: recon.connecting) {
                         Task { await recon.connect(); await load() }
                     }
                     .frame(maxWidth: 320)
@@ -168,7 +168,7 @@ struct EventsView: View {
                     Button { Task { await load() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
                     if hasKey {
                         Button { openURL(URL(string: "https://recon.getzoro.com/")!) } label: {
-                            Label("Manage workflows & mailboxes", systemImage: "safari")
+                            Label("Manage mailboxes", systemImage: "safari")
                         }
                     }
                 } label: {
@@ -204,7 +204,7 @@ struct EventsView: View {
         VStack(spacing: 12) {
             Image(systemName: icon).font(.system(size: 36, weight: .light)).foregroundStyle(Theme.textTertiary)
             Text(title).font(.headline).foregroundStyle(Theme.textPrimary)
-            Text(text).font(.footnote).foregroundStyle(Theme.textSecondary).multilineTextAlignment(.center)
+            if !text.isEmpty { Text(text).font(.footnote).foregroundStyle(Theme.textSecondary).multilineTextAlignment(.center) }
             extra()
         }
         .frame(maxWidth: .infinity)
@@ -352,7 +352,7 @@ struct EventDetailView: View {
                 if item.type == .email { emailSection } else { meetingSection }
                 if let link = item.source_link, let url = URL(string: link) {
                     Button { openURL(url) } label: {
-                        Text(item.type == .email ? "Open in recon" : "Open Google Meet link")
+                        Text(item.type == .email ? "Open email" : "Open Google Meet link")
                             .font(.body.weight(.semibold)).foregroundStyle(Theme.textPrimary)
                             .frame(maxWidth: .infinity).padding(.vertical, 12)
                             .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.strokeStrong))

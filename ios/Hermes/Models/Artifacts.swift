@@ -318,7 +318,11 @@ struct ArtifactDraft: Equatable {
 /// The artifacts of one chat: state + local file, plus in-memory editor state the panel needs.
 @Observable
 final class ArtifactBook {
+    #if DEBUG
+    var state = ArtifactState()   // settable for the DEBUG screenshot harness
+    #else
     private(set) var state = ArtifactState()
+    #endif
     /// Unsaved editor text per path (`base` is what editing started from, for the conflict check).
     var drafts: [String: ArtifactDraft] = [:]
     /// Version being viewed per path (nil = latest).

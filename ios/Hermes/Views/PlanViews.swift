@@ -14,12 +14,31 @@ extension PlanStepStatus {
     }
 }
 
-/// The status glyph: a spinner while an agent or subagent is on the step.
+/// The status glyph: a status dot (tap to read it); a spinner while an agent or subagent is on the step.
 struct PlanStatusIcon: View {
     let status: PlanStepStatus
     var size: CGFloat = 20
+    var dot = false
 
     var body: some View {
+        if dot {
+            StatusDot(label: status.label, color: dotColor, size: 10, inline: true)
+        } else {
+            glyph
+        }
+    }
+
+    private var dotColor: Color {
+        switch status {
+        case .done: return Theme.success
+        case .running: return Theme.success
+        case .needsApproval: return Theme.warning
+        case .blocked: return Theme.danger
+        case .todo, .skipped: return Theme.textTertiary
+        }
+    }
+
+    private var glyph: some View {
         Group {
             switch status {
             case .running:
@@ -84,6 +103,7 @@ struct PlanChecklistView: View {
     @State private var expanded: Set<String> = []
     @State private var confirmStop = false
     @State private var showLog = false
+    @State private var goalOpen = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -124,17 +144,18 @@ struct PlanChecklistView: View {
                 statePill
             }
             if let goal = plan.goal {
-                Text(goal).font(.subheadline).foregroundStyle(Theme.textSecondary).lineLimit(3)
+                // One line; tap to read the whole goal.
+                Text(goal).font(.subheadline).foregroundStyle(Theme.textSecondary)
+                    .lineLimit(goalOpen ? nil : 1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture { withAnimation(.snappy) { goalOpen.toggle() } }
             }
             HStack(spacing: 10) {
                 ProgressView(value: plan.progress)
                     .tint(plan.state == .done ? Theme.success : Theme.textPrimary)
-                Text("\(plan.doneCount) of \(plan.steps.count)")
+                Text("\(plan.doneCount)/\(plan.steps.count)")
                     .font(.caption.monospacedDigit()).foregroundStyle(Theme.textSecondary)
-            }
-            if let u = plan.updated {
-                Text("Updated " + u.formatted(date: .omitted, time: .shortened))
-                    .font(.caption2).foregroundStyle(Theme.textTertiary)
             }
         }
     }
@@ -143,17 +164,12 @@ struct PlanChecklistView: View {
         let (text, color): (String, Color) = {
             switch plan.state {
             case .active: return plan.waitingOnYou > 0 ? ("Needs you", Theme.warning) : (plan.runningCount > 0 ? "Running" : "Active", Theme.success)
-            case .paused: return ("Paused", Theme.warning)
+            case .paused: return ("Paused", Theme.textTertiary)
             case .stopped: return ("Stopped", Theme.danger)
             case .done: return ("Done", Theme.success)
             }
         }()
-        return HStack(spacing: 5) {
-            Circle().fill(color).frame(width: 7, height: 7)
-            Text(text).font(.caption.weight(.semibold)).foregroundStyle(Theme.textPrimary)
-        }
-        .padding(.horizontal, 9).padding(.vertical, 4)
-        .background(Theme.surfaceRaised, in: Capsule())
+        return StatusDot(label: text, color: color)
     }
 
     private var controls: some View {
@@ -192,7 +208,7 @@ struct PlanChecklistView: View {
                 withAnimation(.snappy) { if open { expanded.remove(s.id) } else { expanded.insert(s.id) } }
             } label: {
                 HStack(alignment: .top, spacing: 12) {
-                    PlanStatusIcon(status: s.status).padding(.top, 1)
+                    PlanStatusIcon(status: s.status, dot: true).padding(.top, 1)
                     VStack(alignment: .leading, spacing: 3) {
                         Text("\(s.id) · \(s.title)")
                             .font(.subheadline.weight(s.status == .running ? .semibold : .regular))
@@ -250,9 +266,6 @@ struct PlanChecklistView: View {
                     .padding(.horizontal, 7).padding(.vertical, 2)
                     .background(Theme.surfaceRaised, in: Capsule())
                     .foregroundStyle(Theme.textPrimary)
-                }
-                if s.status == .needsApproval || s.status == .blocked {
-                    Text(s.status.label).font(.caption.weight(.semibold)).foregroundStyle(s.status.tint)
                 }
                 if let time { Text(time).font(.caption).foregroundStyle(Theme.textTertiary) }
             }

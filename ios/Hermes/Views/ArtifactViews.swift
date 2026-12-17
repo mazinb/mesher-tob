@@ -74,10 +74,24 @@ struct ArtifactCard: View {
 // MARK: - Pinned panel
 
 /// Above the chat: hidden with no artifacts, a one-line bar when collapsed, the live pane when expanded.
-struct ArtifactPanel: View {
+struct ArtifactPanel<Leading: View, Trailing: View>: View {
     let book: ArtifactBook
     let source: MediaSource?
+    /// Chat chrome (back button, options menu) moved onto the panel's single top line while it's expanded.
+    let merged: Bool
+    let leading: Leading
+    let trailing: Trailing
     @State private var fullScreen = false
+
+    init(book: ArtifactBook, source: MediaSource?, merged: Bool = false,
+         @ViewBuilder leading: () -> Leading = { EmptyView() },
+         @ViewBuilder trailing: () -> Trailing = { EmptyView() }) {
+        self.book = book
+        self.source = source
+        self.merged = merged
+        self.leading = leading()
+        self.trailing = trailing()
+    }
 
     var body: some View {
         if !book.isEmpty, let source, let art = book.selected {
@@ -85,7 +99,8 @@ struct ArtifactPanel: View {
                 if book.expanded {
                     ArtifactPane(book: book, source: source, fullScreen: false,
                                  onFullScreen: { fullScreen = true },
-                                 onClose: { withAnimation(.snappy) { book.setExpanded(false) } })
+                                 onClose: { withAnimation(.snappy) { book.setExpanded(false) } },
+                                 merged: merged, leading: { leading }, trailing: { trailing })
                         .containerRelativeFrame(.vertical) { h, _ in h * 0.42 }
                 } else {
                     collapsedBar(art)
@@ -109,6 +124,9 @@ struct ArtifactPanel: View {
     /// checklist, spinners and the collapsed summary follow Hermes's ticks without a pull to refresh.
     private func pollPlan(_ source: MediaSource) async {
         while !Task.isCancelled {
+            #if DEBUG
+            if CosmeticShot.active { return }
+            #endif
             guard let art = book.selected, art.kind == .markdown else { return }
             let plan = art.latestContent.flatMap(PlanParser.parse)
             if art.latestContent != nil && plan == nil { return }   // an ordinary markdown file
@@ -131,12 +149,7 @@ struct ArtifactPanel: View {
                 if book.artifacts.count > 1 {
                     Text("· \(book.artifacts.count) files").font(.caption).foregroundStyle(Theme.textTertiary)
                 }
-                if book.unseen {
-                    HStack(spacing: 4) {
-                        Circle().fill(Theme.success).frame(width: 7, height: 7)
-                        Text("Updated").font(.caption.weight(.medium)).foregroundStyle(Theme.textSecondary)
-                    }
-                }
+                if book.unseen { StatusDot(label: "Updated", color: Theme.success, size: 7) }
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.down").font(.caption.weight(.semibold)).foregroundStyle(Theme.textSecondary)
             }
@@ -175,6 +188,23 @@ struct ArtifactPane: View {
     let fullScreen: Bool
     let onFullScreen: (() -> Void)?
     let onClose: () -> Void
+    var merged = false
+    var leading: () -> AnyView = { AnyView(EmptyView()) }
+    var trailing: () -> AnyView = { AnyView(EmptyView()) }
+
+    init(book: ArtifactBook, source: MediaSource, fullScreen: Bool, onFullScreen: (() -> Void)?, onClose: @escaping () -> Void,
+         merged: Bool = false,
+         @ViewBuilder leading: @escaping () -> some View = { EmptyView() },
+         @ViewBuilder trailing: @escaping () -> some View = { EmptyView() }) {
+        self.book = book
+        self.source = source
+        self.fullScreen = fullScreen
+        self.onFullScreen = onFullScreen
+        self.onClose = onClose
+        self.merged = merged
+        self.leading = { AnyView(leading()) }
+        self.trailing = { AnyView(trailing()) }
+    }
 
     @State private var loading = false
     @State private var loadError: String?
@@ -194,9 +224,10 @@ struct ArtifactPane: View {
                 let idx = index(art)
                 let latest = idx == nil
                 VStack(spacing: 0) {
-                    if !fullScreen { header(art) }
-                    controls(art, idx: idx)
-                    Rectangle().fill(Theme.stroke).frame(height: 1)
+                    if !(fullScreen && art.versions.count <= 1 && !book.isDirty(art.path)) {
+                        topLine(art, idx: idx)
+                        Rectangle().fill(Theme.stroke).frame(height: 1)
+                    }
                     content(art, idx: idx)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -247,41 +278,6 @@ struct ArtifactPane: View {
         return i
     }
 
-    // Row 1 (panel only): switcher chips or the name, full screen, collapse.
-    private func header(_ art: Artifact) -> some View {
-        HStack(spacing: 8) {
-            if book.artifacts.count > 1 {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(book.artifacts) { a in chip(a, selected: a.path == art.path) }
-                    }
-                    .padding(.horizontal, 12)
-                }
-            } else {
-                HStack(spacing: 8) {
-                    Image(systemName: art.kind.icon).font(.subheadline).foregroundStyle(Theme.textSecondary)
-                    Text(art.name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
-                }
-                .padding(.leading, 16)
-                Spacer(minLength: 0)
-            }
-            if let onFullScreen {
-                Button { Haptics.tap(); onFullScreen() } label: {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right").font(.subheadline.weight(.medium))
-                        .frame(width: 36, height: 36)
-                }
-                .accessibilityLabel("Full screen")
-            }
-            Button { Haptics.tap(); onClose() } label: {
-                Image(systemName: "chevron.up").font(.subheadline.weight(.semibold)).frame(width: 36, height: 36)
-            }
-            .padding(.trailing, 6)
-            .accessibilityLabel("Collapse")
-        }
-        .foregroundStyle(Theme.textPrimary)
-        .frame(height: 44)
-    }
-
     private func chip(_ a: Artifact, selected: Bool) -> some View {
         Button { Haptics.tap(); withAnimation(.snappy) { book.select(a.path) } } label: {
             HStack(spacing: 5) {
@@ -296,41 +292,80 @@ struct ArtifactPane: View {
         .buttonStyle(.plain)
     }
 
-    // Row 2: version stepper, mode, Save / Discard.
-    private func controls(_ art: Artifact, idx: Int?) -> some View {
+    /// The one top line: [back] file chips / name … version stepper, save, full screen, collapse [options].
+    private func topLine(_ art: Artifact, idx: Int?) -> some View {
         let dirty = book.isDirty(art.path)
         let n = art.versions.count
         let shown = idx ?? max(n - 1, 0)
-        return HStack(spacing: 8) {
+        return HStack(spacing: 6) {
+            if merged { leading().padding(.leading, 4) }
+            if fullScreen || book.artifacts.count <= 1 {
+                if !fullScreen {
+                    HStack(spacing: 8) {
+                        Image(systemName: art.kind.icon).font(.subheadline).foregroundStyle(Theme.textSecondary)
+                        Text(art.name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
+                    }
+                    .padding(.leading, merged ? 2 : 16)
+                }
+                Spacer(minLength: 0)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(book.artifacts) { a in chip(a, selected: a.path == art.path).id(a.path) }
+                        }
+                        .padding(.leading, merged ? 2 : 12)
+                        .padding(.trailing, 4)
+                    }
+                    .onAppear { proxy.scrollTo(art.path, anchor: .center) }
+                    .onChange(of: art.path) { _, p in withAnimation(.snappy) { proxy.scrollTo(p, anchor: .center) } }
+                }
+            }
             if n > 1 {
-                HStack(spacing: 2) {
-                    Button { step(art, to: shown - 1) } label: { Image(systemName: "chevron.left").frame(width: 28, height: 28) }
+                HStack(spacing: 0) {
+                    Button { step(art, to: shown - 1) } label: { Image(systemName: "chevron.left").frame(width: 24, height: 30) }
                         .disabled(dirty || shown == 0)
-                    Text(idx == nil ? "Latest · v\(n)" : "v\(shown + 1) of \(n)")
+                    Text(idx == nil ? "v\(n)" : "v\(shown + 1)/\(n)")
                         .font(.caption.monospacedDigit()).foregroundStyle(Theme.textSecondary)
-                        .frame(minWidth: 72)
-                    Button { step(art, to: shown + 1) } label: { Image(systemName: "chevron.right").frame(width: 28, height: 28) }
+                        .frame(minWidth: 30)
+                    Button { step(art, to: shown + 1) } label: { Image(systemName: "chevron.right").frame(width: 24, height: 30) }
                         .disabled(dirty || idx == nil)
                 }
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Theme.textPrimary)
+                .padding(.horizontal, 2)
+                .background(Theme.surfaceRaised, in: Capsule())
+                .accessibilityLabel(idx == nil ? "Latest version \(n)" : "Version \(shown + 1) of \(n)")
             }
-            Spacer(minLength: 4)
             if dirty {
-                Button { confirmDiscard = true } label: { Image(systemName: "arrow.uturn.backward").frame(width: 28, height: 28) }
+                Button { confirmDiscard = true } label: { Image(systemName: "arrow.uturn.backward").frame(width: 28, height: 30) }
                     .foregroundStyle(Theme.textSecondary)
                     .accessibilityLabel("Discard changes")
                 if saving {
-                    ProgressView().controlSize(.small).frame(width: 44)
+                    ProgressView().controlSize(.small).frame(width: 40)
                 } else {
                     Button("Save") { Task { await save(force: false) } }
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Theme.textPrimary)
                 }
             }
+            if !fullScreen {
+                if let onFullScreen {
+                    Button { Haptics.tap(); onFullScreen() } label: {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right").font(.subheadline.weight(.medium))
+                            .frame(width: 32, height: 36)
+                    }
+                    .accessibilityLabel("Full screen")
+                }
+                Button { Haptics.tap(); onClose() } label: {
+                    Image(systemName: "chevron.up").font(.subheadline.weight(.semibold)).frame(width: 32, height: 36)
+                }
+                .accessibilityLabel("Collapse")
+            }
+            if merged { trailing().padding(.trailing, 8) } else if !fullScreen { Spacer().frame(width: 4) }
         }
-        .padding(.horizontal, 12)
-        .frame(height: 40)
+        .foregroundStyle(Theme.textPrimary)
+        .frame(height: 46)
     }
 
     @ViewBuilder
@@ -453,6 +488,13 @@ struct ArtifactPane: View {
     private func load(_ path: String) async {
         loading = true
         defer { loading = false }
+        #if DEBUG
+        if let local = CosmeticShot.localText(path) {   // screenshot harness: files on the simulator
+            book.recordRead(path, text: local, truncated: false)
+            loadError = nil
+            return
+        }
+        #endif
         do {
             let f = try await source.readText(path)
             guard !f.binary else { loadError = "This doesn't look like a text file."; return }

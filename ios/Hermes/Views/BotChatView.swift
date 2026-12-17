@@ -5,6 +5,7 @@ import SwiftUI
 /// in the title; Routines, side chats and the bot editor live in the menu.
 struct BotChatView: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
     let bot: Bot
     var sideSessionID: String? = nil
     var isSideChat = false
@@ -28,7 +29,18 @@ struct BotChatView: View {
         VStack(spacing: 0) {
             if let chat {
                 // Pinned artifacts (hidden until the agent writes a markdown / HTML file in this chat).
-                ArtifactPanel(book: chat.artifacts, source: chat.machine.map { MediaSource(machine: $0, profile: chat.bot.name, cwd: chat.workspaceDir) })
+                ArtifactPanel(book: chat.artifacts, source: chat.machine.map { MediaSource(machine: $0, profile: chat.bot.name, cwd: chat.workspaceDir) },
+                              merged: mergedBar,
+                              leading: {
+                                  Button { dismiss() } label: {
+                                      Image(systemName: "chevron.left").font(.system(size: 17, weight: .semibold))
+                                          .foregroundStyle(Theme.textPrimary)
+                                          .frame(width: 36, height: 36)
+                                          .background(Theme.surfaceRaised, in: Circle())
+                                  }
+                                  .accessibilityLabel("Back")
+                              },
+                              trailing: { optionsMenu })
                     .animation(.snappy, value: chat.artifacts.isEmpty)
                 ZStack {
                     if chat.messages.isEmpty && !chat.isLoading {
@@ -70,6 +82,8 @@ struct BotChatView: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Theme.background, for: .navigationBar)
+        // Expanded artifacts: the chat bar and the artifact tab row become one line, drawn by the panel.
+        .toolbar(mergedBar ? .hidden : .visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .principal) {
                 Button { showEditor = true } label: {
@@ -89,22 +103,7 @@ struct BotChatView: View {
                 }
                 .buttonStyle(.plain)
             }
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Button { showRoutines = true } label: { Label("Routines", systemImage: "clock.arrow.circlepath") }
-                    Button { showSideChats = true } label: { Label("Chats with \(currentBot.displayName)", systemImage: "bubble.left.and.bubble.right") }
-                    Button { showNewGroup = true } label: { Label("Start a group", systemImage: "person.3") }
-                    Button { chat?.browser.open(nil) } label: { Label("Open browser", systemImage: "safari") }
-                    Divider()
-                    Toggle(isOn: $voice.readAloud) { Label("Read replies aloud", systemImage: "speaker.wave.2") }
-                    Button { showEditor = true } label: { Label("Edit bot", systemImage: "slider.horizontal.3") }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.system(size: 17, weight: .medium))
-                        .foregroundStyle(Theme.textPrimary)
-                }
-                .accessibilityLabel("Chat options")
-            }
+            ToolbarItem(placement: .topBarTrailing) { optionsMenu }
         }
         .sheet(item: Binding(get: { chat?.secureRequest }, set: { newValue in
             // Swiped away without an answer: tell Hermes it was declined rather than leaving it waiting.
@@ -125,6 +124,29 @@ struct BotChatView: View {
         .onDisappear {
             if voice.conversationMode { voice.conversationMode = false; voice.stopListening(); voice.stopSpeaking() }
         }
+    }
+
+    /// Expanded artifacts take over the top line, chat bar included.
+    private var mergedBar: Bool {
+        guard let chat else { return false }
+        return !chat.artifacts.isEmpty && chat.artifacts.expanded
+    }
+
+    private var optionsMenu: some View {
+        Menu {
+            Button { showRoutines = true } label: { Label("Routines", systemImage: "clock.arrow.circlepath") }
+            Button { showSideChats = true } label: { Label("Chats with \(currentBot.displayName)", systemImage: "bubble.left.and.bubble.right") }
+            Button { showNewGroup = true } label: { Label("Start a group", systemImage: "person.3") }
+            Button { chat?.browser.open(nil) } label: { Label("Open browser", systemImage: "safari") }
+            Divider()
+            Toggle(isOn: $voice.readAloud) { Label("Read replies aloud", systemImage: "speaker.wave.2") }
+            Button { showEditor = true } label: { Label("Edit bot", systemImage: "slider.horizontal.3") }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(Theme.textPrimary)
+        }
+        .accessibilityLabel("Chat options")
     }
 
     private var currentBot: Bot { store.bot(bot) }
