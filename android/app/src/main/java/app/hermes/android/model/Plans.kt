@@ -50,7 +50,7 @@ data class PlanDoc(val title: String, val slug: String, val state: PlanState, va
 
 object PlanParser {
     const val MARKER = "<!-- hermes-plan v1 -->"
-    private val headerKeys = setOf("plan", "state", "goal", "owner", "created", "updated", "tick", "notify", "max-attempts", "pinged")
+    private val headerKeys = setOf("plan", "state", "goal", "owner", "chat", "created", "updated", "tick", "notify", "max-attempts", "pinged")
     private val stepKeys = setOf("status", "owner", "after", "gate", "started", "finished", "lease", "attempts",
         "approved", "pinged", "accept", "verify", "note")
     private val fieldRe = Regex("^- ([a-z][a-z-]*):[ \\t]*(.*)$")

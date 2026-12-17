@@ -244,7 +244,8 @@ final class BotChat: Identifiable {
     /// writes them, not this chat, so the tool-call scan never sees them; they're pinned here instead.
     private func syncPinnedPlans() {
         guard let machine, artifacts.key != nil else { return }
-        if let t = plansCheckedAt, Date().timeIntervalSince(t) < 20 { return }
+        let focusing = PushService.shared.pendingFocus != nil
+        if !focusing, let t = plansCheckedAt, Date().timeIntervalSince(t) < 20 { return }
         plansCheckedAt = Date()
         let profile = bot.name
         let index = (bot.path.isEmpty ? "~/.hermes" : bot.path) + "/plans/PINNED"
@@ -260,7 +261,27 @@ final class BotChat: Identifiable {
                     self.artifacts.recordRead(p, text: t.text, truncated: t.truncated)
                 }
             }
+            if !paths.isEmpty { PushService.shared.askIfUndetermined() }   // first plan pinned: alerts matter now
+            self?.consumePushFocus()
         }
+    }
+
+    /// A tapped plan alert landed on this chat: re-read PINNED now (skip the 20 s throttle) and open it.
+    func applyPushFocus() {
+        guard PushService.shared.pendingFocus != nil else { return }
+        if !consumePushFocus() { plansCheckedAt = nil; syncPinnedPlans() }
+    }
+
+    /// Open the alert's plan in the panel with its step highlighted (and approved, for the Approve action).
+    @discardableResult
+    private func consumePushFocus() -> Bool {
+        guard let f = PushService.shared.pendingFocus, f.machineID == nil || f.machineID == machine?.id,
+              let art = artifacts.artifacts.first(where: { f.matches($0.path) }) else { return false }
+        PushService.shared.pendingFocus = nil
+        artifacts.focusStep = f.step.isEmpty ? nil : f.step
+        artifacts.approveStep = f.approve ? f.step : nil
+        artifacts.select(art.path, expand: true)
+        return true
     }
 
     private func adopt(snapshot snap: JSONValue, keepMessages: Bool = false) {

@@ -372,14 +372,28 @@ struct ArtifactPane: View {
                     Text("This file is empty.").font(.subheadline).foregroundStyle(Theme.textTertiary).padding(24)
                     Spacer()
                 } else if let plan = PlanParser.parse(text) {
-                    ScrollView {
-                        PlanChecklistView(
-                            plan: plan,
-                            onSetState: idx == nil ? { s in Task { await editPlan(art.path) { PlanParser.setState($0, to: s) } } } : nil,
-                            onApprove: idx == nil ? { st in Task { await editPlan(art.path) { PlanParser.approve($0, step: st.id) } } } : nil,
-                            busy: planBusy)
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            PlanChecklistView(
+                                plan: plan,
+                                onSetState: idx == nil ? { s in Task { await editPlan(art.path) { PlanParser.setState($0, to: s) } } } : nil,
+                                onApprove: idx == nil ? { st in Task { await editPlan(art.path) { PlanParser.approve($0, step: st.id) } } } : nil,
+                                busy: planBusy,
+                                highlight: idx == nil ? book.focusStep : nil)
+                        }
+                        .refreshable { if idx == nil && !book.isDirty(art.path) { await load(art.path) } }
+                        .task(id: book.focusStep) {
+                            guard let s = book.focusStep else { return }
+                            try? await Task.sleep(for: .milliseconds(250))
+                            withAnimation(.snappy) { proxy.scrollTo(s, anchor: .center) }
+                        }
+                        .task(id: book.approveStep) {
+                            // The push's Approve action: approve once, on the fresh file (a no-op if it moved on).
+                            guard idx == nil, let s = book.approveStep else { return }
+                            book.approveStep = nil
+                            await editPlan(art.path) { PlanParser.approve($0, step: s) }
+                        }
                     }
-                    .refreshable { if idx == nil && !book.isDirty(art.path) { await load(art.path) } }
                 } else {
                     ScrollView {
                         MarkdownText(text: text)

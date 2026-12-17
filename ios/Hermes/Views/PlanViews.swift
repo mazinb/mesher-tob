@@ -78,6 +78,8 @@ struct PlanChecklistView: View {
     var onSetState: ((PlanState) -> Void)? = nil
     var onApprove: ((PlanStep) -> Void)? = nil
     var busy = false
+    /// The step a tapped push points at: opened and tinted.
+    var highlight: String? = nil
 
     @State private var expanded: Set<String> = []
     @State private var confirmStop = false
@@ -90,6 +92,10 @@ struct PlanChecklistView: View {
             VStack(spacing: 0) {
                 ForEach(Array(plan.steps.enumerated()), id: \.element.id) { i, step in
                     row(step)
+                        .padding(.horizontal, step.id == highlight ? 8 : 0)
+                        .background(step.id == highlight ? step.status.tint.opacity(0.12) : .clear,
+                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .id(step.id)
                     if i < plan.steps.count - 1 {
                         Rectangle().fill(Theme.stroke).frame(height: 1).padding(.leading, 44)
                     }
@@ -101,6 +107,7 @@ struct PlanChecklistView: View {
         .padding(16)
         .frame(maxWidth: Theme.maxContentWidth, alignment: .leading)
         .frame(maxWidth: .infinity)
+        .onChange(of: highlight, initial: true) { _, h in if let h { expanded.insert(h) } }
         .confirmationDialog("Stop this plan?", isPresented: $confirmStop, titleVisibility: .visible) {
             Button("Stop plan", role: .destructive) { onSetState?(.stopped) }
             Button("Cancel", role: .cancel) {}
@@ -307,6 +314,8 @@ struct PlanChecklistView: View {
 struct PlanShotHarness: View {
     let path: String
     @State private var text: String = ""
+    @State private var push = PushService.shared
+    @State private var focus: String?
 
     var body: some View {
         NavigationStack {
@@ -322,7 +331,11 @@ struct PlanShotHarness: View {
                     .padding(.horizontal, 16).frame(height: 44)
                     Rectangle().fill(Theme.stroke).frame(height: 1)
                     ScrollView {
-                        PlanChecklistView(plan: plan, onSetState: { _ in }, onApprove: { _ in })
+                        PlanChecklistView(plan: plan, onSetState: { _ in }, onApprove: { _ in }, highlight: focus)
+                    }
+                    .onChange(of: push.pendingFocus?.id, initial: true) { _, _ in
+                        // A tapped push lands here too (no machine in the harness): highlight its step.
+                        if let f = push.pendingFocus { focus = f.step.isEmpty ? nil : f.step; push.pendingFocus = nil }
                     }
                     .frame(maxHeight: .infinity)
                     .background(Theme.surface)

@@ -329,6 +329,10 @@ final class ArtifactBook {
     var dotted: Set<String> = []
     /// Last fresh read failed for this path (showing the cached copy).
     var offline: Set<String> = []
+    /// The plan step a tapped push points at (highlighted in the checklist); not saved.
+    var focusStep: String?
+    /// Set by the push's "Approve" action: approve this step once the plan is on screen.
+    var approveStep: String?
     /// A one-file book (a path a reply mentions), not saved and not a chat's panel.
     private(set) var isSingle = false
 

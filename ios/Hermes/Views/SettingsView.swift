@@ -45,6 +45,7 @@ struct SettingsView: View {
                     Text("Hermes machines serve your bots and chats. Recon holds your mailbox and recorded meetings for the Events tab.")
                 }
 
+                NotificationsSection()
                 Section("Appearance") {
                     Picker("Appearance", selection: $appearance) {
                         ForEach(AppearanceMode.allCases) { Text($0.label).tag($0) }

@@ -12,6 +12,7 @@ struct HermesApp: App {
         }
     }
 
+    @UIApplicationDelegateAdaptor(PushAppDelegate.self) private var pushDelegate
     @State private var store = AppStore.shared
     @AppStorage("appearance") private var appearance: AppearanceMode = .system
 
@@ -59,6 +60,7 @@ struct RootView: View {
     @State private var eventsPath = NavigationPath()
     @State private var showSettings = false
     @State private var showCapabilities = false
+    @State private var push = PushService.shared
 
     var body: some View {
         tabs
@@ -96,8 +98,30 @@ struct RootView: View {
             .onChange(of: chatsPath) { old, new in pathChanged(old, new, visible: tab == .chats) }
             .onChange(of: tab) { _, newTab in tabChanged(newTab) }
             .onChange(of: scenePhase) { _, phase in
-                if phase == .active { Task { await store.wakeAll() } }
+                if phase == .active { Task { await store.wakeAll(); await PushService.shared.refresh() } }
             }
+            .task(id: push.pendingFocus?.id) { await openPushFocus() }
+    }
+
+    /// A tapped plan alert: go to the chat running the plan (Bots tab), where the chat itself opens the
+    /// pinned plan and highlights the step. On a cold start the machine and its bots may still be
+    /// loading, so wait for them (up to 20 s).
+    private func openPushFocus() async {
+        guard let focus = push.pendingFocus else { return }
+        var route = focus.route(in: store)
+        for _ in 0..<40 where route == nil || !(store.machines.contains { $0.isConnected }) {
+            try? await Task.sleep(for: .milliseconds(500))
+            guard push.pendingFocus?.id == focus.id else { return }
+            route = focus.route(in: store)
+        }
+        guard let route else { return }
+        showSettings = false
+        showCapabilities = false
+        tab = .bots
+        if botsPath != [route] { botsPath = [route] }
+        reopen(route)
+        try? await Task.sleep(for: .milliseconds(300))
+        store.chat?.applyPushFocus()
     }
 
     /// Grok-style grid+ button, floating level with the tab bar (left of the Bots / Chats pill) on the
