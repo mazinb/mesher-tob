@@ -36,7 +36,14 @@ struct RootView: View {
 
     @Environment(AppStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
-    @State private var tab: Tab = .bots
+    @State private var tab: Tab = {
+        #if DEBUG
+        if UserDefaults.standard.string(forKey: "EventsShot") != nil || UserDefaults.standard.string(forKey: "EventsTab") != nil {
+            return .events // screenshot harness: start on Events
+        }
+        #endif
+        return .bots
+    }()
     @State private var botsPath: [ChatRoute] = []
     @State private var chatsPath: [ChatRoute] = []
     @State private var eventsPath = NavigationPath()

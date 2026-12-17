@@ -263,6 +263,58 @@ struct EventsClient {
 
     /// Checks the key against the feed (Settings → Events → Test).
     func test() async throws -> Int { try await list(kind: nil, limit: 1).data.count }
+
+    // MARK: Re-run rules (P3.6) — POST /v1/messages/:id/rerun-rules on recon itself
+    // (the events-api adapter is GET-only). Same mbk bearer; tagged source "ios"
+    // so the server-side audit row records the app as the caller.
+
+    struct RerunOutcome: Decodable, Hashable {
+        let ok: Bool?
+        let ran: Int?
+        let skipped: Int?
+        let failed: Int?
+
+        var summary: String {
+            let ran = ran ?? 0, skipped = skipped ?? 0, failed = failed ?? 0
+            if failed > 0 { return "Re-run finished: \(ran) action\(ran == 1 ? "" : "s") run, \(failed) failed" }
+            return "Re-run finished: \(ran) action\(ran == 1 ? "" : "s") run, \(skipped) already done"
+        }
+    }
+
+    /// The recon origin behind the events-api base (https://…/events-api → https://…/).
+    private var reconOrigin: URL {
+        var path = base.path
+        if path.hasSuffix("/") { path.removeLast() }
+        if path.hasSuffix("/events-api") { path = String(path.dropLast("events-api".count)) }
+        var comps = URLComponents(url: base, resolvingAgainstBaseURL: false)!
+        comps.path = path
+        return comps.url ?? URL(string: "https://recon.getzoro.com")!
+    }
+
+    func rerunRules(messageId: String) async throws -> RerunOutcome {
+        guard let key else { throw EventsError.noKey }
+        let id = messageId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))) ?? messageId
+        var comps = URLComponents(url: reconOrigin.appendingPathComponent("v1/messages/\(id)/rerun-rules"), resolvingAgainstBaseURL: false)!
+        comps.queryItems = nil
+        var req = URLRequest(url: comps.url!, timeoutInterval: 60)
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONEncoder().encode(["source": "ios"])
+        let data: Data, resp: URLResponse
+        do { (data, resp) = try await URLSession.shared.data(for: req) }
+        catch { throw EventsError.unreachable(error.localizedDescription) }
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        switch code {
+        case 200..<300: break
+        case 401, 403: throw EventsError.unauthorized
+        case 404: throw EventsError.notFound
+        case 502, 503, 504: throw EventsError.upstream
+        default: throw EventsError.server(code)
+        }
+        do { return try JSONDecoder().decode(RerunOutcome.self, from: data) }
+        catch { throw EventsError.transport("Couldn't read the re-run result: \(error.localizedDescription)") }
+    }
 }
 
 // MARK: - Demo data (DEBUG screenshots only)

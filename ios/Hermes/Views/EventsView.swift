@@ -19,6 +19,7 @@ struct EventsView: View {
     @State private var hasKey = EventsSettings.hasKey || EventsSettings.demoMode
     @State private var recon = ReconConnection.shared
     @State private var proposalSubject: ProposalSubject?
+    @State private var shotPush: EventItem? // DEBUG screenshot harness: auto-push a reviewable email (-EventsShot rerun)
     @Environment(\.openURL) private var openURL
 
     /// Identifies the email a rule proposal is being drafted for (sheet item).
@@ -112,6 +113,9 @@ struct EventsView: View {
         .navigationBarTitleDisplayMode(.large)
         .toolbarBackground(Theme.background, for: .navigationBar)
         .navigationDestination(for: EventItem.self) { EventDetailView(item: $0) }
+        .navigationDestination(isPresented: Binding(get: { shotPush != nil }, set: { if !$0 { shotPush = nil } })) {
+            if let shotPush { EventDetailView(item: shotPush) }
+        }
         .sheet(item: $proposalSubject) { subject in
             RuleProposalView(emailTitle: subject.title, messageId: subject.messageId)
         }
@@ -125,7 +129,21 @@ struct EventsView: View {
                 dbg("seeded readback=\(EventsSettings.apiKey?.isEmpty == false) keychainWriteTried")
                 await load()
             }
-            guard UserDefaults.standard.string(forKey: "EventsShot") == "proposal" else { return }
+            guard UserDefaults.standard.string(forKey: "EventsShot") == "proposal" else {
+                #if DEBUG
+                if UserDefaults.standard.string(forKey: "EventsShot") == "rerun" {
+                    for _ in 0..<120 {
+                        try? await Task.sleep(nanoseconds: 500_000_000)
+                        if shotPush != nil { break }
+                        if let it = sections.flatMap(\.items).first(where: { $0.type == .email && $0.needsReview && $0.mailbridgeMessageId != nil }) {
+                            shotPush = it
+                            break
+                        }
+                    }
+                }
+                #endif
+                return
+            }
             for _ in 0..<120 {
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 if proposalSubject != nil { break }
@@ -292,6 +310,10 @@ struct EventDetailView: View {
     @State private var detail: EventDetail?
     @State private var error: String?
     @State private var showProposal = false
+    @State private var rerunning = false
+    @State private var rerunResult: String?
+    @State private var rerunFailed = false
+    @State private var autoRerunShot = false // DEBUG screenshot harness: run once on appear
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -308,6 +330,23 @@ struct EventDetailView: View {
                             .font(.body.weight(.semibold)).foregroundStyle(Theme.textPrimary)
                             .frame(maxWidth: .infinity).padding(.vertical, 12)
                             .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.strokeStrong))
+                    }
+                    Button {
+                        Task { await rerunRules() }
+                    } label: {
+                        HStack {
+                            if rerunning { ProgressView().tint(Theme.textSecondary) }
+                            Label("Re-run rules", systemImage: "arrow.clockwise")
+                                .font(.body.weight(.semibold)).foregroundStyle(Theme.textPrimary)
+                        }
+                        .frame(maxWidth: .infinity).padding(.vertical, 12)
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.strokeStrong))
+                    }
+                    .disabled(rerunning)
+                    .accessibilityLabel("Re-run rules on this email")
+                    if let rerunResult {
+                        Text(rerunResult).font(.footnote)
+                            .foregroundStyle(rerunFailed ? Theme.danger : Theme.success)
                     }
                 }
                 if item.type == .email { emailSection } else { meetingSection }
@@ -336,6 +375,31 @@ struct EventDetailView: View {
         }
         .task { await load() }
         .refreshable { await load() }
+        .task { // DEBUG screenshot harness (-EventsShot rerun): exercise the button once on appear
+            #if DEBUG
+            if !autoRerunShot, UserDefaults.standard.string(forKey: "EventsShot") == "rerun" {
+                autoRerunShot = true
+                try? await Task.sleep(nanoseconds: 1_500_000_000) // let the detail load land first
+                await rerunRules()
+            }
+            #endif
+        }
+    }
+
+    /// POST /v1/messages/:id/rerun-rules (source ios), then refresh so new rule runs show.
+    private func rerunRules() async {
+        guard !rerunning, let id = item.mailbridgeMessageId else { return }
+        rerunning = true
+        defer { rerunning = false }
+        do {
+            let out = try await EventsClient().rerunRules(messageId: id)
+            rerunResult = out.summary
+            rerunFailed = (out.failed ?? 0) > 0
+            await load()
+        } catch {
+            rerunResult = error.localizedDescription
+            rerunFailed = true
+        }
     }
 
     private func load() async {
