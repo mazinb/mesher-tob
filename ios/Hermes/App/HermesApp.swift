@@ -52,7 +52,12 @@ struct RootView: View {
             .sheet(isPresented: $showCapabilities) { CapabilitiesSheet() }
             .sheet(isPresented: $showSettings) { SettingsView().modifier(LiveAppearance()) }
             .onAppear {
-                if !store.anySignedIn && !EventsSettings.demoMode { showSettings = true }
+                #if DEBUG
+                let shotMode = UserDefaults.standard.string(forKey: "EventsShot") != nil // screenshot harness: keep the UI clean
+                #else
+                let shotMode = false
+                #endif
+                if !store.anySignedIn && !EventsSettings.demoMode && !shotMode { showSettings = true }
                 #if DEBUG
                 switch UserDefaults.standard.string(forKey: "Shot") ?? "" {
                 case "settings", "recon", "machine": showSettings = true

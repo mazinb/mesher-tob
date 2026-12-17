@@ -115,6 +115,19 @@ struct EventsView: View {
         .sheet(item: $proposalSubject) { subject in
             RuleProposalView(emailTitle: subject.title, messageId: subject.messageId)
         }
+        #if DEBUG
+        .task {  // screenshot harness: `-EventsShot proposal` auto-opens the sheet on the first reviewable email
+            guard UserDefaults.standard.string(forKey: "EventsShot") == "proposal" else { return }
+            for _ in 0..<120 {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                if proposalSubject != nil { break }
+                if let it = sections.flatMap(\.items).first(where: { $0.type == .email && $0.needsReview && $0.mailbridgeMessageId != nil }) {
+                    proposalSubject = ProposalSubject(title: it.title, messageId: it.mailbridgeMessageId ?? "")
+                    break
+                }
+            }
+        }
+        #endif
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Button { showSettings = true } label: { Image(systemName: "gearshape").foregroundStyle(Theme.textPrimary) }
