@@ -116,7 +116,12 @@ struct EventsView: View {
             RuleProposalView(emailTitle: subject.title, messageId: subject.messageId)
         }
         #if DEBUG
-        .task {  // screenshot harness: `-EventsShot proposal` auto-opens the sheet on the first reviewable email
+        .task {  // screenshot/simulator harness: `-EventsKey <k>` seeds the keychain once; `-EventsShot proposal` auto-opens the sheet on the first reviewable email
+            if !EventsSettings.hasKey, let k = UserDefaults.standard.string(forKey: "EventsKey"), !k.isEmpty {
+                EventsSettings.apiKey = k
+                hasKey = true
+                await load()
+            }
             guard UserDefaults.standard.string(forKey: "EventsShot") == "proposal" else { return }
             for _ in 0..<120 {
                 try? await Task.sleep(nanoseconds: 500_000_000)
