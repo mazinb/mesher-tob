@@ -43,4 +43,7 @@ step "bot dispatch (queued agent messages)"
 step "console apply + refresh"
 "${PYTHON}" "${HERE}/console.py" apply ${DRY}
 
+step "inbox suggestions (flows-polish S6)"
+"${PYTHON}" "${HERE}/suggestions.py" || echo "warn: suggestions step failed"
+
 echo "== run_once: done"
