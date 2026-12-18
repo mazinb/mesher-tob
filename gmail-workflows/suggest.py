@@ -18,6 +18,9 @@ Candidate sources
   vexa      a meeting starting <2h away with a meet link becomes a record-it
             candidate: the run POSTs a bot to the local vexa gateway as
             "Hermes" (best-effort -- a gateway failure never fails the run).
+  tasks     agent-ingested tasks (S8): anything queued via
+            console/task-requests/*.json enters once as a high-importance
+            card carrying source-chip meta, then is marked fed.
 
 Bot-choice learning: `bot_choice` history events (entity = action kind,
 meta.bot = the bot a chat handoff used). Auto-selection per kind flips to
@@ -49,9 +52,11 @@ import feed
 import history
 import meeting
 import paths
+import tasks_ingest
 
 SNAPSHOT_GLOB = "primary-*.json"
 PROMPT_BOOST = 0.10         # entities the compiled prompt names score higher
+MUSE_PRIOR_BOOST = 0.10     # per unit of muse prior weight (S8, max +0.10)
 TITLE_WORDS = 12
 EVIDENCE_WORDS = 8
 VEXA_WINDOW_H = 2           # record-it window: meeting starts within 2h
@@ -123,7 +128,8 @@ def _action_worthy(msg):
     return any(stem in subject for stem in ACTION_STEMS)
 
 
-def mail_candidates(msgs=None, events=None, signals_doc=None, prompt_ents=None):
+def mail_candidates(msgs=None, events=None, signals_doc=None, prompt_ents=None,
+                    priors=None):
     """Cards from the primary snapshot; sender/thread history weights.
 
     Near-duplicate collapse (S6): messages sharing sender + thread + action
@@ -131,11 +137,15 @@ def mail_candidates(msgs=None, events=None, signals_doc=None, prompt_ents=None):
     strongest label of the group sets the importance bonus, and meta.similar
     counts the merged messages. A busy thread can no longer fill the feed
     with look-alike cards.
+
+    S8 muse priors: a sender named in the muse priors doc gets up to
+    MUSE_PRIOR_BOOST added, scaled by its prior weight in [0,1].
     """
     events = history.events() if events is None else events
     signals_doc = signals_doc if signals_doc is not None else {}
     prompt_ents = (brain.prompt_entities()
                    if prompt_ents is None else prompt_ents)
+    priors = brain.load_priors() if priors is None else priors
 
     per_sender = {}   # sender email -> {history type: n}
     for e in events:
@@ -190,6 +200,8 @@ def mail_candidates(msgs=None, events=None, signals_doc=None, prompt_ents=None):
         importance -= 0.05 * min(disliked, 4)
         if sender in prompt_ents:      # the compiled task prompt knows it
             importance += PROMPT_BOOST
+        pw = priors.get(sender, 0.0)   # muse says this sender deserves eyes
+        importance += MUSE_PRIOR_BOOST * float(pw)
         importance = _clamp(importance)
 
         if approved:
@@ -463,7 +475,14 @@ def _signals_doc():
         return {}
 
 
-def collect(now=None, snapshot_path=None, meetings_state=None, events=None):
+def task_candidates(tasks=None):
+    """Candidate cards from agent-ingested tasks (S8); [] when none queued."""
+    tasks = tasks_ingest.pending_tasks() if tasks is None else tasks
+    return [tasks_ingest.card(t) for t in tasks]
+
+
+def collect(now=None, snapshot_path=None, meetings_state=None, events=None,
+            tasks=None):
     """Every live candidate, meeting-first. Pure when all inputs given."""
     now = now or _now()
     events = history.events() if events is None else events
@@ -475,13 +494,15 @@ def collect(now=None, snapshot_path=None, meetings_state=None, events=None):
     cards += vexa_candidates((meetings_state or {}).get("meetings", {}), now=now)
     cards += mail_candidates(load_primary_snapshot(snapshot_path),
                              events=events, signals_doc=_signals_doc())
+    cards += task_candidates(tasks)
     return cards
 
 
 def run(dry_run=False, now=None, snapshot_path=None, meetings_state=None):
     """One pass. Returns (top, dispatched vexa results)."""
+    queued = tasks_ingest.pending_tasks()   # S8: consumed exactly once, below
     candidates = collect(now=now, snapshot_path=snapshot_path,
-                         meetings_state=meetings_state)
+                         meetings_state=meetings_state, tasks=queued)
     if dry_run:
         return (feed.rank(candidates, current=feed.load_feed().get("feed") or []),
                 [])
@@ -495,7 +516,9 @@ def run(dry_run=False, now=None, snapshot_path=None, meetings_state=None):
         history.emit("run", c["meta"]["meeting_id"], actor="engine",
                      meta={"vexa": "ok" if res.get("ok")
                            else res.get("error", "")})
-    return rank_into_feed(candidates), dispatched
+    top = rank_into_feed(candidates)
+    tasks_ingest.mark_fed([str(t.get("id")) for t in queued])
+    return top, dispatched
 
 
 def main():

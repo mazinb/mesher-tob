@@ -53,6 +53,50 @@ BASE_ROLE = (
 
 PROMPT_NAME = "task_prompt.md"
 _ENTITY_LINE = re.compile(r"^- (?P<entity>.+?) \| score=(?P<score>-?[\d.]+)")
+MAX_PRIORS = 8              # muse prior entities compiled into the prompt
+
+# S8 muse priors (A2A): the muse agent's answers to docs/muse-quiz.md land as
+# JSON at ~/.hermes/cache/muse-a2a/priors.json (schema in that doc); the lead
+# relays them. Absent/corrupt file == no priors, every path below is a no-op.
+MUSE_PRIORS_ENV = "MUSE_A2A_PRIORS"
+MUSE_PRIORS_DEFAULT = os.path.expanduser(
+    "~/.hermes/cache/muse-a2a/priors.json")
+
+
+def priors_path():
+    """The muse priors JSON; env-overridable so tests stay hermetic."""
+    env = os.environ.get(MUSE_PRIORS_ENV, "").strip()
+    return env or MUSE_PRIORS_DEFAULT
+
+
+def load_priors(path=None):
+    """entity -> prior weight in [0,1]; {} when absent/corrupt/malformed."""
+    try:
+        with open(path or priors_path()) as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    ents = doc.get("entities") if isinstance(doc, dict) else None
+    if not isinstance(ents, dict):
+        return {}
+    out = {}
+    for name, cell in ents.items():
+        name = str(name).strip()
+        if not name:
+            continue
+        w = cell.get("weight") if isinstance(cell, dict) else cell
+        try:
+            w = float(w)
+        except (TypeError, ValueError):
+            continue
+        out[name] = max(0.0, min(1.0, w))
+    return out
+
+
+def prior_weight(entity, priors=None):
+    """The muse prior for one entity, or None when unprioritized."""
+    priors = load_priors() if priors is None else priors
+    return priors.get(str(entity))
 
 
 def prompt_path(version=0):
@@ -100,6 +144,14 @@ def compile_prompt(signals_doc, events, now_dt):
     parts += learned or ["- (no learned entities yet)"]
     parts += ["", "## Recent signals"]
     parts += recent or ["- (no recent signals)"]
+    # S8 muse priors: blended as a scoring block after the measured signals;
+    # absent priors file leaves the prompt byte-identical to S4-S6 shape.
+    priors = load_priors()
+    if priors:
+        parts += ["", "## Priors"]
+        for name, w in sorted(priors.items(),
+                              key=lambda kv: (-kv[1], kv[0]))[:MAX_PRIORS]:
+            parts.append("- %s | prior=%.2f" % (name, w))
     text = "\n".join(parts)
 
     # hard cap: drop lowest-priority lines (last LEARNED, then last RECENT)

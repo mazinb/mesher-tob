@@ -43,6 +43,9 @@ step "bot dispatch (queued agent messages)"
 step "console apply + refresh"
 "${PYTHON}" "${HERE}/console.py" apply ${DRY}
 
+step "agent task ingest (learn S8)"
+"${PYTHON}" "${HERE}/tasks_ingest.py" process ${DRY} || echo "warn: task ingest failed"
+
 step "inbox suggestions (flows-polish S6)"
 "${PYTHON}" "${HERE}/suggestions.py" || echo "warn: suggestions step failed"
 

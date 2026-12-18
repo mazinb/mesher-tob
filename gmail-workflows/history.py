@@ -9,7 +9,9 @@ Append-only JSONL of everything that happens to flows/messages/meetings:
 
 Event types: like | delete | dismiss | approve | edit | run | meeting_action |
 bot_choice (chat handoff picked a bot for an action kind; entity = kind,
-meta.bot = the chosen bot) | feed (the top-5 changed; meta names added/dropped).
+meta.bot = the chosen bot) | feed (the top-5 changed; meta names added/dropped) |
+task_create (S8 agent ingest accepted a task; entity = task id, meta carries
+kind + source bot, never the title text).
 Actors: mazin (user actions: console requests, approve-by-reply, meeting
 approvals) | engine (automated: flow run completions).
 
@@ -33,7 +35,7 @@ from datetime import datetime, timezone
 import paths
 
 EVENT_TYPES = ("like", "delete", "dismiss", "approve", "edit", "run",
-               "meeting_action", "bot_choice", "feed")
+               "meeting_action", "bot_choice", "feed", "task_create")
 ACTORS = ("mazin", "engine")
 
 
