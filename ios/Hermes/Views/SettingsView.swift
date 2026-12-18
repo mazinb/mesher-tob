@@ -61,9 +61,11 @@ struct SettingsView: View {
                                statusColor: recon.connected ? Theme.success : Theme.textTertiary)
                 }
 
-                Section("Workflows") {
+                Section {
                     Toggle("Flows", isOn: $flowsEnabled)
                         .tint(Theme.success)
+                } header: {
+                    Text("Workflows")
                 } footer: {
                     Text("The Flows tab shows the mail automations the agent runs on this machine - rules, approvals, and editing flows in chat.")
                 }
