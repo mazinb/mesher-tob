@@ -30,6 +30,7 @@ import sys
 import tempfile
 
 import engine
+import history
 import paths
 import people
 
@@ -90,8 +91,12 @@ def preview_matches(flow, snapshot, pdoc=None):
     return hits
 
 
-def arm(flow, flows_path=DEFAULT_FLOWS, replace=False):
-    """Atomically merge an approved flow into the live flows file."""
+def arm(flow, flows_path=DEFAULT_FLOWS, replace=False, via="console"):
+    """Atomically merge an approved flow into the live flows file.
+
+    via records who approved: 'console' (app request) or 'reply'
+    (approve-by-mail in rules_email) -- history only, never rendered.
+    """
     doc = load_json(flows_path)
     existing = {fl.get("id"): i for i, fl in enumerate(doc.get("flows", []))}
     fid = flow["id"]
@@ -109,6 +114,8 @@ def arm(flow, flows_path=DEFAULT_FLOWS, replace=False):
     with os.fdopen(fd, "w") as f:
         json.dump(doc, f, indent=1)
     os.replace(tmp, flows_path)
+    history.emit("approve", fid, actor="mazin",
+                 meta={"how": how, "via": via})
     return fid, "replaced" if fid in existing else "added"
 
 

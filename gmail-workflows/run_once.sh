@@ -46,4 +46,12 @@ step "console apply + refresh"
 step "inbox suggestions (flows-polish S6)"
 "${PYTHON}" "${HERE}/suggestions.py" || echo "warn: suggestions step failed"
 
+if [ -z "$DRY" ]; then
+    step "history compact (learn S2)"
+    "${PYTHON}" "${HERE}/compact.py" || echo "warn: history compact failed"
+
+    step "history stats -> runlog (learn S2, counts only)"
+    "${PYTHON}" "${HERE}/history.py" stats-log || echo "warn: history stats failed"
+fi
+
 echo "== run_once: done"

@@ -40,6 +40,7 @@ import author
 import capture
 import companion
 import engine
+import history
 import paths
 import rules_email
 import runlog
@@ -448,6 +449,8 @@ def apply_request(req, flows_path=None, pending_path=None):
             return False, "toggle: no flow %r" % fid
         hit["enabled"] = bool(req.get("enabled", True))
         _save_flows_doc(doc, flows_path)
+        history.emit("edit", fid, actor="mazin",
+                     meta={"field": "enabled", "enabled": hit["enabled"]})
         return True, "flow %s set enabled=%s" % (fid, hit["enabled"])
     if action == "update":
         fid = str(req.get("flow") or "")
@@ -464,6 +467,8 @@ def apply_request(req, flows_path=None, pending_path=None):
             return False, "update: no flow %r" % fid
         hit.update(patch)
         _save_flows_doc(doc, flows_path)
+        history.emit("edit", fid, actor="mazin",
+                     meta={"fields": sorted(patch)})
         return True, "flow %s updated: %s" % (fid, ", ".join(sorted(patch)))
     if action == "dismiss-capture":
         cid = str(req.get("id") or "")
@@ -472,6 +477,7 @@ def apply_request(req, flows_path=None, pending_path=None):
             return False, "dismiss-capture: no pending capture %r" % cid
         cap["pending"].pop(cid, None)
         capture.save_pending(cap)
+        history.emit("dismiss", cid, actor="mazin", meta={"kind": "capture"})
         return True, "capture %s dismissed" % cid
     if action in ("approve", "reject"):
         slug = str(req.get("slug") or "")
@@ -482,6 +488,8 @@ def apply_request(req, flows_path=None, pending_path=None):
         if action == "reject":
             pending["pending"].pop(slug, None)
             rules_email.save_pending(pending, pending_path)
+            history.emit("dismiss", slug, actor="mazin",
+                         meta={"kind": "rule-reject"})
             return True, "rejected pending rule %s" % slug
         flow = copy.deepcopy(entry["flow"])
         fid, how = author.arm(flow, flows_path or author.DEFAULT_FLOWS)

@@ -46,6 +46,7 @@ import attach
 import author
 import companion
 import engine
+import history
 import paths
 import people
 import push_notify
@@ -741,6 +742,9 @@ def complete_pending(orig_mid, pending_path=None, rules_pending_path=None,
     if not dry_run:
         pending["pending"].pop(orig_mid, None)
         save_pending(pending, pending_path)
+        history.emit("run", orig_mid, actor="engine",
+                     meta={"kind": "capture-unlock", "unlocked": len(unlocked),
+                           "flow_id": entry.get("flow_id")})
 
     if not entry.get("flow_id"):
         rules_pending = rules_email.load_pending(rules_pending_path)

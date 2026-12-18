@@ -57,6 +57,7 @@ import tempfile
 from datetime import datetime, timezone
 
 import attach
+import history
 import paths
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -424,7 +425,13 @@ def run_flow(flow, msg, atts, engine_state, state_path=ENGINE_STATE,
             run["status"] = "done"
             run["updated"] = now()
             save_engine_state(engine_state, state_path)
+            history.emit("run", flow["id"], actor="engine",
+                         meta={"msg_id": str(msg.get("id")),
+                               "status": "done"})
         return actions, "done", step_recs
+    if not dry_run:
+        history.emit("run", flow["id"], actor="engine",
+                     meta={"msg_id": str(msg.get("id")), "status": "error"})
     return actions, "error", step_recs
 
 

@@ -28,6 +28,7 @@ import tempfile
 from datetime import datetime
 
 import paths
+import history
 import runlog
 
 STATE_DIR = paths.STATE_DIR
@@ -241,6 +242,8 @@ def cmd_approve(args):
     save_state(args.state, state)
     runlog.log("meeting", [m.get("source_msg_id")], ["approved:%s" % args.id],
                "approved %s: %s" % (args.id, m["title"]))
+    history.emit("meeting_action", args.id, actor="mazin",
+                 meta={"action": "approve", "title": m.get("title")})
     print("approved %s: %s" % (args.id, m["title"]))
 
 

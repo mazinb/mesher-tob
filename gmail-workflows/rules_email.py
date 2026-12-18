@@ -455,7 +455,7 @@ def _handle_approval(item, slug, pending, dry_run, flows_path, replies):
     flow = entry["flow"]
     if not dry_run:
         try:
-            fid, how = author.arm(flow, flows_path)
+            fid, how = author.arm(flow, flows_path, via="reply")
             engine.load_flows(flows_path)  # re-validate the merged file
         except engine.FlowError as e:
             send_reply(item["id"],
