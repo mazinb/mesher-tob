@@ -270,7 +270,8 @@ struct RootView: View {
 
     private var flowsTab: some View {
         NavigationStack {
-            FlowsView(showSettings: $showSettings, menu: menu, selectTab: selectHomeTab)
+            FlowsView(showSettings: $showSettings, menu: menu, selectTab: selectHomeTab,
+                      capabilities: { showCapabilities = true })
         }
         // Chat handoffs from the flows tab land on the bots stack (the only
         // one with chat destinations).

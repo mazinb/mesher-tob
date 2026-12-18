@@ -288,7 +288,7 @@ private struct FlowContextChip: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
-                Image(systemName: card.kind == .vault ? "lock.open" : "flowchart")
+                Image(systemName: cardKindIcon)
                     .font(.caption).foregroundStyle(Color.accentColor)
                 Text(card.name).font(.footnote.weight(.semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
                 Spacer(minLength: 8)
@@ -313,6 +313,14 @@ private struct FlowContextChip: View {
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.surfaceRaised.opacity(0.6), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private var cardKindIcon: String {
+        switch card.kind {
+        case .vault: return "lock.open"
+        case .brief: return "sparkles"
+        case .flow: return "flowchart"
+        }
     }
 
     private var subtitle: String {

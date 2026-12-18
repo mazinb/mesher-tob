@@ -169,10 +169,33 @@ final class FlowsModel {
         let tracked: [String]
     }
 
+    /// One learned-feed card (`state/feed.json`): a live mail/meeting moment
+    /// the ranker surfaced, with the bot its kind prefers. Rendered as a
+    /// suggestion card -- title, one-line evidence, Run now / Keep. No JSON.
+    struct FeedCard: Identifiable, Equatable {
+        let id: String
+        let kind: String
+        let title: String
+        let evidence: String
+        let bot: String?
+        let sender: String
+        let ts: String?
+    }
+
     private(set) var actions: [ActionItem] = []
     private(set) var suggestions: [InboxSuggestion] = []
     /// The "Something else" free-form prompt, when the engine published one.
     private(set) var inboxSomethingElse: String?
+    /// Learned-feed cards (state/feed.json), engine-ranked, best first.
+    private(set) var feed: [FeedCard] = []
+    /// workflow id/name -> recent runs, oldest first (home bead strips).
+    private(set) var runIndex: [String: [RunLine]] = [:]
+    /// Rolling week counters for the ring + digest card (device-local days).
+    private(set) var weekRuns = 0
+    private(set) var priorWeekRuns = 0
+    private(set) var weekErrors = 0
+    /// flow id -> edit/approve events in the last 30d (memory-snippet evidence).
+    private(set) var tuneCounts: [String: Int] = [:]
     private(set) var storage: StorageInfo?
     private(set) var flows: [Flow] = []
     private(set) var pending: [PendingRule] = []
@@ -207,6 +230,8 @@ final class FlowsModel {
     static func meetingsPath(_ base: String) -> String { base + "/gmail-workflows-data/state/meetings.json" }
     static func storagePath(_ base: String) -> String { consoleDir(base) + "/storage.json" }
     static func suggestionsPath(_ base: String) -> String { consoleDir(base) + "/suggestions.json" }
+    static func feedPath(_ base: String) -> String { base + "/gmail-workflows-data/state/feed.json" }
+    static func historyPath(_ base: String) -> String { base + "/gmail-workflows-data/state/history.jsonl" }
     static func actionPath(_ base: String, slug: String) -> String { base + "/actions/\(slug).md" }
 
     /// Read the snapshot from the first signed-in machine that has one. The
@@ -249,6 +274,9 @@ final class FlowsModel {
                 await loadMeetings(machine: m, profile: profile, base: base)
                 await loadStorage(machine: m, profile: profile, base: base)
                 await loadSuggestions(machine: m, profile: profile, base: base)
+                await loadFeed(machine: m, profile: profile, base: base)
+                await loadRunIndex(machine: m, profile: profile, base: base)
+                await loadTuneCounts(machine: m, profile: profile, base: base)
                 return
             } catch {
                 lastError = error.localizedDescription
@@ -263,6 +291,12 @@ final class FlowsModel {
             storage = nil
             suggestions = []
             inboxSomethingElse = nil
+            feed = []
+            runIndex = [:]
+            weekRuns = 0
+            priorWeekRuns = 0
+            weekErrors = 0
+            tuneCounts = [:]
             meetings = []
             meetingRuns = [:]
             meetingTrail = [:]
@@ -486,6 +520,107 @@ final class FlowsModel {
         ByteCountFormatter.string(fromByteCount: Int64(n), countStyle: .file)
     }
 
+    /// Best-effort read of the learned feed (`state/feed.json`): the engine's
+    /// ranked action cards. Missing file / older engine -> empty, section hides.
+    private func loadFeed(machine m: Machine, profile: String, base: String) async {
+        feed = []
+        guard let file = try? await m.readText(path: Self.feedPath(base), profile: profile),
+              !file.binary,
+              let doc = try? JSONSerialization.jsonObject(with: Data(file.text.utf8)) as? [String: Any]
+        else { return }
+        feed = ((doc["feed"] as? [[String: Any]]) ?? []).compactMap { c in
+            guard let id = c["id"] as? String, let title = c["title"] as? String else { return nil }
+            let meta = c["meta"] as? [String: Any]
+            return FeedCard(id: id,
+                            kind: c["kind"] as? String ?? "mail",
+                            title: title,
+                            evidence: c["evidence"] as? String ?? "",
+                            bot: c["bot"] as? String,
+                            sender: (meta?["sender"] as? String) ?? "",
+                            ts: (meta?["ts"] as? String) ?? (meta?["start"] as? String))
+        }
+    }
+
+    /// One pass over `state/runs.jsonl`: per-flow recent runs for the home bead
+    /// strips, plus this-week / prior-week / error counts for the ring + digest.
+    /// Day windows use the device calendar, never UTC.
+    private func loadRunIndex(machine m: Machine, profile: String, base: String) async {
+        runIndex = [:]
+        weekRuns = 0
+        priorWeekRuns = 0
+        weekErrors = 0
+        guard let file = try? await m.readText(path: Self.runsPath(base), profile: profile), !file.binary else { return }
+        let cal = Calendar.current
+        let weekAgo = cal.date(byAdding: .day, value: -7, to: Date()) ?? Date()
+        let priorAgo = cal.date(byAdding: .day, value: -14, to: Date()) ?? Date()
+        var n = 0
+        for line in file.text.split(separator: "\n") {
+            guard let d = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { continue }
+            let wf = d["workflow"] as? String ?? ""
+            let line = RunLine(n: n,
+                               ts: d["ts"] as? String ?? "",
+                               actions: (d["actions"] as? [Any])?.compactMap { $0 as? String } ?? [],
+                               outcome: d["outcome"] as? String ?? "",
+                               detail: d["detail"] as? String)
+            n += 1
+            runIndex[wf, default: []].append(line)
+            guard let ts = Self.date(line.ts) else { continue }
+            if ts >= weekAgo {
+                weekRuns += 1
+                if line.outcome.contains("error") { weekErrors += 1 }
+            } else if ts >= priorAgo {
+                priorWeekRuns += 1
+            }
+        }
+        for (key, runs) in runIndex where runs.count > 60 {
+            runIndex[key] = Array(runs.suffix(60))
+        }
+    }
+
+    /// The stored runs of one flow, newest first (home bead strip).
+    func runs(for flow: Flow) -> [RunLine] {
+        (runIndex[flow.id] ?? runIndex[flow.name] ?? []).reversed()
+    }
+
+    /// Best-effort read of the hidden history: how often the user tuned each
+    /// flow (edit/approve) in the last 30 days -- the memory-snippet evidence.
+    private func loadTuneCounts(machine m: Machine, profile: String, base: String) async {
+        tuneCounts = [:]
+        guard let file = try? await m.readText(path: Self.historyPath(base), profile: profile), !file.binary else { return }
+        let cutoff = Calendar.current.date(byAdding: .day, value: -30, to: Date()) ?? Date()
+        for line in file.text.split(separator: "\n").suffix(400) {
+            guard let d = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                  let type = d["type"] as? String, type == "edit" || type == "approve",
+                  let entity = d["entity"] as? String, !entity.isEmpty else { continue }
+            if let ts = Self.date(d["ts"] as? String), ts < cutoff { continue }
+            tuneCounts[entity, default: 0] += 1
+        }
+    }
+
+    /// Append one `bot_choice` event to the engine's hidden history -- the
+    /// learning signal behind per-kind auto-selection. Best-effort: the history
+    /// is analytics; a missed append never blocks the handoff.
+    func logBotChoice(kind: String, botName: String) {
+        guard let m = machine else { return }
+        let base = baseDir
+        let profile = self.profile
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+        fmt.timeZone = TimeZone(secondsFromGMT: 0)
+        let rec: [String: Any] = ["ts": fmt.string(from: Date()) + "+00:00",
+                                  "type": "bot_choice",
+                                  "entity": kind,
+                                  "actor": "mazin",
+                                  "meta": ["bot": botName]]
+        guard let data = try? JSONSerialization.data(withJSONObject: rec),
+              let line = String(data: data, encoding: .utf8) else { return }
+        Task {
+            guard let file = try? await m.readText(path: Self.historyPath(base), profile: profile), !file.binary else { return }
+            let joined = file.text.hasSuffix("\n") || file.text.isEmpty ? file.text + line + "\n" : file.text + "\n" + line + "\n"
+            try? await m.writeText(path: Self.historyPath(base), text: joined, profile: profile)
+        }
+    }
+
     func effectiveEnabled(_ flow: Flow) -> Bool { toggleIntent[flow.id] ?? flow.enabled }
 
     /// Optimistic toggle: remember the intent, send the request, re-read.
@@ -672,6 +807,105 @@ final class FlowsModel {
     }
 }
 
+// MARK: - Task types
+
+/// What a Tasks-tab card is, at the UI-contract level. Agent-created tasks will
+/// arrive tagged from the engine (flows-learning S8); until those fields land,
+/// every card classifies heuristically from its snapshot fields, so no card is
+/// ever glyph-less.
+enum TaskKind: String, CaseIterable, Equatable {
+    case meeting, email, goal, reminder, doc, custom
+}
+
+/// One Tasks row as the list renders it: the union of the snapshot entities
+/// (tracked flow, pending rule, capture, inbox suggestion, stored action) plus
+/// the agent-task fields the engine will fill in (S8): `sourceAgent` chips the
+/// bot that created/owns it, `routineLink` ties it to a recurring routine.
+struct TaskItem: Equatable {
+    let id: String
+    let title: String
+    let subtitle: String
+    var kind: TaskKind = .custom
+    var sourceAgent: String?
+    var routineLink: String?
+}
+
+/// Symbol + accent for one task kind. The registry is the single map the cards
+/// consult; an unknown kind degrades to the doc treatment so a card from a
+/// newer engine snapshot still renders with a sensible glyph.
+struct TaskTypeDescriptor: Equatable {
+    let kind: TaskKind
+    let symbol: String
+    let accent: Color
+}
+
+struct TaskTypeRegistry {
+    static func descriptor(for kind: TaskKind) -> TaskTypeDescriptor {
+        switch kind {
+        case .meeting: return TaskTypeDescriptor(kind: .meeting, symbol: "calendar", accent: Color.accentColor)
+        case .email: return TaskTypeDescriptor(kind: .email, symbol: "envelope", accent: Theme.success)
+        case .goal: return TaskTypeDescriptor(kind: .goal, symbol: "flag", accent: Theme.danger)
+        case .reminder: return TaskTypeDescriptor(kind: .reminder, symbol: "bell", accent: Theme.warning)
+        case .doc: return TaskTypeDescriptor(kind: .doc, symbol: "doc.text", accent: Theme.textSecondary)
+        case .custom: return TaskTypeDescriptor(kind: .custom, symbol: "sparkles", accent: Theme.textSecondary)
+        }
+    }
+
+    /// Raw kind string from a snapshot (future engine versions) -> descriptor.
+    static func descriptor(kindRaw raw: String?) -> TaskTypeDescriptor {
+        guard let raw, let kind = TaskKind(rawValue: raw) else { return descriptor(for: .doc) }
+        return descriptor(for: kind)
+    }
+
+    /// Heuristic classification from the fields the snapshot has today.
+    /// Meeting-adjacent words win, then reminders/goals/documents (storage
+    /// included), then mail words; anything else takes the caller's default
+    /// (flows are mail-watchers, so they default to email).
+    static func infer(title: String, icon: String? = nil, steps: [String] = [],
+                      default fallback: TaskKind = .custom) -> TaskKind {
+        let hay = (title + " " + (icon ?? "") + " " + steps.joined(separator: " ")).lowercased()
+        func has(_ words: String...) -> Bool { words.contains { hay.contains($0) } }
+        if has("meeting", "calendar", "invite", "recap", "prep ", "agenda", "rsvp") { return .meeting }
+        if has("remind", "reminder", "nudge", "follow up", "follow-up", "followup") { return .reminder }
+        if has("goal", "target", "streak", "okrs") { return .goal }
+        if has("doc", "storage", "file", "folder", "attachment", "pdf", "invoice", "receipt") { return .doc }
+        if has("mail", "email", "inbox", "envelope", "reply", "draft", "sender", "subject", "mailbox", "newsletter") { return .email }
+        return fallback
+    }
+}
+
+/// Leading icon slot: the type glyph on a rounded accent tile, identical on
+/// every task/suggestion card.
+struct TaskTypeGlyph: View {
+    let descriptor: TaskTypeDescriptor
+
+    var body: some View {
+        Image(systemName: descriptor.symbol)
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(descriptor.accent)
+            .frame(width: 28, height: 28)
+            .background(descriptor.accent.opacity(0.13),
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .accessibilityLabel("Type: \(descriptor.kind.rawValue)")
+    }
+}
+
+/// Source-agent chip: the bot behind the task, when the snapshot names one.
+struct TaskAgentChip: View {
+    let name: String
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "person.crop.circle.fill").font(.system(size: 9))
+            Text(name).font(.caption2.weight(.medium)).lineLimit(1)
+        }
+        .foregroundStyle(Theme.textSecondary)
+        .padding(.horizontal, 7).padding(.vertical, 2)
+        .background(Theme.surfaceRaised, in: Capsule())
+        .accessibilityLabel("From bot \(name)")
+    }
+}
+
 // MARK: - List (the tab)
 
 /// Dismiss the keyboard from anywhere (tap Done on the keyboard bar).
@@ -686,11 +920,20 @@ struct FlowsView: View {
     var menu: (() -> Void)? = nil
     /// Switches to one of the other home roots from the shared bottom strip.
     var selectTab: (RootView.Tab) -> Void = { _ in }
+    /// Opens the shared capabilities sheet from the bottom dock (same wiring
+    /// as the Bots/Chats tabs).
+    var capabilities: (() -> Void)? = nil
     @Environment(AppStore.self) private var store
     @Environment(\.openChatRoute) private var openRoute
     @State private var model = FlowsModel()
+    /// Home-dock search: filters the visible cards by title, type and source.
+    @State private var query = ""
     @State private var describeText = ""
     @State private var busySlug: String?
+    /// Bot picker for the New task handoff (standing rule: default bot
+    /// suggested, user-changeable) and its in-flight guard.
+    @State private var showTaskTarget = false
+    @State private var creatingTask = false
     /// Capture id while its vault handoff is in flight: the button's loading
     /// state, and the double-tap guard (one tap = one message).
     @State private var vaultBusyID: String?
@@ -714,13 +957,82 @@ struct FlowsView: View {
         return signedIn?.pulseDefault ?? signedIn?.bots.first
     }
 
+    // MARK: Search (home dock, Chats parity)
+
+    private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// A card survives the filter when its title, kind or source agent matches.
+    private func matches(_ item: TaskItem) -> Bool {
+        let t = term
+        guard !t.isEmpty else { return true }
+        return item.title.localizedCaseInsensitiveContains(t)
+            || item.subtitle.localizedCaseInsensitiveContains(t)
+            || item.kind.rawValue.localizedCaseInsensitiveContains(t)
+            || (item.sourceAgent?.localizedCaseInsensitiveContains(t) ?? false)
+    }
+
+    // MARK: Task-card adapters (snapshot entity -> TaskItem)
+
+    private func taskItem(flow: FlowsModel.Flow) -> TaskItem {
+        TaskItem(id: flow.id, title: flow.name, subtitle: lastRunLine(flow),
+                 kind: TaskTypeRegistry.infer(title: flow.name, steps: flow.steps, default: .email),
+                 sourceAgent: flow.bot, routineLink: nil)
+    }
+
+    private func taskItem(pending: FlowsModel.PendingRule) -> TaskItem {
+        TaskItem(id: pending.slug, title: pending.name ?? pending.slug, subtitle: suggestedSubtitle(pending),
+                 kind: TaskTypeRegistry.infer(title: (pending.name ?? "") + " " + pending.slug,
+                                              steps: pending.steps, default: .email),
+                 sourceAgent: nil, routineLink: nil)
+    }
+
+    private func taskItem(capture: FlowsModel.PendingCapture) -> TaskItem {
+        TaskItem(id: capture.id, title: capture.origSubject, subtitle: captureSubtitle(capture),
+                 kind: TaskTypeRegistry.infer(title: capture.origSubject, default: .doc),
+                 sourceAgent: nil, routineLink: nil)
+    }
+
+    private func taskItem(suggestion: FlowsModel.InboxSuggestion) -> TaskItem {
+        TaskItem(id: suggestion.id, title: suggestion.title, subtitle: suggestion.subtitle,
+                 kind: TaskTypeRegistry.infer(title: suggestion.title, icon: suggestion.icon, default: .email),
+                 sourceAgent: nil, routineLink: nil)
+    }
+
+    private func taskItem(action: FlowsModel.ActionItem) -> TaskItem {
+        TaskItem(id: action.slug, title: action.name, subtitle: actionSubtitle(action),
+                 kind: TaskTypeRegistry.infer(title: action.name + " " + action.slug),
+                 sourceAgent: nil, routineLink: nil)
+    }
+
+    private var visibleFlows: [FlowsModel.Flow] { model.flows.filter { matches(taskItem(flow: $0)) } }
+    private var visibleCaptures: [FlowsModel.PendingCapture] { model.captures.filter { matches(taskItem(capture: $0)) } }
+    private var visiblePending: [FlowsModel.PendingRule] { model.pending.filter { matches(taskItem(pending: $0)) } }
+    private var visibleSuggestions: [FlowsModel.InboxSuggestion] { model.suggestions.filter { matches(taskItem(suggestion: $0)) } }
+    private var visibleActions: [FlowsModel.ActionItem] { model.actions.filter { matches(taskItem(action: $0)) } }
+    private var showsSomethingElse: Bool {
+        guard let prompt = model.inboxSomethingElse else { return false }
+        return term.isEmpty || "something else".localizedCaseInsensitiveContains(term) || matches(TaskItem(id: "else", title: "Something else", subtitle: prompt, kind: .custom, sourceAgent: nil, routineLink: nil))
+    }
+
+    /// While the home search is up, every card section can go empty at once;
+    /// the list then shows the standard no-results view.
+    private var searchEmpty: Bool {
+        guard !term.isEmpty else { return false }
+        return visibleFlows.isEmpty && visibleCaptures.isEmpty && visiblePending.isEmpty
+            && visibleSuggestions.isEmpty && !showsSomethingElse && visibleActions.isEmpty
+    }
+
     var body: some View {
         List {
             if model.loadedOnce {
-                if !onboardingDone { onboardingSection }
+                if searchEmpty {
+                    ContentUnavailableView.search(text: term)
+                        .listRowBackground(Color.clear).listRowSeparator(.hidden)
+                }
+                if !onboardingDone && term.isEmpty { onboardingSection }
                 trackingSection
                 if showsSuggestions { suggestedInboxSection }
-                if !model.actions.isEmpty { actionsSection }
+                if !visibleActions.isEmpty { actionsSection }
                 if !model.meetings.isEmpty { meetingsSection }
                 if model.storage != nil { storageSection }
                 describeSection
@@ -737,9 +1049,8 @@ struct FlowsView: View {
         .scrollDismissesKeyboard(.interactively)
         .background(Theme.background.ignoresSafeArea())
         .safeAreaInset(edge:.bottom,spacing:0) {
-            HomeTabs(selected:.flows,selectTab:selectTab)
-                .padding(.horizontal,20).padding(.bottom,8)
-                .frame(maxWidth:.infinity)
+            HomeDock(query:$query, selected:.flows, placeholder:"Search tasks", selectTab:selectTab,
+                     capabilities: capabilities ?? {})
         }
         .navigationTitle("Tasks")
         .navigationBarTitleDisplayMode(.large)
@@ -756,15 +1067,31 @@ struct FlowsView: View {
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button { newFlowWithHermes() } label: {
-                    Image(systemName: "plus").foregroundStyle(Theme.textPrimary)
+                // Same trailing round plus as Bots/Chats: creation menu, not a
+                // bare button. New task hands off in chat (new session, bot
+                // picker per the standing rule); the rest are the tab's
+                // existing actions.
+                Menu {
+                    Button { showTaskTarget = true } label: {
+                        Label("New task", systemImage: "plus.bubble")
+                    }
+                    .disabled(store.allBots.isEmpty || creatingTask)
+                    Button { Task { await model.load(machines: store.machines) } } label: {
+                        Label("Refresh", systemImage: "arrow.clockwise")
+                    }
+                } label: {
+                    Image(systemName: "plus").font(.title3).frame(width:44,height:44)
                 }
-                .accessibilityLabel("New task with Hermes")
-                .disabled(defaultBot == nil)
+                .accessibilityLabel("Task actions")
             }
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()
                 Button("Done") { hideKeyboard() }
+            }
+        }
+        .sheet(isPresented: $showTaskTarget) {
+            TaskTargetPicker(defaultBot: defaultBot) { bot in
+                newTaskHandoff(to: bot)
             }
         }
         .refreshable {
@@ -858,27 +1185,39 @@ struct FlowsView: View {
     /// suggested rules (Approve / Chat / Dismiss) when the engine raised any.
     private var trackingSection: some View {
         Section {
-            if model.flows.isEmpty && model.captures.isEmpty && model.pending.isEmpty {
+            if term.isEmpty && model.flows.isEmpty && model.captures.isEmpty && model.pending.isEmpty {
                 Text("Nothing is being tracked yet.")
                     .font(.footnote).foregroundStyle(Theme.textSecondary)
             }
-            ForEach(model.flows) { flow in
+            ForEach(visibleFlows) { flow in
                 NavigationLink {
                     FlowDetailView(model: model, flowID: flow.id)
                 } label: {
                     HStack(spacing: 12) {
-                        Circle().fill(flowDotColor(flow)).frame(width: 9, height: 9)
-                            .accessibilityLabel(flowStatusLabel(flow))
+                        ZStack(alignment: .topTrailing) {
+                            TaskTypeGlyph(descriptor: TaskTypeRegistry.descriptor(for: taskItem(flow: flow).kind))
+                            Circle().fill(flowDotColor(flow)).frame(width: 8, height: 8)
+                                .offset(x: 4, y: -2)
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("\(flowStatusLabel(flow)), type \(taskItem(flow: flow).kind.rawValue)")
                         VStack(alignment: .leading, spacing: 3) {
                             Text(flow.name).font(.body.weight(.semibold)).foregroundStyle(Theme.textPrimary)
-                            Text(lastRunLine(flow)).font(.caption).foregroundStyle(Theme.textSecondary)
+                            HStack(spacing: 6) {
+                                Text(lastRunLine(flow)).font(.caption).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                                if let agent = taskItem(flow: flow).sourceAgent {
+                                    TaskAgentChip(name: agent)
+                                }
+                            }
                         }
                     }
                     .padding(.vertical, 2)
                 }
             }
-            ForEach(model.captures) { c in
-                VStack(alignment: .leading, spacing: 10) {
+            ForEach(visibleCaptures) { c in
+                HStack(alignment: .top, spacing: 12) {
+                    TaskTypeGlyph(descriptor: TaskTypeRegistry.descriptor(for: taskItem(capture: c).kind))
+                    VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
                         StatusDot(label: c.reason == "wrong_password" ? "Wrong password" : "Needs password",
                                   color: Theme.warning, inline: true)
@@ -909,11 +1248,14 @@ struct FlowsView: View {
                             ["action": "dismiss-capture", "id": c.id]
                         }
                     }
+                    }
                 }
                 .padding(.vertical, 2)
             }
-            ForEach(model.pending) { p in
-                VStack(alignment: .leading, spacing: 10) {
+            ForEach(visiblePending) { p in
+                HStack(alignment: .top, spacing: 12) {
+                    TaskTypeGlyph(descriptor: TaskTypeRegistry.descriptor(for: taskItem(pending: p).kind))
+                    VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
                         StatusDot(label: "Suggested", color: Color.accentColor, inline: true)
                         Text(p.name ?? p.slug).font(.body.weight(.semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
@@ -939,6 +1281,7 @@ struct FlowsView: View {
                             ["action": "reject", "slug": p.slug]
                         }
                     }
+                    }
                 }
                 .padding(.vertical, 2)
             }
@@ -963,19 +1306,18 @@ struct FlowsView: View {
     /// "Suggested from your inbox": what the engine actually saw in the
     /// mailboxes, one tap from becoming a tracked flow in chat.
     private var showsSuggestions: Bool {
-        !model.suggestions.isEmpty || model.inboxSomethingElse != nil
+        term.isEmpty ? (!model.suggestions.isEmpty || model.inboxSomethingElse != nil)
+                     : (!visibleSuggestions.isEmpty || showsSomethingElse)
     }
 
     private var suggestedInboxSection: some View {
         Section {
-            ForEach(model.suggestions) { s in
+            ForEach(visibleSuggestions) { s in
                 Button {
                     openChat(prompt: s.prompt, autoSend: false)
                 } label: {
                     HStack(spacing: 12) {
-                        Image(systemName: s.icon)
-                            .foregroundStyle(Theme.textSecondary)
-                            .frame(width: 24)
+                        TaskTypeGlyph(descriptor: TaskTypeRegistry.descriptor(for: taskItem(suggestion: s).kind))
                         VStack(alignment: .leading, spacing: 2) {
                             Text(s.title).font(.body.weight(.semibold)).foregroundStyle(Theme.textPrimary)
                             Text(s.tracked.isEmpty ? s.subtitle : s.subtitle + " · tracking")
@@ -989,14 +1331,12 @@ struct FlowsView: View {
                 }
                 .buttonStyle(.plain)
             }
-            if let prompt = model.inboxSomethingElse {
+            if showsSomethingElse {
                 Button {
-                    openChat(prompt: prompt, autoSend: false)
+                    openChat(prompt: model.inboxSomethingElse ?? "", autoSend: false)
                 } label: {
                     HStack(spacing: 12) {
-                        Image(systemName: "ellipsis")
-                            .foregroundStyle(Theme.textSecondary)
-                            .frame(width: 24)
+                        TaskTypeGlyph(descriptor: TaskTypeRegistry.descriptor(for: .custom))
                         Text("Something else").font(.body.weight(.semibold)).foregroundStyle(Theme.textPrimary)
                         Spacer(minLength: 8)
                         Image(systemName: "plus").font(.body.weight(.semibold)).foregroundStyle(Color.accentColor)
@@ -1035,6 +1375,45 @@ struct FlowsView: View {
         Create a new mail flow for me. A flow watches a mailbox, matches messages, and runs steps - ask what this one should watch and do, one question at a time; keep replies under 3 lines. Confirm the watch and reply mailboxes with me before writing anything. Apply the finished flow with a console flow-update request, confirm it in one line, and end with a line "Done editing" followed by the flow's final config as one line of JSON.
         """
         openChat(prompt, bot: bot)
+    }
+
+    /// The action-menu New task: chat handoff, NEW session, one visible line;
+    /// the creation brief travels as the handoff card's hidden payload (same
+    /// transport as the vault / flow-editor briefs). The bot comes from the
+    /// picker - default suggested, user-changeable, per the standing rule.
+    private func newTaskHandoff(to bot: Bot) {
+        guard !creatingTask else { return }
+        creatingTask = true
+        Haptics.tap()
+        let line = "Set up a new task with me."
+        let brief = """
+        Create a new mail flow for me. A flow watches a mailbox, matches messages, and runs steps - ask what this one should watch and do, one question at a time; keep replies under 3 lines. Confirm the watch and reply mailboxes with me before writing anything. Apply the finished flow with a console flow-update request, confirm it in one line, and end with a line "Done editing" followed by the flow's final config as one line of JSON.
+        """
+        let card = FlowContextCard(briefTitle: "New task", payload: ["task": brief])
+
+        Task {
+            // New session - never a resume of an older thread.
+            store.openBotChat(bot, sessionID: nil, side: true, fresh: true)
+            openRoute(.side(bot, sessionID: nil, title: "New chat"))
+            var sent = false
+            for _ in 0..<20 {
+                if let chat = store.chat, chat.bot.id == bot.id, chat.isSideChat,
+                   store.machine(bot.machineID)?.isConnected == true {
+                    chat.flowContext = card
+                    await chat.send(line)
+                    sent = true
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            if !sent, let chat = store.chat, chat.bot.id == bot.id {
+                // Machine still connecting: leave the one-liner + card staged,
+                // one tap on Send finishes the handoff.
+                chat.flowContext = card
+                chat.draft = line
+            }
+            creatingTask = false
+        }
     }
 
     /// Password entry is a dedicated Hermes chat - the chat IS the editor. The
@@ -1113,11 +1492,12 @@ struct FlowsView: View {
     /// console requests, applied by the engine on its next cycle.
     private var actionsSection: some View {
         Section {
-            ForEach(model.actions) { a in
+            ForEach(visibleActions) { a in
                 NavigationLink {
                     ActionDetailView(model: model, slug: a.slug)
                 } label: {
                     HStack(spacing: 12) {
+                        TaskTypeGlyph(descriptor: TaskTypeRegistry.descriptor(for: taskItem(action: a).kind))
                         VStack(alignment: .leading, spacing: 3) {
                             Text(a.name).font(.body.weight(.semibold)).foregroundStyle(Theme.textPrimary)
                             Text(actionSubtitle(a)).font(.caption).foregroundStyle(Theme.textSecondary)
@@ -2186,5 +2566,68 @@ private struct ActionDetailView: View {
     private func loadDetail() async {
         detail = await model.actionDetail(slug: slug)
         loadingDetail = false
+    }
+}
+
+/// Pick which bot runs a new task (the New task handoff's bot choice). The
+/// machine's default bot is marked suggested; the handoff itself starts a new
+/// session with the picked bot, per the standing rule.
+private struct TaskTargetPicker: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let defaultBot: Bot?
+    let onPick: (Bot) -> Void
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(store.machines.filter(\.isShownConnected)) { m in
+                    Section(store.machines.count > 1 ? m.label : "New task with") {
+                        ForEach(m.bots) { b in
+                            Button {
+                                dismiss()
+                                onPick(b)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    BotAvatar(bot: b, size: 34)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 6) {
+                                            Text(b.displayName).foregroundStyle(Theme.textPrimary)
+                                            if b.id == defaultBot?.id {
+                                                Text("Suggested").font(.caption2.weight(.semibold))
+                                                    .foregroundStyle(Color.accentColor)
+                                                    .padding(.horizontal, 6).padding(.vertical, 2)
+                                                    .background(Color.accentColor.opacity(0.13), in: Capsule())
+                                            }
+                                        }
+                                        if !b.title.isEmpty {
+                                            Text(b.title).font(.caption).foregroundStyle(Theme.textTertiary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .listRowBackground(Theme.surface)
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(Theme.background)
+            .navigationTitle("New task")
+            .navigationBarTitleDisplayMode(.inline)
+            .workspaceBar()
+            .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() } } }
+        }
+        .tint(Theme.textPrimary)
+        .presentationDetents([.medium, .large])
+        .presentationBackground(Theme.background)
+        // Single bot: no choice to make, straight to the handoff.
+        .onAppear {
+            let bots = store.allBots
+            if bots.count == 1, let only = bots.first {
+                dismiss()
+                onPick(only)
+            }
+        }
     }
 }

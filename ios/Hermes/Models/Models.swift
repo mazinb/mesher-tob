@@ -602,7 +602,7 @@ struct FlowContextCard: Hashable {
     /// What the handoff carries: a flow config (flow editor) or a vault brief
     /// (password entry). Only the JSON payload and the chip's dressing differ;
     /// the transport is the same - hidden metadata on the next sent message.
-    enum Kind: Hashable { case flow, vault }
+    enum Kind: Hashable { case flow, vault, brief }
 
     let kind: Kind
     let slug: String
@@ -632,10 +632,21 @@ struct FlowContextCard: Hashable {
     /// The vault handoff card: `title` is the one human line the chip shows;
     /// everything else travels invisibly in `jsonPayload`.
     init(vaultTitle: String, payload: [String: String]) {
-        kind = .vault
+        self.init(brief: .vault, title: vaultTitle, payload: payload)
+    }
+
+    /// A free-form handoff brief (run-this / keep-this / creation): same
+    /// transport as the vault card, neutral chip dressing.
+    init(briefTitle: String, payload: [String: String]) {
+        self.init(brief: .brief, title: briefTitle, payload: payload)
+    }
+
+    private init(brief kind: Kind, title: String, payload: [String: String]) {
+        self.kind = kind
         slug = ""
-        name = vaultTitle
+        name = title
         steps = []
+        stepsRaw = "[]"
         watch = nil
         reply = nil
         enabled = true
@@ -643,12 +654,12 @@ struct FlowContextCard: Hashable {
     }
 
     var filename: String {
-        if kind == .vault { return "context.json" }
+        if kind != .flow { return "context.json" }
         return slug.isEmpty ? "context.json" : "\(slug)-config.json"
     }
 
     /// Label above the JSON block that rides with the sent message.
-    var payloadLabel: String { kind == .vault ? "Context (JSON)" : "Task config (JSON)" }
+    var payloadLabel: String { kind == .flow ? "Task config (JSON)" : "Context (JSON)" }
 
     /// The machine-readable half: same shape the old inline prefill carried.
     var jsonPayload: String {
@@ -658,7 +669,7 @@ struct FlowContextCard: Hashable {
             var d: [String: Any] = ["watch_mailbox": watch ?? "", "reply_mailbox": reply ?? ""]
             if let raw = try? JSONSerialization.jsonObject(with: Data(stepsRaw.utf8)) { d["steps"] = raw }
             doc = d
-        case .vault:
+        case .vault, .brief:
             doc = Dictionary(uniqueKeysWithValues: vault.map { ($0.key, $0.value) })
         }
         let data = try? JSONSerialization.data(withJSONObject: doc, options: [.prettyPrinted, .sortedKeys])
