@@ -148,10 +148,10 @@ final class FlowsModel {
         meetingRuns = [:]
         do {
             let file = try await m.readText(path: Self.meetingsPath(base), profile: profile)
-            guard !file.binary,
-                  let doc = try? JSONSerialization.jsonObject(with: Data(file.utf8)) as? [String: Any],
+            let doc = (try? JSONSerialization.jsonObject(with: Data(file.text.utf8))) as? [String: Any]
+            guard !file.binary, let doc,
                   let dict = doc["meetings"] as? [String: Any] else { return }
-            meetings = dict.compactMap { id, any in
+            meetings = dict.compactMap { (id: String, any: Any) -> Meeting? in
                 guard let e = any as? [String: Any], let title = e["title"] as? String else { return nil }
                 return Meeting(id: id,
                                title: title,
