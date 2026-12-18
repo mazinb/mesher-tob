@@ -224,7 +224,7 @@ struct ArtifactPane: View {
                 let idx = index(art)
                 let latest = idx == nil
                 VStack(spacing: 0) {
-                    if !(fullScreen && art.versions.count <= 1 && !book.isDirty(art.path)) {
+                    if !(fullScreen && !book.isDirty(art.path)) {
                         topLine(art, idx: idx)
                         Rectangle().fill(Theme.stroke).frame(height: 1)
                     }
@@ -250,6 +250,7 @@ struct ArtifactPane: View {
         }
         .modifier(FullScreenChrome(enabled: fullScreen, title: art?.name ?? "", artifacts: book.artifacts,
                                    dirty: art.map { book.isDirty($0.path) } ?? false,
+                                   trailing: { versionTrailing(art) },
                                    onDone: {
                                        if book.isSingle, let a = art, book.isDirty(a.path) { discardThenClose = true; confirmDiscard = true }
                                        else { onClose() }
@@ -292,6 +293,31 @@ struct ArtifactPane: View {
         .buttonStyle(.plain)
     }
 
+    /// Fullscreen: the version stepper lives in the nav bar (trailing), not in the content.
+    @ViewBuilder
+    private func versionTrailing(_ art: Artifact?) -> some View {
+        if let art, art.versions.count > 1 {
+            let dirty = book.isDirty(art.path)
+            let n = art.versions.count
+            let idx = index(art)
+            let shown = idx ?? max(n - 1, 0)
+            HStack(spacing: 0) {
+                Button { step(art, to: shown - 1) } label: { Image(systemName: "chevron.left").frame(width: 24, height: 28) }
+                    .disabled(dirty || shown == 0)
+                Text(idx == nil ? "v\(n)" : "v\(shown + 1)/\(n)")
+                    .font(.caption.monospacedDigit()).foregroundStyle(Theme.textSecondary)
+                    .frame(minWidth: 30)
+                Button { step(art, to: shown + 1) } label: { Image(systemName: "chevron.right").frame(width: 24, height: 28) }
+                    .disabled(dirty || idx == nil)
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(Theme.textPrimary)
+            .padding(.horizontal, 2)
+            .background(Theme.surfaceRaised, in: Capsule())
+            .accessibilityLabel(idx == nil ? "Latest version \(n)" : "Version \(shown + 1) of \(n)")
+        }
+    }
+
     /// The one top line: [back] file chips / name … version stepper, save, full screen, collapse [options].
     private func topLine(_ art: Artifact, idx: Int?) -> some View {
         let dirty = book.isDirty(art.path)
@@ -321,7 +347,7 @@ struct ArtifactPane: View {
                     .onChange(of: art.path) { _, p in withAnimation(.snappy) { proxy.scrollTo(p, anchor: .center) } }
                 }
             }
-            if n > 1 {
+            if n > 1, !fullScreen {
                 HStack(spacing: 0) {
                     Button { step(art, to: shown - 1) } label: { Image(systemName: "chevron.left").frame(width: 24, height: 30) }
                         .disabled(dirty || shown == 0)
@@ -556,13 +582,14 @@ struct ArtifactPane: View {
 }
 
 /// Full-screen navigation bar: Done, the name (a switcher menu when there are several), nothing else.
-private struct FullScreenChrome: ViewModifier {
+private struct FullScreenChrome<Trailing: View>: ViewModifier {
     let enabled: Bool
     let title: String
     let artifacts: [Artifact]
     let dirty: Bool
     let onDone: () -> Void
     let select: (String) -> Void
+    @ViewBuilder var trailing: () -> Trailing
 
     func body(content: Content) -> some View {
         if enabled {
@@ -571,6 +598,7 @@ private struct FullScreenChrome: ViewModifier {
                 .toolbarBackground(.visible, for: .navigationBar)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) { Button("Done", action: onDone) }
+                    ToolbarItem(placement: .topBarTrailing) { trailing() }
                     ToolbarItem(placement: .principal) {
                         if artifacts.count > 1 {
                             Menu {
