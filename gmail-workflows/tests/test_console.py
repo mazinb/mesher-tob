@@ -436,3 +436,22 @@ def test_test_history_fallback_marks_trace_dry_run(rule_env, monkeypatch):
     entry = traces["flow-s"]["runs"][-1]
     assert entry["trigger"] == "dry-run"
     assert entry["message_id"] == "old-1"
+
+def test_apply_update_patches_flow_config(env):
+    _request(env, "1.json", {"action": "update", "flow": "flow-a",
+                             "patch": {"watch_mailbox": "archive",
+                                       "bot": "zoro"}})
+    recs = console.apply(flows_path=env["flows"], pending_path=env["pending"])
+    assert recs[0]["ok"] and "update" in recs[0]["detail"]
+    flow = engine.load_flows(env["flows"])[0]
+    assert flow["watch_mailbox"] == "archive"
+    assert flow["bot"] == "zoro"
+    # unknown flow and empty patch fail cleanly
+    _request(env, "2.json", {"action": "update", "flow": "ghost",
+                             "patch": {"a": 1}})
+    _request(env, "3.json", {"action": "update", "flow": "flow-a",
+                             "patch": {}})
+    recs = console.apply(flows_path=env["flows"], pending_path=env["pending"])
+    assert [r["ok"] for r in recs] == [False, False]
+    assert "no flow" in recs[0]["detail"]
+    assert "missing patch" in recs[1]["detail"]

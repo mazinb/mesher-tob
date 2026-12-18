@@ -32,3 +32,8 @@ FLOWS_FILE = os.path.join(DATA_DIR, "flows.json")
 def under(*parts):
     """Path under the live data dir, resolved at call time."""
     return os.path.join(data_dir(), *parts)
+
+def actions_dir():
+    """Dir of reusable prompt-style actions (<slug>.md); env-overridable for tests."""
+    env = os.environ.get("GMAIL_WF_ACTIONS_DIR", "").strip()
+    return env or os.path.join(os.path.expanduser("~"), ".hermes", "actions")

@@ -33,6 +33,7 @@ import re
 import sys
 import tempfile
 
+import actions
 import author
 import capture
 import companion
@@ -40,11 +41,13 @@ import engine
 import paths
 import rules_email
 import runlog
+import storage
 
 CONSOLE_DIR = paths.CONSOLE_DIR
 SNAPSHOT_FILE = os.path.join(CONSOLE_DIR, "flows.json")
 MAILBOXES_FILE = os.path.join(CONSOLE_DIR, "mailboxes.json")
 TRACES_DIR = os.path.join(CONSOLE_DIR, "traces")
+STORAGE_FILE = os.path.join(CONSOLE_DIR, "storage.json")
 REQUESTS_DIR = os.path.join(CONSOLE_DIR, "requests")
 DONE_DIR = os.path.join(REQUESTS_DIR, "done")
 CHANGES_DIR = os.path.join(CONSOLE_DIR, "changes")
@@ -376,6 +379,7 @@ def snapshot(flows_path=None, engine_state_path=None, pending_path=None,
             "asked_at": e.get("asked_at") or "",
             "prompt": capture.build_password_chat_prompt({**e, "id": str(mid)}),
         } for mid, e in sorted(captures.items(), key=lambda kv: str(kv[1].get("asked_at") or ""), reverse=True)],
+        "actions": actions.list_actions(),
     }
     _atomic_write(out_path or SNAPSHOT_FILE, doc)
     try:
@@ -394,6 +398,12 @@ def snapshot(flows_path=None, engine_state_path=None, pending_path=None,
                        "trace snapshot FAILED: %s" % e)
         except Exception:
             pass
+    # best effort: the storage breakdown must never break the flows snapshot
+    try:
+        storage.snapshot(out_path=os.path.join(
+            os.path.dirname(out_path or SNAPSHOT_FILE), "storage.json"))
+    except OSError:
+        pass
     return doc
 
 
@@ -478,6 +488,25 @@ def apply_request(req, flows_path=None, pending_path=None):
         return True, "change proposal stored: %s" % text[:80]
     if action in ("test", "rerun"):
         return run_rule(req, flows_path)
+    if action == "run-action":
+        slug = str(req.get("slug") or "")
+        try:
+            path = actions.queue_run(slug, confirm=bool(req.get("confirm")))
+        except actions.ActionError as e:
+            return False, "run-action: %s" % e
+        return True, "action %s queued (%s)" % (slug, os.path.basename(path))
+    if action == "answer-action":
+        slug = str(req.get("slug") or "")
+        answers = req.get("answers")
+        doc = actions.get(slug)
+        if doc is None:
+            return False, "answer-action: no action %r" % slug
+        if not isinstance(answers, dict) or not answers:
+            return False, "answer-action: missing answers dict"
+        _, saved = actions.save_answers(doc, answers)
+        if not saved:
+            return False, "answer-action: all answers empty"
+        return True, "answers saved for %s: %s" % (slug, ", ".join(saved))
     return False, "unknown action %r" % (action,)
 
 
@@ -617,7 +646,9 @@ def apply(dry_run=False, flows_path=None, pending_path=None,
         try:
             if dry_run:
                 ok = req.get("action") in ("toggle", "approve", "reject",
-                                           "describe", "test", "rerun") \
+                                           "describe", "test", "rerun",
+                                           "update", "dismiss-capture",
+                                           "run-action", "answer-action") \
                     and isinstance(req, dict)
                 detail = "dry-run: request looks %s" % \
                     ("valid" if ok else "INVALID")

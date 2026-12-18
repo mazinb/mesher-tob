@@ -13,6 +13,7 @@ struct SettingsView: View {
     @State private var voice = Voice.shared
     @State private var confirmClearBrowser = false
     @State private var browserCleared = false
+    @AppStorage("flowsEnabled") private var flowsEnabled = true
     @AppStorage("appearance") private var appearance: AppearanceMode = .system
 
     var body: some View {
@@ -31,6 +32,11 @@ struct SettingsView: View {
 
                 MailboxesSection()
                 NotificationsSection()
+
+                Section("Workflows") {
+                    Toggle("Flows", isOn: $flowsEnabled)
+                        .tint(Theme.success)
+                }
 
                 Section("Daily briefing") {
                     ForEach(store.machines.filter(\.isSignedIn)) { m in

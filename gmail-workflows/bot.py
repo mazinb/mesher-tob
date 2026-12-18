@@ -99,13 +99,17 @@ def post_note(url, token_value, body_dict, _post=None):
 
 
 def dispatch(payload, url=DEFAULT_URL, project=DEFAULT_PROJECT,
-             from_agent=DEFAULT_FROM, _post=None):
-    """Deliver one queued payload to its agent. Returns (ok, detail)."""
+             from_agent=DEFAULT_FROM, _post=None, _title=None, _body=None):
+    """Deliver one queued payload to its agent. Returns (ok, detail).
+
+    _title/_body override compose() (used by the actions dispatcher); the
+    upsert-by-title contract is the caller's to keep sane.
+    """
     token_value = token()
     if not token_value:
         return False, "no agent-manager token (env %s or %s)" % (
             "AGENT_MANAGER_TOKEN", AM_ENV_FILE)
-    title, body = compose(payload)
+    title, body = (_title, _body) if _title else compose(payload)
     status, resp = post_note(
         url.rstrip("/") + "/api/note", token_value,
         {"project": project, "agent": from_agent,
