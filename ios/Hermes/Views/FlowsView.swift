@@ -64,6 +64,26 @@ final class FlowsModel {
         var id: String { String(n) }
     }
 
+    /// One step outcome in a stored execution trace (`console/traces/<id>.json`).
+    struct TraceStep: Equatable {
+        let step: String
+        let index: Int
+        let status: String
+        let note: String
+    }
+
+    /// One run in the engine's per-flow execution trace (flows-polish S2).
+    struct TraceRun: Identifiable, Equatable {
+        let run: Int?
+        let ts: String
+        let trigger: String
+        let sender: String
+        let subject: String
+        let status: String
+        let steps: [TraceStep]
+        var id: String { "\(run ?? -1)-\(ts)-\(subject)" }
+    }
+
     /// One meeting draft from `state/meetings.json`, keyed by source message id.
     struct Meeting: Identifiable, Equatable {
         let id: String
@@ -106,6 +126,9 @@ final class FlowsModel {
     static func consoleDir(_ base: String) -> String { base + "/gmail-workflows-data/console" }
     static func snapshotPath(_ base: String) -> String { consoleDir(base) + "/flows.json" }
     static func runsPath(_ base: String) -> String { base + "/gmail-workflows-data/state/runs.jsonl" }
+    static func tracePath(_ base: String, flowID: String) -> String {
+        consoleDir(base) + "/traces/\(flowID).json"
+    }
     static func meetingsPath(_ base: String) -> String { base + "/gmail-workflows-data/state/meetings.json" }
 
     /// Read the snapshot from the first signed-in machine that has one. The
@@ -271,6 +294,41 @@ final class FlowsModel {
             return Array(out.suffix(20).reversed())
         } catch {
             return []
+        }
+    }
+
+    /// The stored execution trace of one flow, newest first. nil when there is
+    /// no trace file (engine too old) so the caller falls back to the run log.
+    func loadTrace(flowID: String) async -> [TraceRun]? {
+        guard let m = machine else { return nil }
+        do {
+            let file = try await m.readText(path: Self.tracePath(baseDir, flowID: flowID),
+                                            profile: profile)
+            guard !file.binary else { return nil }
+            return Self.parseTrace(file.text)?.reversed()
+        } catch {
+            return nil
+        }
+    }
+
+    /// Parse `console/traces/<id>.json`; nil when the doc shape is unknown.
+    static func parseTrace(_ text: String) -> [TraceRun]? {
+        guard let doc = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+              let runs = doc["runs"] as? [[String: Any]] else { return nil }
+        return runs.compactMap { r in
+            let steps = ((r["steps"] as? [[String: Any]]) ?? []).map {
+                TraceStep(step: $0["step"] as? String ?? "?",
+                          index: $0["i"] as? Int ?? 0,
+                          status: $0["status"] as? String ?? "ok",
+                          note: $0["note"] as? String ?? "")
+            }
+            return TraceRun(run: r["run"] as? Int,
+                            ts: r["ts"] as? String ?? "",
+                            trigger: r["trigger"] as? String ?? "live",
+                            sender: r["sender"] as? String ?? "",
+                            subject: r["subject"] as? String ?? "",
+                            status: r["status"] as? String ?? "",
+                            steps: steps)
         }
     }
 
@@ -747,6 +805,8 @@ struct FlowsView: View {
 struct FlowDetailView: View {
     let model: FlowsModel
     let flowID: String
+    @State private var trace: [FlowsModel.TraceRun]?
+    @State private var expandedRun: String?
     @State private var log: [FlowsModel.RunLine] = []
     @State private var logLoading = false
 
@@ -776,14 +836,26 @@ struct FlowDetailView: View {
                     if let r = flow.reply, !r.isEmpty { LabeledContent("Replies from", value: r) }
                 }
 
-                Section("Recent activity") {
-                    if log.isEmpty && !logLoading {
-                        Text("No runs recorded.").font(.footnote).foregroundStyle(Theme.textSecondary)
-                            .listRowBackground(Color.clear)
-                    }
-                    ForEach(log) { line in
-                        RunRow(line: line)
+                if let runs = trace, !runs.isEmpty {
+                    Section("Activity") {
+                        ForEach(runs) { run in
+                            TraceRunRow(run: run,
+                                        expanded: expandedRun == run.id) {
+                                expandedRun = expandedRun == run.id ? nil : run.id
+                            }
                             .listRowBackground(Theme.surface)
+                        }
+                    }
+                } else {
+                    Section("Recent activity") {
+                        if log.isEmpty && !logLoading {
+                            Text("No runs recorded.").font(.footnote).foregroundStyle(Theme.textSecondary)
+                                .listRowBackground(Color.clear)
+                        }
+                        ForEach(log) { line in
+                            RunRow(line: line)
+                                .listRowBackground(Theme.surface)
+                        }
                     }
                 }
             } else {
@@ -798,13 +870,113 @@ struct FlowDetailView: View {
         .toolbarBackground(Theme.background, for: .navigationBar)
         .refreshable { await load() }
         .task { await load() }
-        .overlay { if logLoading && log.isEmpty { ProgressView().tint(Theme.textSecondary) } }
+        .overlay { if logLoading && log.isEmpty && (trace?.isEmpty ?? true) { ProgressView().tint(Theme.textSecondary) } }
     }
 
     private func load() async {
         logLoading = true
         defer { logLoading = false }
-        log = await model.runLog(flowID: flowID, flowName: flow?.name)
+        trace = await model.loadTrace(flowID: flowID)
+        // no trace file (older engine) or nothing recorded yet: raw run log
+        if trace?.isEmpty ?? true {
+            log = await model.runLog(flowID: flowID, flowName: flow?.name)
+        }
+    }
+}
+
+/// One row of the execution trace: collapsed = dot + when/who + a mini dot per
+/// step; tapped = the per-step outcome trail. No walls of text.
+private struct TraceRunRow: View {
+    let run: FlowsModel.TraceRun
+    let expanded: Bool
+    let onToggle: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button(action: onToggle) {
+                HStack(spacing: 10) {
+                    StatusDot(label: run.status.isEmpty ? "run" : run.status,
+                              color: statusColor(run.status), opensLeft: false)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(when).font(.footnote.weight(.semibold))
+                                .foregroundStyle(Theme.textPrimary)
+                            if run.trigger != "live" {
+                                Text(run.trigger).font(.caption2.weight(.semibold))
+                                    .foregroundStyle(Theme.textSecondary)
+                                    .padding(.horizontal, 5).padding(.vertical, 1)
+                                    .background(Theme.surfaceRaised, in: Capsule())
+                            }
+                        }
+                        if !headline.isEmpty {
+                            Text(headline).font(.caption).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 8)
+                    HStack(spacing: 3) {
+                        ForEach(Array(run.steps.enumerated()), id: \.offset) { _, s in
+                            Circle().fill(stepColor(s.status)).frame(width: 6, height: 6)
+                        }
+                        if run.steps.isEmpty {
+                            Circle().fill(Theme.textTertiary).frame(width: 6, height: 6)
+                        }
+                    }
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        .font(.caption2.weight(.semibold)).foregroundStyle(Theme.textTertiary)
+                }
+            }
+            .buttonStyle(.plain)
+            if expanded {
+                VStack(alignment: .leading, spacing: 7) {
+                    ForEach(Array(run.steps.enumerated()), id: \.offset) { _, s in
+                        HStack(alignment: .top, spacing: 8) {
+                            StatusDot(label: "\(s.step) · \(s.status)",
+                                      color: stepColor(s.status), opensLeft: false)
+                                .padding(.top, 1)
+                            if !s.note.isEmpty {
+                                Text(s.note).font(.caption).foregroundStyle(Theme.textSecondary)
+                            }
+                        }
+                    }
+                    if run.steps.isEmpty {
+                        Text("No step detail recorded for this run.")
+                            .font(.caption).foregroundStyle(Theme.textTertiary)
+                    }
+                }
+                .padding(.leading, 17)
+                .transition(.opacity)
+            }
+        }
+        .padding(.vertical, 1)
+    }
+
+    private var when: String {
+        if let d = FlowsModel.date(run.ts) {
+            return d.formatted(.dateTime.day().month(.abbreviated).hour().minute().second())
+        }
+        return run.ts.isEmpty ? "Run" : run.ts
+    }
+
+    private var headline: String {
+        var parts: [String] = []
+        if !run.sender.isEmpty { parts.append(run.sender) }
+        if !run.subject.isEmpty { parts.append(run.subject) }
+        return parts.joined(separator: " · ")
+    }
+
+    private func statusColor(_ s: String) -> Color {
+        if s.contains("error") { return Theme.danger }
+        if s.isEmpty || s == "matched" { return Color.accentColor }
+        return Theme.success
+    }
+
+    private func stepColor(_ s: String) -> Color {
+        switch s {
+        case "ok": return Theme.success
+        case "error": return Theme.danger
+        case "skipped": return Theme.warning
+        default: return Theme.textTertiary
+        }
     }
 }
 
