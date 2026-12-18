@@ -281,6 +281,13 @@ final class Voice: NSObject {
         synth.speak(u)
     }
 
+    /// CarPlay: release the audio session so the car's media resumes when the conversation ends.
+    func releaseAudio() {
+        stopSpeaking()
+        cancelListening()
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
     func stopSpeaking() {
         utterance = nil
         onSpokenDone = nil

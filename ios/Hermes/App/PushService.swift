@@ -75,7 +75,6 @@ final class PushService {
 
     func didFail(_ error: Error) {
         lastError = error.localizedDescription
-        Log.chat("push register failed: \(error.localizedDescription)")
     }
 
     func uploadAll(force: Bool = false) async {
@@ -88,7 +87,7 @@ final class PushService {
                 try await register(on: m, token: token)
                 UserDefaults.standard.set(stamp, forKey: key)
             } catch {
-                Log.chat("push upload \(m.label) failed: \(error.localizedDescription)")
+                _ = error
             }
         }
     }
