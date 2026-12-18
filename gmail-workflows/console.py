@@ -32,6 +32,7 @@ import sys
 import tempfile
 
 import author
+import capture
 import engine
 import paths
 import rules_email
@@ -66,8 +67,15 @@ def _last_run(runs, flow_id):
             "steps_done": len(best.get("steps_done") or [])}
 
 
+def _unlock_secret(flow):
+    for s in (flow or {}).get("steps", []):
+        if s.get("type") == "unlock" and s.get("secret"):
+            return s["secret"]
+    return None
+
+
 def snapshot(flows_path=None, engine_state_path=None, pending_path=None,
-             out_path=None):
+             out_path=None, capture_pending_path=None):
     """Write the app-facing console snapshot. Returns the document."""
     flows = engine.load_flows(flows_path or author.DEFAULT_FLOWS)
     state = engine.load_engine_state(engine_state_path
@@ -75,6 +83,7 @@ def snapshot(flows_path=None, engine_state_path=None, pending_path=None,
                                      else engine.ENGINE_STATE)
     runs = state.get("runs", {})
     pending = rules_email.load_pending(pending_path)["pending"]
+    captures = capture.load_pending(capture_pending_path)["pending"]
     doc = {
         "generated": runlog.now(),
         "flows": [{
@@ -92,9 +101,25 @@ def snapshot(flows_path=None, engine_state_path=None, pending_path=None,
             "name": (e.get("flow") or {}).get("name"),
             "from": e.get("from"),
             "proposed_at": e.get("proposed_at"),
+            "via": e.get("via") or "email",
+            "match": (e.get("flow") or {}).get("match"),
+            "secret": _unlock_secret(e.get("flow")),
             "steps": [s["type"] for s in (e.get("flow") or {}).get(
                 "steps", [])],
+            "prompt": capture.build_rule_chat_prompt(e.get("flow") or {"id": slug}),
         } for slug, e in sorted(pending.items())],
+        "captures": [{
+            "id": str(mid),
+            "status": e.get("status") or "needs_password",
+            "reason": e.get("reason") or "missing_secret",
+            "secret": e.get("secret") or "",
+            "flow_id": e.get("flow_id"),
+            "orig_from": e.get("orig_from") or e.get("from") or "",
+            "orig_subject": e.get("orig_subject") or e.get("subject") or "",
+            "enc_names": e.get("enc_names") or [],
+            "asked_at": e.get("asked_at") or "",
+            "prompt": capture.build_password_chat_prompt({**e, "id": str(mid)}),
+        } for mid, e in sorted(captures.items(), key=lambda kv: str(kv[1].get("asked_at") or ""), reverse=True)],
     }
     _atomic_write(out_path or SNAPSHOT_FILE, doc)
     return doc
@@ -127,6 +152,30 @@ def apply_request(req, flows_path=None, pending_path=None):
         hit["enabled"] = bool(req.get("enabled", True))
         _save_flows_doc(doc, flows_path)
         return True, "flow %s set enabled=%s" % (fid, hit["enabled"])
+    if action == "update":
+        fid = str(req.get("flow") or "")
+        patch = req.get("patch")
+        if not isinstance(patch, dict) or not patch:
+            return False, "update: missing patch dict"
+        doc = _load_flows_doc(flows_path)
+        hit = None
+        for fl in doc.get("flows", []):
+            if fl.get("id") == fid:
+                hit = fl
+                break
+        if hit is None:
+            return False, "update: no flow %r" % fid
+        hit.update(patch)
+        _save_flows_doc(doc, flows_path)
+        return True, "flow %s updated: %s" % (fid, ", ".join(sorted(patch)))
+    if action == "dismiss-capture":
+        cid = str(req.get("id") or "")
+        cap = capture.load_pending()
+        if cid not in cap["pending"]:
+            return False, "dismiss-capture: no pending capture %r" % cid
+        cap["pending"].pop(cid, None)
+        capture.save_pending(cap)
+        return True, "capture %s dismissed" % cid
     if action in ("approve", "reject"):
         slug = str(req.get("slug") or "")
         pending = rules_email.load_pending(pending_path)

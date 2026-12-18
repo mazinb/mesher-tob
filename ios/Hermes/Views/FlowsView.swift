@@ -32,8 +32,26 @@ final class FlowsModel {
         let name: String?
         let from: String?
         let proposedAt: String?
+        let via: String?
+        let matchFrom: [String]
+        let matchSubject: [String]
+        let secret: String?
         let steps: [String]
+        let prompt: String?
         var id: String { slug }
+    }
+
+    struct PendingCapture: Identifiable, Equatable {
+        let id: String
+        let status: String
+        let reason: String
+        let secret: String
+        let flowID: String?
+        let origFrom: String
+        let origSubject: String
+        let encNames: [String]
+        let askedAt: String?
+        let prompt: String
     }
 
     /// One line of `state/runs.jsonl`, filtered to one flow.
@@ -65,6 +83,7 @@ final class FlowsModel {
 
     private(set) var flows: [Flow] = []
     private(set) var pending: [PendingRule] = []
+    private(set) var captures: [PendingCapture] = []
     private(set) var meetings: [Meeting] = []
     /// meeting id -> last engine run that named it
     private(set) var meetingRuns: [String: MeetingRun] = [:]
@@ -117,6 +136,7 @@ final class FlowsModel {
                 }
                 flows = parsed.flows
                 pending = parsed.pending
+                captures = parsed.captures
                 generated = parsed.generated
                 machine = m
                 self.profile = profile
@@ -134,6 +154,7 @@ final class FlowsModel {
         if !loadedOnce {
             flows = []
             pending = []
+            captures = []
             meetings = []
             meetingRuns = [:]
             generated = nil
@@ -254,7 +275,7 @@ final class FlowsModel {
     }
 
     /// Tolerant parse: `pending` is a list in today's snapshot, a dict in older ones.
-    static func parse(_ text: String) -> (flows: [Flow], pending: [PendingRule], generated: String?)? {
+    static func parse(_ text: String) -> (flows: [Flow], pending: [PendingRule], captures: [PendingCapture], generated: String?)? {
         guard let doc = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { return nil }
         let flows: [Flow] = ((doc["flows"] as? [[String: Any]]) ?? []).compactMap { f in
             guard let id = f["id"] as? String else { return nil }
@@ -284,17 +305,38 @@ final class FlowsModel {
         default:
             break
         }
-        return (flows, pending, doc["generated"] as? String)
+        let captures: [PendingCapture] = ((doc["captures"] as? [[String: Any]]) ?? []).compactMap { c in
+            guard let id = c["id"] as? String, !id.isEmpty else { return nil }
+            return PendingCapture(
+                id: id,
+                status: c["status"] as? String ?? "needs_password",
+                reason: c["reason"] as? String ?? "missing_secret",
+                secret: c["secret"] as? String ?? "",
+                flowID: c["flow_id"] as? String,
+                origFrom: c["orig_from"] as? String ?? "",
+                origSubject: c["orig_subject"] as? String ?? "Forwarded email",
+                encNames: (c["enc_names"] as? [Any])?.compactMap { $0 as? String } ?? [],
+                askedAt: c["asked_at"] as? String,
+                prompt: c["prompt"] as? String ?? ""
+            )
+        }
+        return (flows, pending, captures, doc["generated"] as? String)
     }
 
     private static func pendingRule(_ e: [String: Any], slug: String? = nil) -> PendingRule? {
         let s = slug ?? (e["slug"] as? String) ?? ""
         guard !s.isEmpty else { return nil }
+        let match = e["match"] as? [String: Any]
         return PendingRule(slug: s,
                            name: e["name"] as? String,
                            from: e["from"] as? String,
                            proposedAt: e["proposed_at"] as? String,
-                           steps: (e["steps"] as? [Any])?.compactMap { $0 as? String } ?? [])
+                           via: e["via"] as? String,
+                           matchFrom: (match?["from"] as? [Any])?.compactMap { $0 as? String } ?? [],
+                           matchSubject: (match?["subject"] as? [Any])?.compactMap { $0 as? String } ?? [],
+                           secret: e["secret"] as? String,
+                           steps: (e["steps"] as? [Any])?.compactMap { $0 as? String } ?? [],
+                           prompt: e["prompt"] as? String)
     }
 
     static func date(_ iso: String?) -> Date? {
@@ -322,8 +364,9 @@ struct FlowsView: View {
     var body: some View {
         List {
             if model.loadedOnce {
-                flowsSection
+                if !model.captures.isEmpty { capturesSection }
                 if !model.pending.isEmpty { pendingSection }
+                flowsSection
                 meetingsSection
                 describeSection
             } else if !model.loading {
@@ -350,6 +393,14 @@ struct FlowsView: View {
                     }
                     .accessibilityLabel("Settings")
                 }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink {
+                    WorkflowOnboardingView()
+                } label: {
+                    Image(systemName: "checklist").foregroundStyle(Theme.textPrimary)
+                }
+                .accessibilityLabel("Setup checklist")
             }
         }
         .refreshable { await model.load(machines: store.machines) }
@@ -391,30 +442,104 @@ struct FlowsView: View {
         )
     }
 
+    private var defaultBot: Bot? {
+        let m = model.machine ?? store.machines.first(where: \.isShownConnected) ?? store.machines.first
+        return m?.bots.first(where: \.isDefault) ?? m?.bots.first
+    }
+
+    private func openChat(prompt: String, autoSend: Bool) {
+        guard let bot = defaultBot, !prompt.isEmpty else { return }
+        Haptics.tap()
+        NotificationCenter.default.post(
+            name: .openHermesPrompt,
+            object: nil,
+            userInfo: ["bot": bot, "prompt": prompt, "autoSend": autoSend]
+        )
+    }
+
+    private var capturesSection: some View {
+        Section("Needs password") {
+            ForEach(model.captures) { c in
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        StatusDot(label: c.reason == "wrong_password" ? "Wrong password" : "Needs password",
+                                  color: Theme.warning, inline: true)
+                        Text(c.origSubject).font(.body.weight(.semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
+                    }
+                    Text(captureSubtitle(c))
+                        .font(.caption).foregroundStyle(Theme.textSecondary).lineLimit(2)
+                    HStack(spacing: 10) {
+                        Button {
+                            openChat(prompt: c.prompt, autoSend: true)
+                        } label: {
+                            Label("Enter password", systemImage: "lock.open")
+                                .font(.footnote.weight(.medium))
+                                .padding(.horizontal, 12).padding(.vertical, 7)
+                                .background(Theme.accent.opacity(0.16), in: Capsule())
+                                .foregroundStyle(Theme.accent)
+                        }
+                        .buttonStyle(.plain)
+                        requestButton("Dismiss", icon: "xmark", tint: Theme.textSecondary, key: "cap-" + c.id) {
+                            ["action": "dismiss-capture", "id": c.id]
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+    }
+
+    private func captureSubtitle(_ c: FlowsModel.PendingCapture) -> String {
+        var parts: [String] = []
+        if !c.encNames.isEmpty { parts.append(c.encNames.joined(separator: ", ")) }
+        if !c.secret.isEmpty { parts.append("secret: " + c.secret) }
+        if !c.origFrom.isEmpty { parts.append(c.origFrom) }
+        return parts.joined(separator: " · ")
+    }
+
     private var pendingSection: some View {
-        Section {
+        Section("Suggested rules") {
             ForEach(model.pending) { p in
                 VStack(alignment: .leading, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(p.name ?? p.slug).font(.body.weight(.semibold)).foregroundStyle(Theme.textPrimary)
-                        Text(pendingSubtitle(p)).font(.caption).foregroundStyle(Theme.textSecondary)
+                    HStack(spacing: 8) {
+                        StatusDot(label: "Suggested", color: Theme.accent, inline: true)
+                        Text(p.name ?? p.slug).font(.body.weight(.semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
                     }
+                    Text(suggestedSubtitle(p)).font(.caption).foregroundStyle(Theme.textSecondary).lineLimit(2)
                     HStack(spacing: 10) {
                         requestButton("Approve", icon: "checkmark", tint: Theme.success, key: p.slug) {
                             ["action": "approve", "slug": p.slug]
                         }
-                        requestButton("Reject", icon: "xmark", tint: Theme.textSecondary, key: p.slug) {
+                        if let prompt = p.prompt, !prompt.isEmpty {
+                            Button {
+                                openChat(prompt: prompt, autoSend: true)
+                            } label: {
+                                Label("Chat", systemImage: "bubble.left")
+                                    .font(.footnote.weight(.medium))
+                                    .padding(.horizontal, 12).padding(.vertical, 7)
+                                    .background(Theme.accent.opacity(0.14), in: Capsule())
+                                    .foregroundStyle(Theme.accent)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        requestButton("Dismiss", icon: "xmark", tint: Theme.textSecondary, key: p.slug) {
                             ["action": "reject", "slug": p.slug]
                         }
                     }
                 }
                 .padding(.vertical, 2)
             }
-        } header: {
-            Text("Pending rules")
-        } footer: {
-            Text("Rule proposals waiting to be armed. Approving adds the flow; rejecting discards it.")
         }
+    }
+
+    private func suggestedSubtitle(_ p: FlowsModel.PendingRule) -> String {
+        var parts: [String] = []
+        if !p.matchFrom.isEmpty { parts.append("from " + p.matchFrom.joined(separator: ", ")) }
+        else if let from = p.from, !from.isEmpty { parts.append(from) }
+        if !p.matchSubject.isEmpty { parts.append("subj: " + p.matchSubject.joined(separator: ", ")) }
+        if let sec = p.secret, !sec.isEmpty { parts.append("unlock: " + sec) }
+        else if !p.steps.isEmpty { parts.append(p.steps.joined(separator: " → ")) }
+        return parts.joined(separator: " · ")
     }
 
     /// Meetings the engine saw in the mail, read-only: drafts and approved
@@ -576,6 +701,17 @@ struct FlowsView: View {
                 Text("No automations found").font(.headline).foregroundStyle(Theme.textPrimary)
                 Text("Connect a machine that runs the mail agent in Settings, then pull to refresh.")
                     .font(.footnote).foregroundStyle(Theme.textSecondary).multilineTextAlignment(.center)
+                NavigationLink {
+                    WorkflowOnboardingView()
+                } label: {
+                    Label("Setup checklist", systemImage: "checklist")
+                        .font(.footnote.weight(.semibold))
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(Theme.accent.opacity(0.16), in: Capsule())
+                        .foregroundStyle(Theme.accent)
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 4)
             }
             .frame(maxWidth: .infinity).padding(.vertical, 48)
             .listRowBackground(Color.clear).listRowSeparator(.hidden)

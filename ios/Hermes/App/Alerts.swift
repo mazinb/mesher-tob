@@ -287,11 +287,14 @@ final class PushRouter: NSObject, UNUserNotificationCenterDelegate {
                                             withCompletionHandler completionHandler: @escaping () -> Void) {
         let info = response.notification.request.content.userInfo
         let focus = PlanFocus(userInfo: info, approve: response.actionIdentifier == PushService.approveAction)
+        let chatPrompt = ChatPromptFocus(userInfo: info)
         let event = AlertEntry(info)
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
                 if let focus {
                     PushService.shared.pendingFocus = focus
+                } else if let chatPrompt {
+                    PushService.shared.pendingPrompt = chatPrompt
                 } else if let event {
                     _ = self.accept(event); self.target = event
                 }
@@ -303,10 +306,11 @@ final class PushRouter: NSObject, UNUserNotificationCenterDelegate {
                                             withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         let info = notification.request.content.userInfo
         let isPlan = PlanFocus(userInfo: info, approve: false) != nil
+        let isChatPrompt = ChatPromptFocus(userInfo: info) != nil
         let event = AlertEntry(info)
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
-                if isPlan {
+                if isPlan || isChatPrompt {
                     completionHandler([.banner, .list, .sound])
                 } else if let event, let m = self.accept(event), m.alerts.allows(event.kind) {
                     completionHandler([.banner, .sound])

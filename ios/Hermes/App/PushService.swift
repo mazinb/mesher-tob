@@ -20,6 +20,7 @@ final class PushService {
     private(set) var token: String? = UserDefaults.standard.string(forKey: "push.token")
     private(set) var lastError: String?
     var pendingFocus: PlanFocus?
+    var pendingPrompt: ChatPromptFocus?
 
     var isOn: Bool { enabled && (status == .authorized || status == .provisional || status == .ephemeral) }
 
@@ -145,6 +146,39 @@ struct PlanFocus: Equatable {
 
     func matches(_ artifactPath: String) -> Bool {
         artifactPath == path || (artifactPath as NSString).lastPathComponent == plan + ".md"
+    }
+}
+
+
+struct ChatPromptFocus: Equatable {
+    let id = UUID()
+    var machineID: UUID?
+    var profile: String
+    var title: String
+    var prompt: String
+    var autoSend: Bool
+    var captureID: String
+
+    init?(userInfo: [AnyHashable: Any]) {
+        guard let h = userInfo["hermes"] as? [String: Any],
+              (h["kind"] as? String) == "chat_prompt",
+              let prompt = h["prompt"] as? String, !prompt.isEmpty else { return nil }
+        machineID = (h["machine"] as? String).flatMap(UUID.init(uuidString:))
+        profile = h["profile"] as? String ?? ""
+        title = h["title"] as? String ?? ""
+        self.prompt = prompt
+        autoSend = (h["auto_send"] as? Bool) ?? true
+        captureID = h["capture_id"] as? String ?? ""
+    }
+
+    @MainActor func targetBot(in store: AppStore) -> Bot? {
+        let machine = machineID.flatMap { store.machine($0) }
+            ?? store.machines.first(where: \.isConnected)
+            ?? store.machines.first
+        guard let machine else { return nil }
+        return machine.bot(named: profile)
+            ?? machine.bots.first(where: \.isDefault)
+            ?? machine.bots.first
     }
 }
 

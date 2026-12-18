@@ -80,15 +80,24 @@ def extract_forwarded(item):
                 re.match(r"^-+\s*forwarded", low):
             start = i
             break
-    if start is None:
-        return None
     hdr = {}
-    for line in lines[start + 1:start + 12]:
-        m = _HDR_RE.match(line)
-        if m:
-            hdr[m.group(1).lower()] = m.group(2).strip()
-        elif hdr and not line.strip():
-            break
+    if start is not None:
+        for line in lines[start + 1:start + 12]:
+            m = _HDR_RE.match(line)
+            if m:
+                hdr[m.group(1).lower()] = m.group(2).strip()
+            elif hdr and not line.strip():
+                break
+    elif re.match(r"^\s*(fwd?|tr)\s*:", str(item.get("subject") or ""), re.IGNORECASE):
+        # Fallback for forwards without a standard banner (e.g. Apple Mail / inline headers)
+        for line in lines[:25]:
+            m = _HDR_RE.match(line)
+            if m:
+                hdr[m.group(1).lower()] = m.group(2).strip()
+            elif hdr and not line.strip():
+                break
+        if "from" not in hdr:
+            hdr = {}
     if not (hdr.get("from") or hdr.get("subject")):
         return None
     return hdr
@@ -167,6 +176,34 @@ def poll(dry_run=False, flows_path=trigger.DEFAULT_FLOWS, limit=20,
     ok_ids = {r["message_id"] for r in runs}
     matched_ids = set(matched)
     now = runlog.now()
+    # If an enabled flow matched a message but failed (e.g. unlock step missing/wrong secret),
+    # surface it in capture_pending + push notification so Mazin can enter it in chat.
+    failed_ids = matched_ids - ok_ids
+    if failed_ids:
+        try:
+            import capture as _capture
+            items_by_id = {}
+            for m in msgs:
+                items_by_id.setdefault(str(m.get("id") or ""), m)
+            runs_map = engine_state.get("runs") or {}
+            for rmid in sorted(failed_ids):
+                item = items_by_id.get(rmid)
+                if not item or not rules_email.allowlisted(item.get("from")):
+                    continue
+                atts = (reads.get(rmid) or {}).get("attachments") or item.get("attachments") or []
+                for fl in flows:
+                    unlock_step = next((s for s in fl.get("steps", []) if s.get("type") == "unlock"), None)
+                    if not unlock_step:
+                        continue
+                    rkey = engine.run_key(fl["id"], rmid)
+                    rinfo = runs_map.get(rkey)
+                    if rinfo and rinfo.get("status") != "done":
+                        _capture.record_flow_password_needed(
+                            item, fl, unlock_step["secret"], atts, dry_run=dry_run
+                        )
+                        break
+        except Exception:
+            pass
     for mid in sorted({m["id"] for m in msgs}):
         if mid in ok_ids or mid not in matched_ids:
             # completed, or matched no flow: seen (no endless re-match);

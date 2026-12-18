@@ -227,17 +227,12 @@ struct RootView: View {
             .onChange(of: chatsPath) { old, new in pathChanged(old, new, visible: tab == .chats) }
             .onChange(of: tab) { _, newTab in tabChanged(newTab) }
             .task(id: push.pendingFocus?.id) { await openPushFocus() }
+            .task(id: push.pendingPrompt?.id) { await openPushPrompt() }
             .onReceive(NotificationCenter.default.publisher(for: .openHermesPrompt)) { note in
                 guard let bot = note.userInfo?["bot"] as? Bot,
                       let prompt = note.userInfo?["prompt"] as? String else { return }
-                showSettings = false
-                drawer = false; hub = nil
-                tab = .bots
-                botsPath = [.bot(bot)]
-                store.openBotChat(bot)
-                if let c = store.chat, c.bot.id == bot.id {
-                    c.draft = prompt
-                }
+                let autoSend = (note.userInfo?["autoSend"] as? Bool) ?? false
+                Task { await launchChatPrompt(bot: bot, prompt: prompt, autoSend: autoSend) }
             }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { Task { await store.wakeAll(); await PushService.shared.refresh() } }
@@ -279,6 +274,40 @@ struct RootView: View {
         reopen(route)
         try? await Task.sleep(for: .milliseconds(300))
         store.chat?.applyPushFocus()
+    }
+
+    private func openPushPrompt() async {
+        guard let focus = push.pendingPrompt else { return }
+        var bot = focus.targetBot(in: store)
+        for _ in 0..<40 where bot == nil || !(store.machines.contains { $0.isConnected }) {
+            try? await Task.sleep(for: .milliseconds(500))
+            guard push.pendingPrompt?.id == focus.id else { return }
+            bot = focus.targetBot(in: store)
+        }
+        guard let bot else { return }
+        push.pendingPrompt = nil
+        await launchChatPrompt(bot: bot, prompt: focus.prompt, autoSend: focus.autoSend)
+    }
+
+    private func launchChatPrompt(bot: Bot, prompt: String, autoSend: Bool) async {
+        drawer = false; device = nil; adding = false; hub = nil
+        showSettings = false; showCapabilities = false; notificationInbox = false
+        tab = .bots
+        let route: ChatRoute = .bot(bot)
+        if botsPath != [route] { botsPath = [route] }
+        store.openBotChat(bot)
+        if autoSend {
+            for _ in 0..<15 {
+                if let c = store.chat, c.bot.id == bot.id, c.gateway != nil {
+                    await c.send(prompt)
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+        }
+        if let c = store.chat, c.bot.id == bot.id {
+            c.draft = prompt
+        }
     }
 
     private var botsTab: some View {
