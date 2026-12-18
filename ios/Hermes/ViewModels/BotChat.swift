@@ -396,7 +396,7 @@ final class BotChat: Identifiable {
         // Handoff context (flow editor) travels with the message body as JSON -
         // the visible prefill stays a single human line plus the card.
         if let ctx = flowContext {
-            text += "\n\nFlow config (JSON):\n\(ctx.jsonPayload)"
+            text += "\n\n\(ctx.payloadLabel):\n\(ctx.jsonPayload)"
             flowContext = nil
         }
         guard !text.isEmpty || !attachments.isEmpty, gateway != nil else { return }

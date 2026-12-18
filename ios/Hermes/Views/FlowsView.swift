@@ -104,6 +104,16 @@ final class FlowsModel {
         let outcome: String
     }
 
+    /// One trail row under a meeting: the invite that started it and each
+    /// engine run whose mail touched it (icon + one line; detail on tap).
+    struct MeetingTrailEntry: Identifiable, Equatable {
+        let id: String
+        let icon: String
+        let label: String
+        let detail: String
+        let ts: String
+    }
+
     /// One reusable prompt-action, from the snapshot's `actions` list.
     struct ActionItem: Identifiable, Equatable {
         let slug: String
@@ -153,6 +163,8 @@ final class FlowsModel {
     private(set) var meetings: [Meeting] = []
     /// meeting id -> last engine run that named it
     private(set) var meetingRuns: [String: MeetingRun] = [:]
+    /// meeting id -> mail/activity trail, oldest first
+    private(set) var meetingTrail: [String: [MeetingTrailEntry]] = [:]
     private(set) var generated: String?
     private(set) var loading = false
     private(set) var error: String?
@@ -232,6 +244,7 @@ final class FlowsModel {
             storage = nil
             meetings = []
             meetingRuns = [:]
+            meetingTrail = [:]
             generated = nil
             if self.error == nil { self.error = "No connected machine has the mail automations." }
         }
@@ -242,6 +255,7 @@ final class FlowsModel {
     private func loadMeetings(machine m: Machine, profile: String, base: String) async {
         meetings = []
         meetingRuns = [:]
+        meetingTrail = [:]
         do {
             let file = try await m.readText(path: Self.meetingsPath(base), profile: profile)
             let doc = (try? JSONSerialization.jsonObject(with: Data(file.text.utf8))) as? [String: Any]
@@ -263,28 +277,73 @@ final class FlowsModel {
         }
         // Tie runs to meetings: a `meeting` run whose trigger message is the
         // meeting's source message, or whose actions name it (draft-created:<id>).
+        // The same scan builds each meeting's trail: the invite (its source mail,
+        // the meeting id) plus every run whose trigger mail or actions touch it.
         do {
             let file = try await m.readText(path: Self.runsPath(base), profile: profile)
             guard !file.binary else { return }
+            let ids = Set(meetings.map(\.id))
+            var n = 0
             for line in file.text.split(separator: "\n").reversed() {
-                guard let d = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
-                      d["workflow"] as? String == "meeting" else { continue }
+                guard let d = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { continue }
+                let wf = d["workflow"] as? String ?? ""
                 let triggers = (d["trigger_message_ids"] as? [Any])?.compactMap { $0 as? String } ?? []
                 let actions = (d["actions"] as? [Any])?.compactMap { $0 as? String } ?? []
-                let run = MeetingRun(ts: d["ts"] as? String ?? "",
+                let ts = d["ts"] as? String ?? ""
+                let run = MeetingRun(ts: ts,
                                      outcome: d["outcome"] as? String ?? "")
-                for id in triggers where meetings.contains(where: { $0.id == id }) {
-                    if meetingRuns[id] == nil { meetingRuns[id] = run }
-                }
+                var touched = Set(triggers).intersection(ids)
                 for a in actions {
-                    for id in meetings.map({ $0.id }) where a.contains(id) {
-                        if meetingRuns[id] == nil { meetingRuns[id] = run }
-                    }
+                    touched.formUnion(ids.filter { a.contains($0) })
                 }
+                guard !touched.isEmpty else { continue }
+                if wf == "meeting" {
+                    for id in touched where meetingRuns[id] == nil { meetingRuns[id] = run }
+                }
+                let entry = MeetingTrailEntry(id: "t\(n)",
+                                              icon: Self.trailIcon(wf),
+                                              label: Self.trailLabel(wf, actions),
+                                              detail: actions.joined(separator: "\n"),
+                                              ts: ts)
+                n += 1
+                for id in touched {
+                    meetingTrail[id, default: []].append(entry)
+                }
+            }
+            // The scan ran newest-first; flip each trail to chronological and
+            // keep only the most recent window, headed by the invite row.
+            for (id, trail) in meetingTrail {
+                let trimmed = trail.reversed().suffix(9)
+                let invite = MeetingTrailEntry(id: "invite",
+                                               icon: "calendar.badge.plus",
+                                               label: "Invite received",
+                                               detail: "source mail \(id)",
+                                               ts: meetings.first(where: { $0.id == id })?.start ?? "")
+                meetingTrail[id] = [invite] + Array(trimmed)
             }
         } catch {
             // run log unavailable; the list still stands without run ties
         }
+    }
+
+    private static func trailIcon(_ workflow: String) -> String {
+        switch workflow {
+        case "meeting": return "calendar"
+        case "capture": return "doc.text"
+        case "router": return "arrow.triangle.turn.up.right.diamond"
+        case "console": return "gearshape"
+        default: return "envelope"
+        }
+    }
+
+    /// One line, no log-speak: the run's first informative action, prefixes stripped.
+    private static func trailLabel(_ workflow: String, _ actions: [String]) -> String {
+        var s = actions.first { !$0.isEmpty } ?? ""
+        for p in ["step0 notify: ok ", "step0 notify: ", "draft-created:", "approved:", "payload-emitted:"] {
+            if s.hasPrefix(p) { s = String(s.dropFirst(p.count)); break }
+        }
+        s = s.replacingOccurrences(of: "draft-created:", with: "draft created ")
+        return s.isEmpty ? workflow : s
     }
 
     /// Best-effort read of `console/storage.json`, rewritten beside the
@@ -572,6 +631,11 @@ struct FlowsView: View {
     @State private var model = FlowsModel()
     @State private var describeText = ""
     @State private var busySlug: String?
+    /// Capture id while its vault handoff is in flight: the button's loading
+    /// state, and the double-tap guard (one tap = one message).
+    @State private var vaultBusyID: String?
+    /// Trail row currently expanded (meeting history).
+    @State private var expandedMeetingTrail: String?
     /// Screenshot harness (DEBUG): `-StartScreen flowDetail -FlowID <slug>` covers the list
     /// with that flow's detail screen once the snapshot loads, so headless simulator runs can
     /// capture rule detail + execution traces without UI automation.
@@ -782,13 +846,21 @@ struct FlowsView: View {
                         Button {
                             enterPasswordWithHermes(c)
                         } label: {
-                            Label("Enter password", systemImage: "lock.open")
-                                .font(.footnote.weight(.medium))
-                                .padding(.horizontal, 12).padding(.vertical, 7)
-                                .background(Color.accentColor.opacity(0.16), in: Capsule())
-                                .foregroundStyle(Color.accentColor)
+                            HStack(spacing: 5) {
+                                if vaultBusyID == c.id {
+                                    ProgressView().tint(Color.accentColor).scaleEffect(0.7)
+                                } else {
+                                    Image(systemName: "lock.open")
+                                }
+                                Text("Enter password")
+                            }
+                            .font(.footnote.weight(.medium))
+                            .padding(.horizontal, 12).padding(.vertical, 7)
+                            .background(Color.accentColor.opacity(0.16), in: Capsule())
+                            .foregroundStyle(Color.accentColor)
                         }
                         .buttonStyle(.plain)
+                        .disabled(vaultBusyID != nil)
                         requestButton("Dismiss", icon: "xmark", tint: Theme.textSecondary, key: "cap-" + c.id) {
                             ["action": "dismiss-capture", "id": c.id]
                         }
@@ -817,25 +889,55 @@ struct FlowsView: View {
         openChat(prompt, bot: bot)
     }
 
-    /// Password entry is a dedicated Hermes chat, exactly like Edit/+ - the chat
-    /// IS the editor. The vault (`pdf-passwords` section) is Hermes's to read and
-    /// write; if it is unreachable it says so in chat, so the app keeps no error
-    /// state here. Flow/document context rides along when the tap came from one.
+    /// Password entry is a dedicated Hermes chat - the chat IS the editor. The
+    /// vault (`pdf-passwords` section) is Hermes's to read and write; if it is
+    /// unreachable it says so in chat, so the app keeps no error state here.
+    /// The handoff always starts a NEW session with the default bot and
+    /// auto-sends ONE visible line; the full instructions + context (flow,
+    /// document, sender, encrypted names, suggested name) travel as the handoff
+    /// card's hidden JSON - the same mechanism as the flow-editor brief - so the
+    /// user never sees the wall of text. `vaultBusyID` is the loading state and
+    /// the double-tap guard: one tap, one message.
     private func enterPasswordWithHermes(_ c: FlowsModel.PendingCapture) {
-        guard let bot = defaultBot else { return }
-        var prompt = """
-        Vault: add a PDF password. Section pdf-passwords. Ask me for the document name and password (one question at a time), save the entry, and confirm in one line. I may also ask questions about existing entries - answer from the vault, masked. If the vault is unreachable, say so in one line instead.
-        """
-        var ctx: [String] = []
+        guard let bot = defaultBot, vaultBusyID == nil else { return }
+        vaultBusyID = c.id
+        Haptics.tap()
+        let line = "Add a password for \(c.origSubject)."
+        var payload: [String: String] = [
+            "task": "Add a password to the vault (section pdf-passwords) for the document below; the password may already be in suggested_name. Otherwise ask me for it (one question at a time), save the entry, and confirm in one line. I may also ask about existing entries - answer from the vault, masked. If the vault is unreachable, say so in one line.",
+            "document": c.origSubject,
+        ]
         if let fid = c.flowID, let f = model.flows.first(where: { $0.id == fid }) {
-            ctx.append("flow \(f.name) (`\(f.id)`)")
+            payload["flow"] = "\(f.name) (`\(f.id)`)"
         }
-        if !c.origSubject.isEmpty { ctx.append("document \"\(c.origSubject)\"") }
-        if !c.origFrom.isEmpty { ctx.append("from \(c.origFrom)") }
-        if !c.encNames.isEmpty { ctx.append("encrypted: \(c.encNames.joined(separator: ", "))") }
-        if !c.secret.isEmpty { ctx.append("suggested name: \(c.secret)") }
-        if !ctx.isEmpty { prompt += "\nContext: \(ctx.joined(separator: "; "))." }
-        openChat(prompt, bot: bot)
+        if !c.origFrom.isEmpty { payload["from"] = c.origFrom }
+        if !c.encNames.isEmpty { payload["encrypted"] = c.encNames.joined(separator: ", ") }
+        if !c.secret.isEmpty { payload["suggested_name"] = c.secret }
+        let card = FlowContextCard(vaultTitle: "Password · \(c.origSubject)", payload: payload)
+
+        Task {
+            // New session, default bot - never a resume of an older thread.
+            store.openBotChat(bot, sessionID: nil, side: true, fresh: true)
+            openRoute(.side(bot, sessionID: nil, title: "New chat"))
+            var sent = false
+            for _ in 0..<20 {
+                if let chat = store.chat, chat.bot.id == bot.id, chat.isSideChat,
+                   store.machine(bot.machineID)?.isConnected == true {
+                    chat.flowContext = card
+                    await chat.send(line)
+                    sent = true
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            if !sent, let chat = store.chat, chat.bot.id == bot.id {
+                // Machine still connecting: leave the one-liner + card staged,
+                // one tap on Send finishes the handoff.
+                chat.flowContext = card
+                chat.draft = line
+            }
+            vaultBusyID = nil
+        }
     }
 
     /// Shared chat handoff: open the bot's chat with `prompt` pre-filled in the
@@ -1009,6 +1111,33 @@ struct FlowsView: View {
             Text(meetingSubtitle(m)).font(.caption).foregroundStyle(Theme.textSecondary)
             if let run = model.meetingRuns[m.id] {
                 Text("Last run \(meetingRunLine(run))").font(.caption2).foregroundStyle(Theme.textTertiary)
+            }
+            if let trail = model.meetingTrail[m.id], !trail.isEmpty {
+                ForEach(trail) { e in
+                    Button {
+                        expandedMeetingTrail = expandedMeetingTrail == e.id ? nil : e.id
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: e.icon)
+                                .font(.caption2).foregroundStyle(Theme.textTertiary)
+                                .frame(width: 14)
+                            Text(e.label).font(.caption2).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                            Spacer(minLength: 8)
+                            if let d = FlowsModel.date(e.ts) {
+                                Text(d.formatted(.dateTime.day().month(.abbreviated).hour().minute()))
+                                    .font(.caption2).foregroundStyle(Theme.textTertiary)
+                            }
+                        }
+                        .padding(.leading, 13)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(e.detail.isEmpty)
+                    if expandedMeetingTrail == e.id, !e.detail.isEmpty {
+                        Text(e.detail).font(.caption2).foregroundStyle(Theme.textTertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.leading, 33)
+                    }
+                }
             }
         }
         .padding(.vertical, 2)

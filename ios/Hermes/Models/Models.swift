@@ -599,6 +599,12 @@ struct PendingAttachment: Identifiable, Hashable {
 /// the composer - name, step chips, mailboxes, enabled state - while the raw JSON
 /// only rides with the sent message, never in the visible prefill.
 struct FlowContextCard: Hashable {
+    /// What the handoff carries: a flow config (flow editor) or a vault brief
+    /// (password entry). Only the JSON payload and the chip's dressing differ;
+    /// the transport is the same - hidden metadata on the next sent message.
+    enum Kind: Hashable { case flow, vault }
+
+    let kind: Kind
     let slug: String
     let name: String
     let steps: [String]
@@ -607,13 +613,54 @@ struct FlowContextCard: Hashable {
     let watch: String?
     let reply: String?
     let enabled: Bool
+    /// Vault brief (kind == .vault): instructions + flow/document/sender/
+    /// encrypted-filename/suggested-name. Never rendered - it rides the message.
+    var vault: [String: String] = [:]
 
-    var filename: String { slug.isEmpty ? "context.json" : "\(slug)-config.json" }
+    init(slug: String, name: String, steps: [String], stepsRaw: String = "[]",
+         watch: String?, reply: String?, enabled: Bool) {
+        kind = .flow
+        self.slug = slug
+        self.name = name
+        self.steps = steps
+        self.stepsRaw = stepsRaw
+        self.watch = watch
+        self.reply = reply
+        self.enabled = enabled
+    }
+
+    /// The vault handoff card: `title` is the one human line the chip shows;
+    /// everything else travels invisibly in `jsonPayload`.
+    init(vaultTitle: String, payload: [String: String]) {
+        kind = .vault
+        slug = ""
+        name = vaultTitle
+        steps = []
+        watch = nil
+        reply = nil
+        enabled = true
+        vault = payload
+    }
+
+    var filename: String {
+        if kind == .vault { return "context.json" }
+        return slug.isEmpty ? "context.json" : "\(slug)-config.json"
+    }
+
+    /// Label above the JSON block that rides with the sent message.
+    var payloadLabel: String { kind == .vault ? "Context (JSON)" : "Flow config (JSON)" }
 
     /// The machine-readable half: same shape the old inline prefill carried.
     var jsonPayload: String {
-        var doc: [String: Any] = ["watch_mailbox": watch ?? "", "reply_mailbox": reply ?? ""]
-        if let raw = try? JSONSerialization.jsonObject(with: Data(stepsRaw.utf8)) { doc["steps"] = raw }
+        let doc: [String: Any]
+        switch kind {
+        case .flow:
+            var d: [String: Any] = ["watch_mailbox": watch ?? "", "reply_mailbox": reply ?? ""]
+            if let raw = try? JSONSerialization.jsonObject(with: Data(stepsRaw.utf8)) { d["steps"] = raw }
+            doc = d
+        case .vault:
+            doc = Dictionary(uniqueKeysWithValues: vault.map { ($0.key, $0.value) })
+        }
         let data = try? JSONSerialization.data(withJSONObject: doc, options: [.prettyPrinted, .sortedKeys])
         return String(data: data ?? Data("{}".utf8), encoding: .utf8) ?? "{}"
     }

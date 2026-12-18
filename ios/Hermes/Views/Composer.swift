@@ -288,22 +288,27 @@ private struct FlowContextChip: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
-                Image(systemName: "flowchart").font(.caption).foregroundStyle(Color.accentColor)
+                Image(systemName: card.kind == .vault ? "lock.open" : "flowchart")
+                    .font(.caption).foregroundStyle(Color.accentColor)
                 Text(card.name).font(.footnote.weight(.semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
                 Spacer(minLength: 8)
-                Text(card.enabled ? "On" : "Off")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(card.enabled ? Theme.success : Theme.textTertiary)
+                if card.kind == .flow {
+                    Text(card.enabled ? "On" : "Off")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(card.enabled ? Theme.success : Theme.textTertiary)
+                }
                 Button(action: onRemove) {
                     Image(systemName: "xmark").font(.caption2.weight(.bold))
                 }
                 .foregroundStyle(Theme.textSecondary)
-                .accessibilityLabel("Remove flow context")
+                .accessibilityLabel("Remove context")
             }
-            if !card.steps.isEmpty {
-                FlowLayoutCompat(items: card.steps)
+            if card.kind == .flow {
+                if !card.steps.isEmpty {
+                    FlowLayoutCompat(items: card.steps)
+                }
+                Text(subtitle).font(.caption2).foregroundStyle(Theme.textSecondary).lineLimit(1)
             }
-            Text(subtitle).font(.caption2).foregroundStyle(Theme.textSecondary).lineLimit(1)
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)

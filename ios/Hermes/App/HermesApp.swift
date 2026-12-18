@@ -272,6 +272,12 @@ struct RootView: View {
         NavigationStack {
             FlowsView(showSettings: $showSettings, menu: menu)
         }
+        // Chat handoffs from the flows tab land on the bots stack (the only
+        // one with chat destinations).
+        .environment(\.openChatRoute, { route in
+            tab = .bots
+            if botsPath != [route] { botsPath = [route] }
+        })
     }
 
     private func openPushFocus() async {

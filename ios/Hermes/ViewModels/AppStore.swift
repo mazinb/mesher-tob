@@ -149,9 +149,11 @@ final class AppStore {
 
     // MARK: Opening chats
 
-    func openBotChat(_ bot: Bot, sessionID: String? = nil, side: Bool = false) {
+    func openBotChat(_ bot: Bot, sessionID: String? = nil, side: Bool = false, fresh: Bool = false) {
         guard let m = machine(bot.machineID), m.isSignedIn else { return }
-        if let c = chat, c.bot.id == bot.id, c.isSideChat == side, c.requestedSessionID == sessionID {
+        // `fresh` forces a brand-new session even if this bot's side chat is
+        // already open (handoffs must never continue an old thread).
+        if !fresh, let c = chat, c.bot.id == bot.id, c.isSideChat == side, c.requestedSessionID == sessionID {
             if !c.isStreaming { Task { await c.attach() } }   // returning to it: pick up anything new
             return
         }
