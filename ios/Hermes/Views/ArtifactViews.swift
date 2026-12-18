@@ -250,12 +250,12 @@ struct ArtifactPane: View {
         }
         .modifier(FullScreenChrome(enabled: fullScreen, title: art?.name ?? "", artifacts: book.artifacts,
                                    dirty: art.map { book.isDirty($0.path) } ?? false,
-                                   trailing: { versionTrailing(art) },
                                    onDone: {
                                        if book.isSingle, let a = art, book.isDirty(a.path) { discardThenClose = true; confirmDiscard = true }
                                        else { onClose() }
                                    },
-                                   select: { book.select($0, expand: false) }))
+                                   select: { book.select($0, expand: false) },
+                                   trailing: { versionTrailing(art) }))
         .interactiveDismissDisabled(fullScreen && book.isSingle && (art.map { book.isDirty($0.path) } ?? false))
         .confirmationDialog("Discard your changes?", isPresented: $confirmDiscard, titleVisibility: .visible) {
             Button("Discard changes", role: .destructive) {

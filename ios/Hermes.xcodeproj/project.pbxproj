@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		F10AB5E0C0DE000000000002 /* FlowsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10AB5E0C0DE000000000001 /* FlowsView.swift */; };
 		C377E622952AD7B00C79E169 /* EventsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9C58AB78C779D853E2340A9 /* EventsView.swift */; };
 		AA11P35A0000000000000002 /* RuleProposalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11P35F0000000000000002 /* RuleProposalView.swift */; };
 		AA11P35A0000000000000001 /* RuleProposal.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11P35F0000000000000001 /* RuleProposal.swift */; };
@@ -54,6 +55,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		F10AB5E0C0DE000000000001 /* FlowsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlowsView.swift; sourceTree = "<group>"; };
 		F9C58AB78C779D853E2340A9 /* EventsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EventsView.swift; sourceTree = "<group>"; };
 		AA11P35F0000000000000002 /* RuleProposalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RuleProposalView.swift; sourceTree = "<group>"; };
 		AA11P35F0000000000000001 /* RuleProposal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RuleProposal.swift; sourceTree = "<group>"; };
@@ -189,6 +191,7 @@
 				F6B463227B366D1D310AF1D4 /* SettingsView.swift */,
 				C413438DA5FC6656C7199888 /* ChatsView.swift */,
 				F9C58AB78C779D853E2340A9 /* EventsView.swift */,
+				F10AB5E0C0DE000000000001 /* FlowsView.swift */,
 				A2C0ACC7A2C0ACC7A2C0ACC7 /* Accounts.swift */,
 				7B14708DBC5C8843E270AF02 /* VaultView.swift */,
 				B365742615E6D440CA922861 /* SecureEntry.swift */,
@@ -330,6 +333,7 @@
 				F987B1D0CE7AE6249771F8B1 /* SettingsView.swift in Sources */,
 				537E48139219A98255DAFA62 /* ChatsView.swift in Sources */,
 				C377E622952AD7B00C79E169 /* EventsView.swift in Sources */,
+				F10AB5E0C0DE000000000002 /* FlowsView.swift in Sources */,
 				AA11P35A0000000000000002 /* RuleProposalView.swift in Sources */,
 				AA11P35A0000000000000001 /* RuleProposal.swift in Sources */,
 				A1C0ACC7A1C0ACC7A1C0ACC7 /* Accounts.swift in Sources */,
