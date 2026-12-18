@@ -83,6 +83,7 @@ struct BotEditorView: View {
             .background(Theme.background)
             .navigationTitle(current.displayName)
             .navigationBarTitleDisplayMode(.inline)
+            .workspaceBar()
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -201,6 +202,7 @@ private struct PortraitSheet: View {
             .background(Theme.background)
             .navigationTitle("AI portrait")
             .navigationBarTitleDisplayMode(.inline)
+            .workspaceBar()
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -285,6 +287,7 @@ private struct PetPickerSheet: View {
             .background(Theme.background)
             .navigationTitle("Pick a pet")
             .navigationBarTitleDisplayMode(.inline)
+            .workspaceBar()
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Done") { dismiss() } }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -377,6 +380,7 @@ struct SkillsView: View {
         .scrollContentBackground(.hidden)
         .background(Theme.background)
         .navigationTitle("Skills")
+        .workspaceBar()
         .task { await load() }
     }
 
@@ -451,6 +455,7 @@ struct MemoryView: View {
         .padding(.vertical)
         .background(Theme.background)
         .navigationTitle("Memory")
+        .workspaceBar()
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { Task { await save() } } label: {

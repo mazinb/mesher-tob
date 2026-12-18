@@ -11,7 +11,6 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
-import android.util.Log as ALog
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,21 +27,6 @@ object AppContext {
     var activity: Activity?
         get() = activityRef?.get()
         set(v) { activityRef = v?.let { WeakReference(it) } }
-}
-
-/** Diagnostics in Logcat (tag "Hermes"). Message bodies are trimmed; tokens are never logged. */
-object Log {
-    fun rpc(s: String) = ALog.d("Hermes.rpc", s)
-    fun chat(s: String) = ALog.d("Hermes.chat", s)
-    fun brief(any: Any?): String {
-        var text = when (any) {
-            is kotlinx.serialization.json.JsonElement -> any.toString()
-            null -> "null"
-            else -> toJson(any).toString()
-        }
-        text = text.replace(Regex("\"(content_base64|data|token|access_token|refresh_token|api_key|value)\":\"[^\"]*\""), "\"$1\":\"…\"")
-        return if (text.length > 300) text.take(300) + "…" else text
-    }
 }
 
 object Haptics {

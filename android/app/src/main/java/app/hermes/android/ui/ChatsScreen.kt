@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -53,7 +54,7 @@ import java.util.Calendar
 /** The Chats tab: every ordinary conversation across all machines and bots, newest first. */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-fun ChatsScreen() {
+fun ChatsScreen(openMenu: () -> Unit) {
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
@@ -69,20 +70,18 @@ fun ChatsScreen() {
     val connectedCount = AppStore.machines.count { it.isConnected }
     LaunchedEffect(AppStore.allBots.size, connectedCount) { load() }
 
-    val items = AppStore.machines.flatMap { it.cachedChats }.sortedByDescending { it.date }
+    val items = AppStore.machines.filter { it.isSignedIn }.flatMap { it.cachedChats }.sortedByDescending { it.date }
     val q = query.trim()
     val filtered = if (q.isEmpty()) items else items.filter {
         it.title.contains(q, true) || it.preview.contains(q, true) || it.bot.displayName.contains(q, true)
     }
     val sections = remember(filtered) { bucket(filtered) }
 
-    Column(Modifier.fillMaxSize()) {
-        TopBar("Chats", actions = {
-            IconButton({ Nav.push("settings") { SettingsScreen() } }) { Icon(Icons.Default.Settings, "Settings", tint = Theme.textPrimary) }
+    Column(Modifier.fillMaxSize().imePadding(),horizontalAlignment=Alignment.CenterHorizontally) {
+        TopBar("Chats", titleContent={ MenuTitle("Chats",openMenu) }, actions = {
             IconButton({ newChat() }, enabled = AppStore.allBots.isNotEmpty()) { Icon(Icons.Default.Edit, "New chat", tint = Theme.textPrimary) }
         })
-        SearchBar(query, { query = it }, "Search chats")
-        PullToRefreshBox(isRefreshing = loading && items.isNotEmpty(), onRefresh = { scope.launch { load() } }, modifier = Modifier.fillMaxSize()) {
+        PullToRefreshBox(isRefreshing = loading && items.isNotEmpty(), onRefresh = { scope.launch { load() } }, modifier = Modifier.weight(1f).fillMaxWidth()) {
             LazyColumn(Modifier.fillMaxSize()) {
                 if (items.isEmpty() && !loading) item {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 60.dp),
@@ -96,6 +95,9 @@ fun ChatsScreen() {
                     }
                 }
                 if (items.isEmpty() && loading) item { Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) { Spinner(24.dp) } }
+                if (items.isNotEmpty() && filtered.isEmpty()) item {
+                    Text("No matches",Modifier.padding(24.dp),color=Theme.textSecondary)
+                }
                 for ((title, rows) in sections) {
                     item(key = "h-$title") {
                         Text(title, color = Theme.textTertiary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
@@ -111,6 +113,7 @@ fun ChatsScreen() {
                 item { Spacer(Modifier.padding(24.dp)) }
             }
         }
+        HomeDock(query,{ query=it },Nav.Tab.CHATS,"Search chats")
     }
 
     confirmDelete?.let { item ->
@@ -150,7 +153,7 @@ private fun bucket(items: List<ChatListItem>): List<Pair<String, List<ChatListIt
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatListRow(item: ChatListItem, showMachine: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
+fun ChatListRow(item: ChatListItem, showMachine: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongClick).padding(horizontal = 16.dp, vertical = 10.dp)) {
         BotAvatar(item.bot, 36.dp)
         Spacer(Modifier.width(12.dp))

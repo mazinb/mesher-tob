@@ -35,15 +35,25 @@ hermes webapp --no-open
 
 Whoever signs in can run commands on that machine, so only connect machines you own.
 
+Bare addresses use HTTPS on port 9120, or port 443 for Tailscale names. Use HTTPS whenever possible. Plain HTTP can expose a token that controls the machine. Older HTTP entries require approval and sign-in again. The gateway still expects a token in the WebSocket URL, so configure proxies to omit query strings from access logs.
+
+## Artifacts and browsing
+
+Both apps preview and edit Markdown and sandbox HTML artifacts. Both in-app browsers can keep logins across launches. In a bot chat, use the menu to open the browser or enable **Let Hermes control**. Each proposed action and each batch of results requires your approval. Use Settings to clear browsing data. With control enabled, review each proposed action before choosing **Allow once**. Page content may go to your machine and its model providers. Avoid sensitive pages. Other clients may display the browser protocol note.
+
 ## Building
 
 **iOS:** open `ios/Hermes.xcodeproj` in Xcode 16 or later, set your own team under *Signing & Capabilities* and change the bundle identifier, then run. There are no third-party dependencies.
 
 **Android:** open `android/` in Android Studio, let Gradle sync, then run. Or from a terminal: `cd android && ./gradlew assembleDebug`.
 
+For Android release builds, set MESHER_KEYSTORE to an absolute keystore path and supply MESHER_STORE_PASSWORD, MESHER_KEY_ALIAS and MESHER_KEY_PASSWORD through the build environment. Run `./gradlew :app:assembleRelease -PmesherVersionCode=NUMBER` with a higher integer for each release. Without a keystore, release APKs are unsigned. Existing debug-signed installs may require uninstalling first, which clears their data.
+
+The mobile workflow runs the Android tests, both Android build variants, Swift model tests and an unsigned iOS simulator build. Run `python3 tests/mobile_checks.py` from the repository root for the portable checks.
+
 ## Privacy
 
-The apps talk only to the Hermes machines you add. They contain no analytics or tracking. See the [privacy policy](https://chishiki37.github.io/mesher-tob/).
+Chats go to the machines you add. Browsing contacts the sites you open. They contain no analytics or tracking. See the [privacy policy](https://chishiki37.github.io/mesher-tob/).
 
 ## Repository layout
 

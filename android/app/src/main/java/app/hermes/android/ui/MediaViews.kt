@@ -1,7 +1,6 @@
 package app.hermes.android.ui
 
 import android.content.Intent
-import android.graphics.BitmapFactory
 import android.webkit.MimeTypeMap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -131,7 +130,7 @@ private fun InlineImage(path: String, source: MediaSource) {
         if (image != null) return@LaunchedEffect
         image = try {
             val bytes = source.data(path)
-            withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }
+            withContext(Dispatchers.Default) { app.hermes.android.core.decodeSampled(bytes, 2048)?.asImageBitmap() }
         } catch (_: Exception) { null }
         failed = image == null
     }

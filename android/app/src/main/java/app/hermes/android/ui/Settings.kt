@@ -37,15 +37,20 @@ import app.hermes.android.core.Haptics
 import app.hermes.android.core.ServerSettings
 import app.hermes.android.core.openUrl
 import app.hermes.android.net.SignInCancelled
+import app.hermes.android.vm.pulseDefault
 import app.hermes.android.vm.AppStore
 import app.hermes.android.vm.Machine
 import app.hermes.android.vm.MachineStatus
 import app.hermes.android.vm.Voice
 import app.hermes.android.vm.modelCatalog
 import kotlinx.coroutines.launch
+import app.hermes.android.core.AppLock
 
 @Composable
 fun SettingsScreen() {
+    val lockScope = rememberCoroutineScope()
+    var checking by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { if (!AppStore.hasMachines) Nav.push("add-machine") { AddMachineScreen() } }
     OverlayScreen("Settings", closeIsBack = false) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -72,6 +77,13 @@ fun SettingsScreen() {
                 }
                 FormRow("Add a machine", icon = Icons.Default.Add, onClick = { Nav.push("add-machine") { AddMachineScreen() } })
             }
+            FormSection("Daily briefing") {
+                for (m in AppStore.machines.filter { it.isSignedIn }) {
+                    val bot = m.pulseDefault ?: m.bots.firstOrNull() ?: continue
+                    FormRow(m.label,value=m.alerts.pulse.profiles[bot.name]?.time ?: "07:30",chevron=true,
+                        onClick={ showHub("Daily briefing",bot.id) })
+                }
+            }
             FormSection("Appearance") {
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(12.dp)) {
                     val modes = listOf("system" to "System", "light" to "Light", "dark" to "Dark")
@@ -83,11 +95,24 @@ fun SettingsScreen() {
                     }
                 }
             }
+            FormSection("Privacy") {
+                FormToggle("Lock app", AppLock.enabled, "Require device authentication when opening the app or returning from the background.") { value ->
+                    if (!checking) {
+                        checking = true
+                        lockScope.launch {
+                            failed = !AppLock.configure(value)
+                            checking = false
+                        }
+                    }
+                }
+                if (failed) ErrorText("Check your device lock settings and try again.")
+            }
             FormSection("Voice", footer = "Tap the waveform in any chat for a hands-free conversation. Dictation and speech run on this phone.") {
                 FormToggle("Read replies aloud", Voice.readAloud) { Voice.readAloud = it }
             }
+            ClearBrowserData()
             FormSection("About") {
-                FormRow("App", "Hermes for Android 1.0")
+                FormRow("App", "Hermes for Android ${app.hermes.android.BuildConfig.VERSION_NAME} (${app.hermes.android.BuildConfig.VERSION_CODE})")
                 FormDivider()
                 FormRow("Hermes Agent by Nous Research", chevron = true, onClick = { openUrl("https://github.com/NousResearch/hermes-agent") })
                 FormDivider()
@@ -112,10 +137,17 @@ fun AddMachineScreen() {
     OverlayScreen("Add a machine", closeIsBack = false) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("WEBAPP ADDRESS", color = Theme.textTertiary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            Field(urlText, { urlText = it }, "http://192.168.1.20:9120", keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri)
+            Field(urlText, { urlText = it }, "https://machine.tailnet.ts.net", keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri)
+            ServerSettings.normalize(urlText)?.let { endpoint ->
+                Text("Connecting to " + endpoint, color = Theme.textSecondary, fontSize = 12.sp)
+                Text("HTTPS tunnels normally use port 443. For a direct Webapp connection, check port 9120.", color = Theme.textSecondary, fontSize = 12.sp)
+            }
+            val insecure = ServerSettings.normalize(urlText)?.startsWith("http://") == true
+            var allowHTTP by remember(urlText) { mutableStateOf(false) }
+            if (insecure) FormToggle("Allow unencrypted HTTP. Others on the network could read my token and control this machine.", allowHTTP) { allowHTTP = it }
             Field(label, { label = it }, "Name (e.g. Mac Studio, VPS)")
             if (useToken) Field(token, { token = it }, "Access token", secure = true)
-            Text("Turn on web access on that computer or server first, then enter the address it gives you.",
+            Text("Use HTTPS or Tailscale. Bare addresses use HTTPS. For an unencrypted LAN server, enter its full http:// address and port.",
                 color = Theme.textTertiary, fontSize = 12.sp)
             Text("How do I get the address and sign-in?", color = Theme.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.clickable { Nav.push("setup-guide") { SetupGuideScreen() } }.padding(vertical = 4.dp))
@@ -123,7 +155,7 @@ fun AddMachineScreen() {
                 modifier = Modifier.clickable { useToken = !useToken }.padding(vertical = 4.dp))
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Pill(if (useToken) "Connect" else "Sign in", enabled = !busy && urlText.isNotEmpty() && (!useToken || token.isNotEmpty())) {
+                Pill(if (useToken) "Connect" else "Sign in", enabled = (!insecure || allowHTTP) && !busy && urlText.isNotEmpty() && (!useToken || token.isNotEmpty())) {
                     val url = ServerSettings.normalize(urlText) ?: run { error = "That doesn't look like a valid address."; return@Pill }
                     scope.launch {
                         busy = true; error = null
@@ -151,6 +183,7 @@ fun MachineDetailScreen(machine: Machine) {
     var token by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var confirmSignOut by remember { mutableStateOf(false) }
     var confirmRemove by remember { mutableStateOf(false) }
 
     val statusText = when (val s = machine.shownStatus) {
@@ -168,6 +201,10 @@ fun MachineDetailScreen(machine: Machine) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { Field(label, { label = it }, "Name", label = "Name") }
             FormSection {
                 FormRow("Address", machine.url)
+                if (ServerSettings.permits(machine.saved)) ConnectionCheck(machine)
+                if (machine.isSignedIn) FormRow("Notifications and tasks", chevron = true, onClick = {
+                    Nav.push("alerts-" + machine.id) { AlertSettings(machine) }
+                })
                 FormDivider()
                 FormRow("Status", statusText) { MachineStatusDot(machine.shownStatus) }
                 machine.tokens?.provider?.takeIf { it.isNotEmpty() }?.let { p ->
@@ -183,7 +220,11 @@ fun MachineDetailScreen(machine: Machine) {
             if (machine.isSignedIn) FormSection(footer = "Logins, cards and addresses each bot can fill. Opens with your fingerprint, face or PIN.") {
                 FormRow("Vault", icon = Icons.Default.Lock, chevron = true, onClick = { Nav.push("vault-${machine.id}") { VaultGateScreen(machine) } })
             }
-            FormSection {
+            var acceptHTTP by remember(machine.url) { mutableStateOf(false) }
+            if (!ServerSettings.permits(machine.saved)) {
+                FormToggle("Allow unencrypted HTTP. Others on the network could read my token and control this machine.", acceptHTTP) { acceptHTTP = it }
+            }
+            if (acceptHTTP || ServerSettings.permits(machine.saved)) FormSection {
                 FormRow(if (machine.isSignedIn) "Sign in again" else "Sign in", onClick = {
                     scope.launch {
                         busy = true
@@ -201,7 +242,7 @@ fun MachineDetailScreen(machine: Machine) {
                     FormDivider()
                     FormRow("Reconnect", onClick = { scope.launch { machine.connect() } })
                     FormDivider()
-                    FormRow("Sign out", titleColor = Theme.danger, onClick = { machine.signOut() })
+                    FormRow("Sign out", titleColor = Theme.danger, onClick = { confirmSignOut = true })
                 }
             }
             FormSection {
@@ -210,6 +251,10 @@ fun MachineDetailScreen(machine: Machine) {
             ErrorText(error)
             Spacer(Modifier.height(40.dp))
         }
+    }
+    if (confirmSignOut) {
+        ConfirmDialog("Sign out of this machine?", "This clears local bot details, chat previews and cached artifacts. Files and chats on the machine stay intact.", "Sign out",
+            onConfirm = { confirmSignOut = false; token = ""; machine.signOut() }, onDismiss = { confirmSignOut = false })
     }
     if (confirmRemove) {
         ConfirmDialog("Remove ${machine.label}?", "Its bots and chats disappear from this phone. Nothing is deleted on the machine.", "Remove",
@@ -235,3 +280,18 @@ private fun MachineModelsSection(machine: Machine) {
     }
 }
 
+
+@Composable
+private fun ConnectionCheck(machine: Machine) {
+    val scope = rememberCoroutineScope()
+    var report by remember(machine.cacheID) { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    FormRow(if (busy) "Checking…" else "Test connection", onClick = {
+        if (!busy) scope.launch {
+            busy = true
+            report = ""
+            try { report = machine.diagnostics() } finally { busy = false }
+        }
+    })
+    if (report.isNotEmpty()) Text(report, color = Theme.textSecondary, modifier = Modifier.padding(14.dp))
+}

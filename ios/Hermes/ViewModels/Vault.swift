@@ -110,8 +110,7 @@ enum DeviceAuth {
         ctx.localizedFallbackTitle = "Use Passcode"
         var err: NSError?
         guard ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &err) else {
-            // No passcode set on the phone at all: nothing to check against.
-            return err?.code == LAError.passcodeNotSet.rawValue
+            return false
         }
         return (try? await ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)) ?? false
     }

@@ -213,7 +213,7 @@ private fun GroupComposer(group: GroupChat) {
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(Theme.surface).border(1.dp, Theme.stroke, RoundedCornerShape(26.dp))
+        Row(Modifier.fillMaxWidth().floatingSurface(RoundedCornerShape(26.dp))
             .padding(10.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.weight(1f).padding(vertical = 8.dp, horizontal = 6.dp)) {
                 if (field.text.isEmpty()) Text("Message the group", color = Theme.textTertiary, fontSize = 16.sp)

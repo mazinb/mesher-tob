@@ -89,14 +89,14 @@ struct Composer: View {
 
                 if !chat.isStreaming {
                     Button { Task { await chat.toggleDictation() } } label: {
-                        Image(systemName: voice.isListening ? "mic.fill" : "mic")
+                        Image(systemName: (voice.isListening || voice.isStarting) ? "mic.fill" : "mic")
                             .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(voice.isListening ? Theme.onPrimary : Theme.textPrimary)
+                            .foregroundStyle((voice.isListening || voice.isStarting) ? Theme.onPrimary : Theme.textPrimary)
                             .frame(width: 36, height: 36)
-                            .background(voice.isListening ? Theme.textPrimary : Color.clear, in: Circle())
+                            .background((voice.isListening || voice.isStarting) ? Theme.textPrimary : Color.clear, in: Circle())
                             .overlay(Circle().stroke(Theme.strokeStrong))
                     }
-                    .accessibilityLabel(voice.isListening ? "Stop dictation" : "Dictate")
+                    .accessibilityLabel((voice.isListening || voice.isStarting) ? "Stop dictation" : "Dictate")
                 }
 
                 // Mid-reply: nothing typed → Stop (or "Send now" if messages are queued);
@@ -122,7 +122,7 @@ struct Composer: View {
                             .background(Theme.textPrimary, in: Circle())
                     }
                     .accessibilityLabel("Stop")
-                } else if draftEmpty && !voice.isListening {
+                } else if draftEmpty && !voice.isListening && !voice.isStarting {
                     Button { Task { await chat.toggleConversation() } } label: {
                         Image(systemName: "waveform")
                             .font(.system(size: 15, weight: .bold))
@@ -133,7 +133,7 @@ struct Composer: View {
                     .accessibilityLabel("Start voice conversation")
                 } else {
                     Button {
-                        if voice.isListening { voice.stopListening() }
+                        if voice.isListening || voice.isStarting { voice.stopListening() }
                         Task { await chat.send() }
                     } label: {
                         Image(systemName: "arrow.up")
@@ -148,8 +148,7 @@ struct Composer: View {
             }
         }
         .padding(12)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).stroke(Theme.stroke))
+        .floatingSurface(RoundedRectangle(cornerRadius: 28, style: .continuous))
         .animation(.snappy, value: chat.isStreaming)
         .animation(.snappy, value: chat.attachments.count)
         .animation(.snappy, value: chat.queuedMessages.count)

@@ -1,24 +1,4 @@
 import Foundation
-import os
-
-/// Diagnostics in Xcode's console (and Console.app, subsystem app.hermes.ios).
-/// Message bodies are trimmed; tokens are never logged.
-enum Log {
-    private static let rpcLog = Logger(subsystem: "app.hermes.ios", category: "rpc")
-    private static let chatLog = Logger(subsystem: "app.hermes.ios", category: "chat")
-    static func rpc(_ s: String) { rpcLog.debug("\(s, privacy: .public)") }
-    static func chat(_ s: String) { chatLog.debug("\(s, privacy: .public)") }
-    static func brief(_ any: Any) -> String {
-        var text: String
-        if let v = any as? JSONValue, let d = try? JSONEncoder().encode(v) { text = String(decoding: d, as: UTF8.self) }
-        else if JSONSerialization.isValidJSONObject(any), let d = try? JSONSerialization.data(withJSONObject: any) {
-            text = String(decoding: d, as: UTF8.self)
-        } else { text = String(describing: any) }
-        text = text.replacingOccurrences(of: #""(content_base64|data|token|access_token|refresh_token)":"[^"]*""#,
-                                         with: "\"$1\":\"…\"", options: .regularExpression)
-        return text.count > 300 ? String(text.prefix(300)) + "…" : text
-    }
-}
 
 /// JSON-RPC 2.0 client for the Hermes gateway socket (`/api/ws`), the same
 /// transport the official Hermes Webapp and Desktop use (NousResearch/hermes-agent,
@@ -40,6 +20,7 @@ final class GatewayClient {
         let sessionID: String?
         let payload: JSONValue
         let generation: Int?
+        let profile: String?
     }
 
     struct ServerRequest {
@@ -106,19 +87,21 @@ final class GatewayClient {
         // and who we are (attribution only; `mobile` is a known client kind).
         _ = try await request("client.capabilities", ["server_requests": true])
         _ = try? await request("client.capabilities",
-                               ["client": ["name": "hermes-ios", "version": "1.0", "kind": "mobile"]])
+                               ["client": ["name": "hermes-ios", "version": ServerSettings.appVersion, "kind": "mobile"]])
+        guard generation == connectionGeneration, socket != nil else { throw CancellationError() }
         state = .ready
         startPinging(generation: generation)
     }
 
     private func waitForReady(timeout: TimeInterval) async throws {
         if readySeen { return }
+        let generation = connectionGeneration
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             if readySeen { cont.resume(); return }
             readyWaiter = cont
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(timeout))
-                guard let self, let waiter = self.readyWaiter else { return }
+                guard let self, generation == self.connectionGeneration, let waiter = self.readyWaiter else { return }
                 self.readyWaiter = nil
                 waiter.resume(throwing: RPCError(code: -1, message:
                     "The Hermes gateway didn't answer. Check the address and that the Webapp is running."))
@@ -127,6 +110,7 @@ final class GatewayClient {
     }
 
     func disconnect(reason: String = "closed") {
+        connectionGeneration += 1
         pingTask?.cancel(); pingTask = nil
         receiveTask?.cancel(); receiveTask = nil
         socket?.cancel(with: .goingAway, reason: nil)
@@ -161,7 +145,6 @@ final class GatewayClient {
         let id = nextID
         nextID += 1
         let frame: [String: Any] = ["jsonrpc": "2.0", "id": id, "method": method, "params": params]
-        if method != "ping" { Log.rpc("→ \(method) #\(id) \(Log.brief(params))") }
         let data = try JSONSerialization.data(withJSONObject: frame)
         let text = String(decoding: data, as: UTF8.self) + "\n"
 
@@ -255,7 +238,6 @@ final class GatewayClient {
         if method == nil, let id, case .number(let n) = id {
             guard let cont = pending.removeValue(forKey: Int(n)) else { return }
             if let err = frame["error"] {
-                Log.rpc("← #\(Int(n)) ERROR \(Log.brief(err))")
                 cont.resume(throwing: RPCError(code: Int(err["code"]?.double ?? -1),
                                                message: err["message"]?.string ?? "Hermes refused the request"))
             } else {
@@ -275,12 +257,11 @@ final class GatewayClient {
                 readyWaiter = nil
             }
             onEvent?(Event(type: type, sessionID: params["session_id"]?.string, payload: payload,
-                           generation: gen.map { Int($0) }))
+                           generation: gen.map { Int($0) }, profile: params["profile"]?.string ?? payload["profile"]?.string))
             return
         }
 
         if let method, let id {
-            Log.rpc("⇐ server request \(method)")
             onServerRequest?(ServerRequest(id: id, method: method, params: frame["params"] ?? .null))
         }
     }

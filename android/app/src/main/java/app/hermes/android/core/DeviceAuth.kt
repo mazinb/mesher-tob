@@ -8,6 +8,9 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK
 import androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
 import androidx.biometric.BiometricPrompt
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.core.content.ContextCompat
@@ -27,7 +30,7 @@ object DeviceAuth {
 
     suspend fun authenticate(title: String, subtitle: String? = null): Boolean {
         val activity = AppContext.activity as? FragmentActivity ?: return false
-        if (noLockSet()) return true
+        if (noLockSet()) return false
         val can = BiometricManager.from(activity).canAuthenticate(AUTHENTICATORS)
         if (can != BiometricManager.BIOMETRIC_SUCCESS && can != BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED) {
             return false
@@ -53,12 +56,39 @@ object DeviceAuth {
     }
 }
 
+object AppLock {
+    private val preferences = AppContext.app.getSharedPreferences("privacy", Context.MODE_PRIVATE)
+    var enabled by mutableStateOf(preferences.getBoolean("appLockEnabled", false))
+        private set
+    var locked by mutableStateOf(enabled)
+        private set
+
+    fun background() { locked = enabled }
+
+    suspend fun configure(value: Boolean): Boolean {
+        if (!DeviceAuth.authenticate(if (value) "Enable app lock" else "Disable app lock")) return false
+        if (locked || AppContext.activity == null) return false
+        preferences.edit().putBoolean("appLockEnabled", value).apply()
+        enabled = value
+        locked = value
+        return true
+    }
+
+    suspend fun unlock(): Boolean {
+        if (!DeviceAuth.authenticate("Unlock Mesher Tob")) return false
+        val owner = AppContext.activity as? FragmentActivity ?: return false
+        if (!owner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) return false
+        locked = false
+        return true
+    }
+}
+
 /** Keeps the screen out of screenshots, screen recordings and the recent-apps preview while shown. */
 @Composable
 fun SecureWindow() {
     DisposableEffect(Unit) {
         val window = (AppContext.activity as? Activity)?.window
         window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+        onDispose { if (!AppLock.enabled) window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
     }
 }

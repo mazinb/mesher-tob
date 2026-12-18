@@ -313,6 +313,7 @@ final class FlowsModel {
 /// snapshot, toggle flows, approve or reject pending rules, describe a change.
 struct FlowsView: View {
     @Binding var showSettings: Bool
+    var menu: (() -> Void)? = nil
     @Environment(AppStore.self) private var store
     @State private var model = FlowsModel()
     @State private var describeText = ""
@@ -341,10 +342,14 @@ struct FlowsView: View {
         .toolbarBackground(Theme.background, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                Button { showSettings = true } label: {
-                    Image(systemName: "gearshape").foregroundStyle(Theme.textPrimary)
+                if let menu {
+                    MenuToggle(action: menu)
+                } else {
+                    Button { showSettings = true } label: {
+                        Image(systemName: "gearshape").foregroundStyle(Theme.textPrimary)
+                    }
+                    .accessibilityLabel("Settings")
                 }
-                .accessibilityLabel("Settings")
             }
         }
         .refreshable { await model.load(machines: store.machines) }

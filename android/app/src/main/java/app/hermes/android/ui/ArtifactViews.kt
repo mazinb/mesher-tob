@@ -137,8 +137,9 @@ fun ArtifactPanel(book: ArtifactBook, source: MediaSource?) {
     val art = book.selected ?: return
     // A selected plan file is re-read every few seconds while it's live (30 s otherwise), so the checklist,
     // spinners and the collapsed summary follow Hermes's ticks without a pull to refresh.
-    LaunchedEffect(art.path) {
-        while (true) {
+    LaunchedEffect(art.path, source.machine.cacheID) {
+        val account = source.machine.cacheID
+        while (source.machine.cacheID == account) {
             val a = book.selected ?: break
             if (a.kind != ArtifactKind.MARKDOWN) break
             val c = a.latestContent
@@ -147,8 +148,9 @@ fun ArtifactPanel(book: ArtifactBook, source: MediaSource?) {
             delay(if (plan?.isLive == false) 30_000L else 6_000L)
             if (book.selected?.path != a.path || book.isDirty(a.path) || book.editing[a.path] == true) continue
             try {
+                if (!source.machine.isConnected || source.machine.cacheID != account) continue
                 val f = source.readText(a.path)
-                if (!f.binary) book.recordRead(a.path, f.text, f.truncated)
+                if (!f.binary && source.machine.cacheID == account && book.selected?.latestContent == c) book.recordRead(a.path, f.text, f.truncated)
             } catch (e: CancellationException) { throw e } catch (_: Exception) {}
         }
     }
@@ -189,7 +191,9 @@ fun ArtifactPanel(book: ArtifactBook, source: MediaSource?) {
 @Composable
 fun ArtifactFullScreen(book: ArtifactBook, source: MediaSource) {
     OverlayScreen(book.selected?.name ?: "", onClose = { Nav.pop() }) {
-        ArtifactPane(book, source, fullScreen = true, onFullScreen = null, onClose = { Nav.pop() }, modifier = Modifier.fillMaxSize())
+        ArtifactBrowser {
+            ArtifactPane(book, source, fullScreen = true, onFullScreen = null, onClose = { Nav.pop() }, modifier = Modifier.fillMaxSize())
+        }
     }
 }
 
@@ -201,7 +205,9 @@ fun ArtifactStandaloneScreen(path: String, source: MediaSource) {
     val dirty = book.selected?.let { book.isDirty(it.path) } ?: false
     BackHandler(enabled = dirty) { confirmDiscard = true }
     OverlayScreen(MediaRefs.name(path), onClose = { if (dirty) confirmDiscard = true else Nav.pop() }) {
-        ArtifactPane(book, source, fullScreen = true, onFullScreen = null, onClose = { Nav.pop() }, modifier = Modifier.fillMaxSize())
+        ArtifactBrowser {
+            ArtifactPane(book, source, fullScreen = true, onFullScreen = null, onClose = { Nav.pop() }, modifier = Modifier.fillMaxSize())
+        }
     }
     if (confirmDiscard) {
         ConfirmDialog("Discard your changes?", null, "Discard", onConfirm = { Nav.pop() }, onDismiss = { confirmDiscard = false })
@@ -244,7 +250,8 @@ fun ArtifactPane(book: ArtifactBook, source: MediaSource, fullScreen: Boolean, o
     suspend fun save(force: Boolean) {
         val a = book.selected ?: return
         val d = book.drafts[a.path] ?: return
-        if (!d.dirty || a.truncated || saving) return
+        if (!d.dirty || a.truncated || saving || PlanParser.isPlan(d.base) ||
+            PlanParser.isPlan(d.text) || a.path in book.controlledPlans) return
         saving = true
         try {
             if (!force) {
@@ -268,14 +275,32 @@ fun ArtifactPane(book: ArtifactBook, source: MediaSource, fullScreen: Boolean, o
     var planBusy by remember { mutableStateOf(false) }
 
     /** Pause / resume / stop / approve on a plan: re-read the file, make the one line edit, write it back. */
-    suspend fun editPlan(path: String, change: (String) -> String?) {
+    val expected = art.latestContent.orEmpty()
+    val canControl = latest && !art.truncated && art.path in book.controlledPlans &&
+        source.machine.isConnected && PlanParser.compatible(expected, art.path)
+    suspend fun editPlan(path: String, reason: String, change: (String) -> String?) {
         if (planBusy) return
         planBusy = true
         try {
+            val m = source.machine
+            val epoch = m.planEpoch
+            check(canControl && app.hermes.android.core.DeviceAuth.authenticate("Confirm plan action", reason)) {
+                "Plan unchanged. Device authentication required."
+            }
+            if (epoch != m.planEpoch || path !in m.pinnedPlans(source.profile)) {
+                book.controlledPlans = book.controlledPlans - path
+                error("The plan is no longer available for control.")
+            }
             val f = source.readText(path)
+            check(epoch == m.planEpoch && m.isConnected && f.path == path &&
+                !f.binary && !f.truncated && f.text == expected &&
+                book.selected?.path == path && !book.isDirty(path) && PlanParser.compatible(f.text, path)) {
+                "Plan changed or unavailable. Refresh and review it again."
+            }
             val next = change(f.text)
             if (next != null && next != f.text) {
                 source.writeText(path, next)
+                if (epoch != m.planEpoch) return
                 book.recordRead(path, next, false)
                 Haptics.success()
             }
@@ -289,9 +314,10 @@ fun ArtifactPane(book: ArtifactBook, source: MediaSource, fullScreen: Boolean, o
         }
     }
     val planSetState: ((PlanState) -> Unit)? =
-        if (latest) ({ st: PlanState -> scope.launch { editPlan(art.path) { PlanParser.setState(it, st) } }; Unit }) else null
+        if (canControl) ({ st: PlanState -> scope.launch { editPlan(art.path, "Set " + art.name + " to " + st.raw) { PlanParser.setState(it, st) } }; Unit }) else null
     val planApprove: ((PlanStep) -> Unit)? =
-        if (latest) ({ s: PlanStep -> scope.launch { editPlan(art.path) { PlanParser.approve(it, s.id) } }; Unit }) else null
+        if (canControl && PlanParser.parse(expected)?.state == PlanState.ACTIVE)
+            ({ s: PlanStep -> scope.launch { editPlan(art.path, "Approve " + art.name + " " + s.id + " " + s.title.take(80)) { PlanParser.approve(it, s.id) } }; Unit }) else null
 
     fun setEditing(on: Boolean) {
         if (on) {
@@ -349,7 +375,7 @@ fun ArtifactPane(book: ArtifactBook, source: MediaSource, fullScreen: Boolean, o
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                Segmented(if (art.kind == ArtifactKind.HTML) listOf("App", "Source") else listOf("Preview", "Edit"),
+                if (art.path !in book.controlledPlans && !PlanParser.isPlan(expected)) Segmented(if (art.kind == ArtifactKind.HTML) listOf("App", "Source") else listOf("Preview", "Edit"),
                     if (editing) 1 else 0) { setEditing(it == 1) }
                 if (dirty) {
                     IconButton({ confirmDiscard = true }, modifier = Modifier.size(36.dp)) {
@@ -474,6 +500,7 @@ private fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> U
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun SandboxedHtml(html: String, modifier: Modifier = Modifier) {
+    val links = androidx.compose.ui.platform.LocalUriHandler.current
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
@@ -488,7 +515,7 @@ fun SandboxedHtml(html: String, modifier: Modifier = Modifier) {
                 settings.cacheMode = WebSettings.LOAD_NO_CACHE
                 settings.mediaPlaybackRequiresUserGesture = true
                 settings.setGeolocationEnabled(false)
-                webViewClient = SandboxClient
+                webViewClient = SandboxClient(links)
                 webChromeClient = WebChromeClient()
             }
         },
@@ -502,10 +529,14 @@ fun SandboxedHtml(html: String, modifier: Modifier = Modifier) {
     )
 }
 
-private object SandboxClient : WebViewClient() {
-    /** Links, redirects, meta refresh, form posts, window.open: all blocked (anchors on about:blank stay). */
-    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-        request.url.scheme?.lowercase() != "about"
+private class SandboxClient(private val links: androidx.compose.ui.platform.UriHandler) : WebViewClient() {
+    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+        val scheme = request.url.scheme?.lowercase()
+        if (request.hasGesture() && request.isForMainFrame && scheme in setOf("https", "http")) {
+            links.openUri(request.url.toString())
+        }
+        return scheme != "about"
+    }
 
     /** Anything that isn't inline (data:, blob:, about:) gets an empty response, under blockNetworkLoads and the CSP. */
     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {

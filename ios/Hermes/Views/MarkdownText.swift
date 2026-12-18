@@ -7,15 +7,26 @@ import UIKit
 /// (bold, italic, `code`, links) uses Foundation's AttributedString parser.
 struct MarkdownText: View {
     let text: String
+    @State private var rendered: [MDBlock]?
+    @State private var lastParse = Date.distantPast
 
     var body: some View {
-        let blocks = MarkdownParser.parse(text)
+        let blocks = rendered ?? MarkdownParser.parse(text)
         VStack(alignment: .leading, spacing: 12) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 BlockView(block: block)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: text) {
+            let remaining = 0.08 - Date().timeIntervalSince(lastParse)
+            if remaining > 0 && remaining <= 0.08 {
+                try? await Task.sleep(for: .seconds(remaining))
+                guard !Task.isCancelled else { return }
+            }
+            lastParse = Date()
+            rendered = MarkdownParser.parse(text)
+        }
     }
 }
 

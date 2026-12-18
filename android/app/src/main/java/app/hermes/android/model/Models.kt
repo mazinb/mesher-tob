@@ -274,7 +274,7 @@ data class ChatMessage(
 
                 when (role) {
                     "user" -> {
-                        val t = text.trim()
+                        val t = BrowserProtocol.strip(text).trim()
                         if (t.isEmpty() || t.startsWith("[System:")) return@forEachIndexed
                         val (body, files) = splitFileRefs(t)
                         out.add(ChatMessage(id = "u$rowID", role = Role.USER, text = body, attachments = files))

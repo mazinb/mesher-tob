@@ -38,6 +38,14 @@ final class Machine: Identifiable {
     let gateway = GatewayClient()
     var bots: [Bot] = []
     var rooms: [Room] = []
+    var alerts: MachineAlerts
+    var attention: [AttentionItem] = []
+    var attentionError: String?
+    var attentionErrorID: UUID?
+    var sending: Set<UUID> = []
+    var checkingApprovals = false
+    var favorites: Set<String> = []
+    var hiddenBots: Set<String> = []
     /// Last good chat list per bot name. Kept through reconnects and failed fetches, so the
     /// Chats tab never empties just because the socket blinked.
     var chatCache: [String: [ChatListItem]] = [:]
@@ -61,11 +69,17 @@ final class Machine: Identifiable {
 
     init(saved: SavedMachine) {
         id = saved.id
+        let localID = UserDefaults.standard.string(forKey: "cache." + saved.id.uuidString)
+            .flatMap { UUID(uuidString: $0) } ?? saved.id
+        cacheID = localID
+        alerts = MachineAlerts(localID)
         label = saved.label
         url = saved.url
-        tokens = ServerSettings.tokens(for: saved.id)
+        tokens = ServerSettings.permits(saved) ? ServerSettings.tokens(for: saved.id) : nil
         if tokens != nil { status = .connecting; shownStatus = .connecting }
-        restoreCache()
+        favorites = Set(UserDefaults.standard.stringArray(forKey: "pins." + cacheID.uuidString) ?? [])
+        hiddenBots = Set(UserDefaults.standard.stringArray(forKey: "hidden." + cacheID.uuidString) ?? [])
+        if isSignedIn { restoreCache() } else { deleteCache() }
 
         gateway.onEvent = { [weak self] e in
             guard let self else { return }
@@ -77,8 +91,11 @@ final class Machine: Identifiable {
             self.onServerRequest?(self, r)
         }
         gateway.onState = { [weak self] state in
-            guard let self, case .closed(let reason) = state, self.status == .connected else { return }
-            if reason == "auth" { Task { await self.connect() } } else { self.scheduleReconnect() }
+            guard let self, case .closed(let reason) = state else { return }
+            self.attention = []
+            self.alerts.disconnected()
+            guard self.status == .connected else { return }
+            if reason == "auth" && !self.connecting { Task { await self.connect() } } else { self.scheduleReconnect() }
         }
     }
 
@@ -97,59 +114,119 @@ final class Machine: Identifiable {
         try await adopt(AuthTokens(accessToken: token))
     }
 
+    @ObservationIgnored private var connecting = false
+    @ObservationIgnored private var sessionEpoch = 0
+    @ObservationIgnored private var refreshTask: Task<AuthTokens?, Never>?
+
+    private func invalidateSession() {
+        sessionEpoch += 1
+        refreshTask?.cancel()
+        refreshTask = nil
+        reconnectTask?.cancel()
+        reconnectTask = nil
+    }
+
+    private func renewed(_ old: AuthTokens, epoch: Int) async -> AuthTokens? {
+        guard sessionEpoch == epoch, let current = tokens else { return nil }
+        if current != old { return current }
+        guard old.refreshToken != nil else { return nil }
+        if let refreshTask { return await refreshTask.value }
+        let task = Task<AuthTokens?, Never> { [self] in
+            defer { if sessionEpoch == epoch { refreshTask = nil } }
+            guard let fresh = try? await NativeSignIn.refresh(baseURL: url, tokens: old),
+                  sessionEpoch == epoch, tokens == old else { return nil }
+            tokens = fresh
+            ServerSettings.setTokens(fresh, for: id)
+            return fresh
+        }
+        refreshTask = task
+        return await task.value
+    }
+
     private func adopt(_ t: AuthTokens) async throws {
+        if isSignedIn { signOut() } else { invalidateSession() }
+        let epoch = sessionEpoch
+        connecting = true
+        defer { if epoch == sessionEpoch { connecting = false } }
         tokens = t
         status = .connecting
         do {
             try await gateway.connect(baseURL: url, accessToken: t.accessToken)
         } catch {
+            guard epoch == sessionEpoch else { throw CancellationError() }
             status = .failed(error.localizedDescription)
             throw error
         }
+        guard epoch == sessionEpoch else { throw CancellationError() }
         ServerSettings.setTokens(t, for: id)
+        ServerSettings.rememberConsent(saved)
         status = .connected
         reconnectDelay = 2
         await refresh()
+        guard epoch == sessionEpoch, gateway.state == .ready else { throw CancellationError() }
         startPolling()
         onConnected?(self)
     }
 
+    @ObservationIgnored var onSignOut: ((Machine) -> Void)?
+
     func signOut() {
-        reconnectTask?.cancel(); reconnectTask = nil
+        invalidateSession()
+        connecting = false
+        status = .signedOut
         pollTask?.cancel(); pollTask = nil
         gateway.disconnect(reason: "signed out")
         ServerSettings.setTokens(nil, for: id)
         tokens = nil
-        rooms = []; avatars = [:]   // bots and chats stay listed until the machine is removed
+        onSignOut?(self)
+        rooms = []; avatars = [:]; avatarRequests.removeAll()
+        fileCache.removeAllObjects()
+        deleteCache()
+        attention = []; attentionError = nil
+        favorites = []; hiddenBots = []; saveRoster()
+        alerts.erase()
+        cacheID = UUID()
+        alerts = MachineAlerts(cacheID)
+        UserDefaults.standard.set(cacheID.uuidString, forKey: "cache." + id.uuidString)
         status = .signedOut
     }
 
     // MARK: Connection
 
     func connect() async {
+        guard !connecting else { return }
         guard var t = tokens else { status = .signedOut; return }
+        let epoch = sessionEpoch
+        connecting = true
+        defer { if epoch == sessionEpoch { connecting = false } }
+        reconnectTask?.cancel()
+        reconnectTask = nil
         status = .connecting
-        if t.isExpiringSoon, let r = try? await NativeSignIn.refresh(baseURL: url, tokens: t) {
-            t = r; tokens = r; ServerSettings.setTokens(r, for: id)
-        }
+        if t.isExpiringSoon { t = await renewed(t, epoch: epoch) ?? t }
+        guard epoch == sessionEpoch else { return }
         do {
-            try await gateway.connect(baseURL: url, accessToken: t.accessToken)
-        } catch let e as GatewayClient.RPCError where e.isAuth {
-            guard t.refreshToken != nil, let r = try? await NativeSignIn.refresh(baseURL: url, tokens: t) else {
-                status = .failed("Sign-in expired. Sign in to \(label) again.")
-                return
+            do {
+                try await gateway.connect(baseURL: url, accessToken: t.accessToken)
+            } catch let e as GatewayClient.RPCError where e.isAuth {
+                let next = await renewed(t, epoch: epoch)
+                guard epoch == sessionEpoch else { return }
+                guard let next else {
+                    status = .failed("Sign-in expired. Sign in to \(label) again.")
+                    return
+                }
+                try await gateway.connect(baseURL: url, accessToken: next.accessToken)
             }
-            t = r; tokens = r; ServerSettings.setTokens(r, for: id)
-            do { try await gateway.connect(baseURL: url, accessToken: r.accessToken) }
-            catch { status = .failed(error.localizedDescription); scheduleReconnect(); return }
         } catch {
+            guard epoch == sessionEpoch else { return }
             status = .failed(error.localizedDescription)
             scheduleReconnect()
             return
         }
+        guard epoch == sessionEpoch else { return }
         status = .connected
         reconnectDelay = 2
         await refresh()
+        guard epoch == sessionEpoch, gateway.state == .ready else { return }
         startPolling()
         onConnected?(self)
     }
@@ -163,7 +240,7 @@ final class Machine: Identifiable {
             try? await Task.sleep(for: .seconds(delay))
             guard let self, !Task.isCancelled else { return }
             self.reconnectTask = nil
-            await self.connect()
+            if self.connecting { self.scheduleReconnect() } else { await self.connect() }
         }
     }
 
@@ -184,6 +261,13 @@ final class Machine: Identifiable {
                 self.shownStatus = self.status
             }
         }
+    }
+
+    func networkChanged() async {
+        guard !connecting, isSignedIn else { return }
+        let epoch = sessionEpoch
+        if isConnected, (try? await gateway.request("ping", [:], timeout: 5)) != nil { return }
+        if epoch == sessionEpoch { await connect() }
     }
 
     func wake() async {
@@ -211,10 +295,12 @@ final class Machine: Identifiable {
     // MARK: Roster
 
     func loadBots() async {
+        let epoch = sessionEpoch
         guard gateway.state == .ready else { return }
         isLoading = bots.isEmpty
         defer { isLoading = false }
         guard let res = try? await gateway.request("profiles.list", ["include_sessions": true]) else { return }
+        guard epoch == sessionEpoch, isSignedIn else { return }
         profileRows = res["profiles"]?.array ?? []
         saveCache()
         bots = (res["profiles"]?.array ?? []).compactMap { Bot(row: $0, machineID: id) }.sorted { a, b in
@@ -228,12 +314,14 @@ final class Machine: Identifiable {
 
     /// Uploaded / generated portrait first, then the bot's pet, else the blob face.
     func loadAvatar(_ bot: Bot, force: Bool = false) {
+        let epoch = sessionEpoch
         guard force || !avatarRequests.contains(bot.name) else { return }
         avatarRequests.insert(bot.name)
         Task {
             if bot.hasAvatar,
                let res = try? await gateway.request("profiles.get_asset", ["name": bot.name, "asset": "avatar"]),
                res["found"]?.bool == true, let img = Self.image(fromDataURL: res["data"]?.string) {
+                guard epoch == sessionEpoch, isSignedIn else { return }
                 avatars[bot.name] = img
                 return
             }
@@ -241,9 +329,11 @@ final class Machine: Identifiable {
                info["enabled"]?.bool == true, let slug = info["slug"]?.string, !slug.isEmpty,
                let thumb = try? await gateway.request("pet.thumb", ["slug": slug, "profile": bot.name]),
                let img = Self.image(fromDataURL: thumb["dataUri"]?.string) {
+                guard epoch == sessionEpoch, isSignedIn else { return }
                 avatars[bot.name] = img
                 return
             }
+            guard epoch == sessionEpoch, isSignedIn else { return }
             if force { avatars[bot.name] = nil }
         }
     }
@@ -256,8 +346,10 @@ final class Machine: Identifiable {
     // MARK: Group chats
 
     func loadRooms() async {
+        let epoch = sessionEpoch
         guard gateway.state == .ready,
               let res = try? await gateway.request("groups.list", ["limit": 50]) else { return }
+        guard epoch == sessionEpoch, isSignedIn else { return }
         rooms = (res["rooms"]?.array ?? []).compactMap { Room(json: $0, machineID: id) }
     }
 
@@ -295,6 +387,7 @@ final class Machine: Identifiable {
     }
 
     func refreshChats() async {
+        let epoch = sessionEpoch
         guard gateway.state == .ready, !bots.isEmpty else { return }
         await withTaskGroup(of: (String, [ChatListItem]?).self) { group in
             for bot in bots {
@@ -306,13 +399,12 @@ final class Machine: Identifiable {
                 }
             }
             for await (name, rows) in group {
+                guard epoch == sessionEpoch, isSignedIn else { return }
                 guard let rows else {
-                    Log.chat("chat list for \(name) failed; keeping \(chatCache[name]?.count ?? 0) cached")
                     continue
                 }
                 // Merge, never shrink: chats the server didn't return this time (past its page,
-                // hidden by another app…) stay. Only deleting a chat here or removing the
-                // machine takes a row away.
+                // hidden by another app…) stay until deletion or sign-out.
                 let fresh = Set(rows.map(\.sessionID))
                 chatCache[name] = (rows + (chatCache[name] ?? []).filter { !fresh.contains($0.sessionID) })
                     .sorted { $0.date > $1.date }
@@ -340,7 +432,6 @@ final class Machine: Identifiable {
         if let cursor { q.append(.init(name: "before_cursor", value: cursor)) }
         comps.queryItems = q
         let (data, code) = try await http(URLRequest(url: comps.url!))
-        Log.rpc("GET /api/sessions/\(sessionID)/messages → \(code), \(data.count) bytes")
         guard (200..<300).contains(code) else { throw httpError(data, code) }
         let j = (try? JSONDecoder().decode(JSONValue.self, from: data)) ?? .null
         let more = j["pagination"]?["has_more"]?.bool ?? false
@@ -361,19 +452,23 @@ final class Machine: Identifiable {
     func forgetChat(_ item: ChatListItem) {
         chatCache[item.bot.name]?.removeAll { $0.sessionID == item.sessionID }
         saveCache()
-        ArtifactBook.forget(machineID: id, key: item.sessionID)
+        ArtifactBook.forget(machineID: cacheID, key: ArtifactLogic.cacheKey(profile: item.bot.name, session: item.sessionID))
     }
 
-    // MARK: On-device cache (bots + chat list), kept until the machine is removed
+    // MARK: On-device cache (bots + chat list), cleared on sign-out
 
     private struct CachedChat: Codable { let id: String; let title: String; let preview: String; let date: Date }
     private struct CacheFile: Codable { var profiles: [JSONValue]; var chats: [String: [CachedChat]] }
+
+    // Build 10 used the machine ID. Rotate the storage key at account boundaries
+    // so a late write from an old chat cannot be read by the next account.
+    private(set) var cacheID: UUID
 
     private var cacheURL: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("machines", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("\(id.uuidString).json")
+        return dir.appendingPathComponent("\(cacheID.uuidString).json")
     }
 
     private func restoreCache() {
@@ -388,15 +483,19 @@ final class Machine: Identifiable {
     }
 
     private func saveCache() {
+        guard isSignedIn else { return }
         let chats = chatCache.mapValues { $0.map { CachedChat(id: $0.sessionID, title: $0.title, preview: $0.preview, date: $0.date) } }
         guard let data = try? JSONEncoder().encode(CacheFile(profiles: profileRows, chats: chats)) else { return }
-        try? data.write(to: cacheURL, options: .atomic)
+        var destination = cacheURL
+        try? data.write(to: destination, options: [.atomic, .completeFileProtection])
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? destination.setResourceValues(values)
     }
 
-    /// Called when the machine is removed from the app.
     func deleteCache() {
         try? FileManager.default.removeItem(at: cacheURL)
-        ArtifactBook.forgetAll(machineID: id)
+        ArtifactBook.forgetAll(machineID: cacheID)
         bots = []; chatCache = [:]; profileRows = []
     }
 
@@ -503,6 +602,22 @@ final class Machine: Identifiable {
 
     // MARK: Skills
 
+    var planEpoch: Int { sessionEpoch }
+
+    func pinnedPlans(profile: String) async throws -> [String] {
+        guard isConnected, let bot = bots.first(where: { $0.name == profile }),
+              bot.path.hasPrefix("/"), !bot.path.split(separator: "/").contains("..") else { return [] }
+        let home = bot.path.hasSuffix("/") ? String(bot.path.dropLast()) : bot.path
+        let index = home + "/plans/PINNED"
+        let f = try await readText(path: index, profile: profile)
+        guard !f.binary, !f.truncated, f.path == index else { return [] }
+        let paths = PlanParser.pinned(f.text, home: home)
+        guard !paths.isEmpty else { return [] }
+        let profileInfo = try await describe(bot)
+        let skills = profileInfo["skills"]?.array ?? []
+        return skills.contains { $0["name"]?.string == "plan-mode" && $0["enabled"]?.bool == true } ? paths : []
+    }
+
     func installedSkills(for bot: Bot) async throws -> [SkillInfo] {
         let d = try await describe(bot)
         return (d["skills"]?.array ?? []).compactMap { s in
@@ -593,6 +708,7 @@ final class Machine: Identifiable {
     /// A file on this machine, as Hermes Desktop reads one for a chat (`GET /api/fs/read-data-url`,
     /// up to 16 MB). Kept in memory for the session so scrolling back doesn't fetch it again.
     func fileData(path: String, profile: String) async throws -> Data {
+        let epoch = sessionEpoch
         let key = "\(profile)|\(path)" as NSString
         if let hit = fileCache.object(forKey: key) { return hit as Data }
         var comps = URLComponents(url: url.appendingPathComponent("api/fs/read-data-url"), resolvingAgainstBaseURL: false)!
@@ -609,15 +725,29 @@ final class Machine: Identifiable {
         guard let comma = dataURL.firstIndex(of: ","), let data = Data(base64Encoded: String(dataURL[dataURL.index(after: comma)...])) else {
             throw GatewayClient.RPCError(code: -1, message: "The machine sent an unreadable file.")
         }
+        guard epoch == sessionEpoch, isSignedIn else { throw CancellationError() }
         fileCache.setObject(data as NSData, forKey: key, cost: data.count)
         return data
     }
 
     func http(_ request: URLRequest) async throws -> (Data, Int) {
-        var req = request
-        if let t = tokens?.accessToken { req.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization") }
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        return (data, (resp as? HTTPURLResponse)?.statusCode ?? 0)
+        let epoch = sessionEpoch
+        guard var credential = tokens else { throw URLError(.userAuthenticationRequired) }
+        if credential.isExpiringSoon {
+            credential = await renewed(credential, epoch: epoch) ?? credential
+        }
+        func send(_ token: AuthTokens) async throws -> (Data, Int) {
+            guard epoch == sessionEpoch else { throw CancellationError() }
+            var req = request
+            req.setValue("Bearer \(token.accessToken)", forHTTPHeaderField: "Authorization")
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard epoch == sessionEpoch else { throw CancellationError() }
+            return (data, (resp as? HTTPURLResponse)?.statusCode ?? 0)
+        }
+        let result = try await send(credential)
+        guard result.1 == 401, let fresh = await renewed(credential, epoch: epoch),
+              ["GET", "HEAD"].contains(request.httpMethod ?? "GET") else { return result }
+        return try await send(fresh)
     }
 
     func httpError(_ data: Data, _ code: Int) -> Error {
@@ -648,5 +778,146 @@ final class Machine: Identifiable {
             try await gateway.request("pet.disable", ["profile": bot.name])
         }
         loadAvatar(bot, force: true)
+    }
+}
+
+// A presentation ID distinguishes successive requests even if an older gateway reuses IDs.
+struct AttentionItem: Identifiable {
+    let id = UUID()
+    let sid: String
+    let profile: String?
+    let pid: String
+    let rpc: JSONValue?
+    let generation: Int?
+    let deadline: Date
+    let approval: PendingApproval?
+    let question: PendingClarify?
+}
+
+extension Machine {
+    var homeBots: [Bot] {
+        let shown = bots.filter { !hiddenBots.contains($0.name) }
+        return shown.filter { favorites.contains($0.name) } + shown.filter { !favorites.contains($0.name) }
+    }
+
+    func saveRoster() {
+        UserDefaults.standard.set(Array(favorites), forKey: "pins." + cacheID.uuidString)
+        UserDefaults.standard.set(Array(hiddenBots), forKey: "hidden." + cacheID.uuidString)
+    }
+
+    func track(_ kind: String, sid: String, profile: String?, data: JSONValue,
+               generation: Int?, rpc: JSONValue? = nil) {
+        guard isSignedIn, !sid.isEmpty else { return }
+        let pid = data["prompt_id"]?.string ?? data["request_id"]?.string ?? rpc?.string ?? data["id"]?.string
+        if kind == "request.cancel" || kind.hasSuffix(".cancelled") || kind.hasSuffix(".settled") {
+            attention.removeAll { item in
+                item.sid == sid && (profile == nil || item.profile == profile) &&
+                (generation == nil || item.generation == nil || item.generation == generation) &&
+                (pid != nil ? (item.pid == pid || item.rpc?.string == pid) : (kind == "approval.cancelled" && item.approval != nil))
+            }
+            return
+        }
+        guard kind == "approval" || kind == "clarify", let pid, !pid.isEmpty else { return }
+        if let gen = generation, attention.contains(where: {
+            $0.sid == sid && $0.profile == profile && ($0.generation ?? gen) > gen
+        }) { return }
+        let now = Date()
+        attention.removeAll { $0.deadline <= now }
+        if attention.contains(where: { $0.sid == sid && $0.pid == pid && $0.profile == profile && $0.generation == generation && $0.rpc == rpc }) { return }
+        let raw = data["expires_at"] ?? data["deadline"] ?? data["expires_at_ms"]
+        var deadline = now.addingTimeInterval(min(600, data["timeout_seconds"]?.double ?? 600))
+        if let raw {
+            if let t = raw.double { deadline = min(deadline, Date(timeIntervalSince1970: t > 1e11 ? t / 1000 : t)) }
+            else if raw != .null {
+                let iso = ISO8601DateFormatter()
+                iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                let value = raw.string ?? ""
+                guard let date = iso.date(from: value) ?? ISO8601DateFormatter().date(from: value) else { return }
+                deadline = min(deadline, date)
+            }
+        }
+        guard deadline > now else { return }
+        attention.removeAll { $0.sid == sid && $0.pid == pid && $0.profile == profile }
+        alerts.record(kind == "approval" ? "approval" : "question", sid: sid, profile: profile, identity: pid)
+        attention.append(AttentionItem(sid: sid, profile: profile, pid: pid, rpc: rpc, generation: generation, deadline: deadline,
+            approval: kind == "approval" ? PendingApproval(promptID: pid, params: data, rpcID: rpc, generation: generation) : nil,
+            question: kind == "clarify" ? PendingClarify(promptID: pid, params: data, rpcID: rpc, generation: generation) : nil))
+    }
+
+    func refreshApprovals() async {
+        guard isConnected, !checkingApprovals else { return }
+        checkingApprovals = true
+        defer { checkingApprovals = false }
+        let epoch = sessionEpoch
+        let targets = bots.compactMap { b in (b.canonicalResolvedID ?? b.canonicalSessionID).map { (b.name, $0) } }
+        for (profile, sid) in targets {
+            guard isConnected, sessionEpoch == epoch, !Task.isCancelled else { return }
+            let before = Set(attention.map(\.id))
+            guard let result = try? await gateway.request("approval.pending", ["profile": profile, "session_id": sid], timeout: 5),
+                  let rows = result["approvals"]?.array, sessionEpoch == epoch, isConnected else { continue }
+            let live = Set(rows.compactMap { $0["request_id"]?.string })
+            attention.removeAll { before.contains($0.id) && $0.profile == profile && $0.sid == sid && $0.approval != nil &&
+                $0.rpc == nil && $0.generation == nil && !live.contains($0.pid) }
+            for row in rows {
+                guard let rid = row["request_id"]?.string,
+                      !attention.contains(where: { $0.sid == sid && $0.pid == rid && ($0.profile == nil || $0.profile == profile) }) else { continue }
+                track("approval", sid: sid, profile: profile, data: row, generation: row["execution_generation"]?.double.map { Int($0) })
+            }
+        }
+    }
+
+    func respond(_ item: AttentionItem, choice: String? = nil, answers: [String: String]? = nil) async {
+        guard isConnected, attention.contains(where: { $0.id == item.id }), item.deadline > Date(),
+              sending.insert(item.id).inserted else { return }
+        defer { sending.remove(item.id) }
+        let epoch = sessionEpoch
+        attentionErrorID = item.id
+        attentionError = nil
+        if gateway.canonical && item.rpc == nil && item.generation == nil {
+            attentionError = "Reopen this chat to load the current request. No decision was sent."
+            return
+        }
+        if item.approval != nil && item.approval?.isPaymentFill != true && choice != "deny" {
+            guard await DeviceAuth.authenticate("Confirm this approval") else {
+                if epoch == sessionEpoch && attentionErrorID == item.id { attentionError = "Authentication required." }
+                return
+            }
+        }
+        guard epoch == sessionEpoch, isConnected, attention.contains(where: { $0.id == item.id }),
+              item.deadline > Date() else { return }
+        do {
+            if let rpc = item.rpc {
+                if let choice { gateway.respond(to: rpc, result: ["choice": choice]) }
+                else { gateway.respond(to: rpc, result: ["answers": answers ?? [:], "outcome": "submitted"]) }
+            } else {
+                // The authority routes profile before checking the exact prompt fields.
+                var params: [String: Any] = ["session_id": item.sid, "prompt_id": item.pid]
+                if !gateway.canonical { params["request_id"] = item.pid }
+                if let profile = item.profile { params["profile"] = profile }
+                if let gen = item.generation { params["execution_generation"] = gen }
+                if let choice { params["choice"] = choice } else { params["answer"] = answers?.values.first ?? "" }
+                let res = try await gateway.request(choice == nil ? "clarify.respond" : "approval.respond", params)
+                guard epoch == sessionEpoch else { return }
+                if res["resolved"]?.bool == false && attentionErrorID == item.id {
+                    attentionError = "This request is no longer pending."
+                }
+            }
+            attention.removeAll { $0.id == item.id }
+        } catch {
+            guard epoch == sessionEpoch, attentionErrorID == item.id else { return }
+            let rpc = error as? GatewayClient.RPCError
+            if rpc?.isAuth == true {
+                attentionError = "Hermes requires sign-in. Reconnect this device and review the request."
+            } else if let rpc, rpc.code != -2 && rpc.code != -3 {
+                let reason = rpc.message.lowercased()
+                if reason.contains("invalid_params") || rpc.code == -32602 {
+                    attentionError = "Hermes rejected the response format (\(rpc.code)). Check gateway compatibility."
+                } else {
+                    attentionError = "Hermes rejected the response (\(rpc.code)). Reopen the chat to check what’s pending."
+                }
+            } else {
+                attentionError = "Delivery unconfirmed. Check the chat and task status before responding again."
+            }
+        }
     }
 }

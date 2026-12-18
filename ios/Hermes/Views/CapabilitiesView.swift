@@ -102,9 +102,7 @@ struct CapabilitiesButton: View {
                 }
                 .foregroundStyle(Theme.textPrimary)
                 .frame(width: 56, height: 56)
-                .background(.ultraThinMaterial, in: Circle())
-                .overlay(Circle().stroke(Theme.strokeStrong))
-                .shadow(color: .black.opacity(0.25), radius: 10, y: 4)
+                .floatingSurface(Circle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Add capabilities")
@@ -134,6 +132,8 @@ struct CapabilitiesSheet: View {
     @State private var found: [HubSkill] = []
     /// Skill names each bot on the machine already has.
     @State private var installedByBot: [String: Set<String>] = [:]
+    @State private var choosing: HubSkill?
+    @State private var targetMachine: Machine?
     @State private var installing: Set<String> = []
     @State private var loading = false
     @State private var error: String?
@@ -252,7 +252,7 @@ struct CapabilitiesSheet: View {
                             }
                             ForEach(shownSkills) { s in skillRow(s, bot: b, machine: m) }
                         } header: { header(query.isEmpty ? "Featured skills" : "Skills", count: shownSkills.count) } footer: {
-                            Text("Skills are added to every bot on \(m.label). To remove one from a single bot, open that bot's Skills.")
+                            Text("Choose which bots receive each skill on \(m.label). To remove one from a single bot, open that bot's Skills.")
                         }
                         .listRowBackground(Theme.surface)
                     }
@@ -267,6 +267,7 @@ struct CapabilitiesSheet: View {
             .onChange(of: query) { _, q in if q.isEmpty { found = [] } }
             .navigationTitle("Add capabilities")
             .navigationBarTitleDisplayMode(.inline)
+            .workspaceBar()
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button { dismiss() } label: { Image(systemName: "xmark") }.accessibilityLabel("Close")
@@ -279,6 +280,14 @@ struct CapabilitiesSheet: View {
             }
             .refreshable { await load() }
             .task(id: scope?.0.id) { await load() }
+            .onChange(of: scope?.0.id) { _, _ in choosing = nil }
+            .sheet(item: $choosing) { skill in
+                if let m = targetMachine, scope?.0 === m {
+                    SkillTargets(skill: skill, machine: m, installed: installedByBot) { names in
+                        Task { await install(skill, targets: names, machine: m) }
+                    }
+                }
+            }
             .sheet(isPresented: $signingIn) {
                 if let m = scope?.0 {
                     NousSignInSheet(machine: m) { Task { await load() } }
@@ -366,7 +375,7 @@ struct CapabilitiesSheet: View {
             } else if installing.contains(s.id) {
                 ProgressView().controlSize(.small)
             } else {
-                pill("Add", filled: true) { Task { await install(s, bot: bot, machine: machine) } }
+                pill("Add", filled: true) { targetMachine = machine; choosing = s }
             }
         }
         .padding(.vertical, 4)
@@ -427,14 +436,16 @@ struct CapabilitiesSheet: View {
         do { found = try await m.searchSkills(q, bot: b) } catch { self.error = error.localizedDescription }
     }
 
-    /// Adds the skill to every bot on the machine that doesn't have it yet.
-    private func install(_ s: HubSkill, bot _: Bot, machine: Machine) async {
-        installing.insert(s.id)
+    private func install(_ s: HubSkill, targets: Set<String>, machine: Machine) async {
+        guard scope?.0 === machine, installing.insert(s.id).inserted else { return }
+        error = nil
         defer { installing.remove(s.id) }
         var failed: [String] = []
-        for b in machine.bots where installedByBot[b.name]?.contains(s.name) != true {
+        for b in machine.bots where targets.contains(b.name) && installedByBot[b.name]?.contains(s.name) != true {
+            guard scope?.0 === machine else { return }
             do {
                 try await machine.installSkill(s.identifier ?? s.name, bot: b)
+                guard scope?.0 === machine else { return }
                 installedByBot[b.name, default: []].insert(s.name)
             } catch {
                 failed.append(b.displayName)
@@ -587,6 +598,7 @@ struct NousSignInSheet: View {
             .background(Theme.background)
             .navigationTitle("Sign in with Nous")
             .navigationBarTitleDisplayMode(.inline)
+            .workspaceBar()
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     if case .done = phase {
@@ -670,6 +682,51 @@ struct NousSignInSheet: View {
                 phase = .failed("The sign-in was cancelled.")
             default:
                 phase = .failed(res["error_message"]?.string ?? "The sign-in didn't finish. Try again.")
+            }
+        }
+    }
+}
+
+private struct SkillTargets: View {
+    let skill: HubSkill
+    let machine: Machine
+    let installed: [String: Set<String>]
+    let confirm: (Set<String>) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var selected: Set<String> = []
+
+    var body: some View {
+        let eligible = Set(machine.bots.map(\.name).filter { installed[$0]?.contains(skill.name) != true })
+        let targets = selected.intersection(eligible)
+        NavigationStack {
+            List {
+                Section {
+                    Button(targets == eligible ? "Clear selection" : "Select all available") {
+                        selected = targets == eligible ? [] : eligible
+                    }
+                    ForEach(machine.bots, id: \.name) { bot in
+                        if eligible.contains(bot.name) {
+                            Toggle(isOn: Binding(get: { selected.contains(bot.name) }, set: { on in
+                                if on { selected.insert(bot.name) } else { selected.remove(bot.name) }
+                            })) {
+                                Text(bot.displayName)
+                                Text(bot.name)
+                            }
+                        } else {
+                            Text("\(bot.displayName) · Already added").foregroundStyle(.secondary)
+                        }
+                    }
+                } header: { Text("\(skill.name) · \(machine.label)") }
+            }
+            .navigationTitle("Choose bots")
+            .navigationBarTitleDisplayMode(.inline)
+            .workspaceBar()
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Add (\(targets.count))") { confirm(targets); dismiss() }
+                        .disabled(targets.isEmpty || !machine.isConnected)
+                }
             }
         }
     }

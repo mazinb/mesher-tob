@@ -4,7 +4,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.hermes.android.core.AppScope
-import app.hermes.android.core.Log
 import app.hermes.android.core.bool
 import app.hermes.android.core.dbl
 import app.hermes.android.core.get
@@ -34,7 +33,14 @@ class RpcError(val code: Int, message: String) : Exception(message) {
 object Http {
     val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .followSslRedirects(false)
+        .build()
+    val sockets = client.newBuilder()
+        .callTimeout(0, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.SECONDS)
+        .pingInterval(30, TimeUnit.SECONDS)
         .build()
 }
 
@@ -53,7 +59,7 @@ class GatewayClient {
         data class Closed(val reason: String) : State()
     }
 
-    class Event(val type: String, val sessionID: String?, val payload: JsonElement, val generation: Int?)
+    class Event(val type: String, val sessionID: String?, val payload: JsonElement, val generation: Int?, val profile: String?)
     class ServerRequest(val id: JsonElement, val method: String, val params: JsonElement)
 
     var state: State by mutableStateOf(State.Idle)
@@ -88,7 +94,7 @@ class GatewayClient {
         val waiter = CompletableDeferred<Unit>()
         readyWaiter = waiter
 
-        socket = Http.client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
+        socket = Http.sockets.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) {
                 AppScope.launch {
                     if (connectionGeneration != generation) return@launch
@@ -120,8 +126,9 @@ class GatewayClient {
         // We answer server→client requests (approval, clarify); `mobile` is a known client kind.
         request("client.capabilities", mapOf("server_requests" to true))
         try {
-            request("client.capabilities", mapOf("client" to mapOf("name" to "hermes-android", "version" to "1.0", "kind" to "mobile")))
+            request("client.capabilities", mapOf("client" to mapOf("name" to "hermes-android", "version" to app.hermes.android.BuildConfig.VERSION_NAME, "kind" to "mobile")))
         } catch (_: Exception) {}
+        if (generation != connectionGeneration || socket == null) throw RpcError(-2, "Connection changed")
         updateState(State.Ready)
         startPinging(generation)
     }
@@ -154,10 +161,22 @@ class GatewayClient {
 
     private fun startPinging(generation: Int) {
         pingJob = AppScope.launch {
+            var failures = 0
             while (true) {
                 delay(15_000)
                 if (connectionGeneration != generation || state != State.Ready) return@launch
-                try { request("ping", emptyMap(), timeoutMs = 10_000) } catch (_: Exception) {}
+                try {
+                    request("ping", emptyMap(), timeoutMs = 10_000)
+                    failures = 0
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    if (connectionGeneration != generation) return@launch
+                    if (++failures >= 2) {
+                        disconnect("Heartbeat timed out")
+                        return@launch
+                    }
+                }
             }
         }
     }
@@ -166,7 +185,6 @@ class GatewayClient {
         val ws = socket ?: throw RpcError(-2, "Not connected to Hermes")
         val id = nextID++
         val frame = toJson(mapOf("jsonrpc" to "2.0", "id" to id, "method" to method, "params" to params))
-        if (method != "ping") Log.rpc("→ $method #$id ${Log.brief(params)}")
         val d = CompletableDeferred<JsonElement>()
         pending[id] = d
         if (!ws.send(frame.toString() + "\n")) {
@@ -210,7 +228,6 @@ class GatewayClient {
             val d = pending.remove(n) ?: return
             val err = frame["error"]
             if (err != null && err !is JsonNull) {
-                Log.rpc("← #$n ERROR ${Log.brief(err)}")
                 d.completeExceptionally(RpcError(err["code"].dbl?.toInt() ?: -1, err["message"].str ?: "Hermes refused the request"))
             } else {
                 d.complete(frame["result"] ?: JsonNull)
@@ -229,12 +246,11 @@ class GatewayClient {
                 readyWaiter?.complete(Unit)
                 readyWaiter = null
             }
-            onEvent?.invoke(Event(type, params["session_id"].str, payload, gen?.toInt()))
+            onEvent?.invoke(Event(type, params["session_id"].str, payload, gen?.toInt(), params["profile"].str ?: payload["profile"].str))
             return
         }
 
         if (method != null && id != null && id !is JsonNull) {
-            Log.rpc("⇐ server request $method")
             onServerRequest?.invoke(ServerRequest(id, method, frame["params"] ?: JsonNull))
         }
     }

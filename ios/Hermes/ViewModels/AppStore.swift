@@ -1,6 +1,8 @@
 import Foundation
 import SwiftUI
+import UIKit
 import Observation
+import Network
 
 @MainActor
 @Observable
@@ -12,16 +14,53 @@ final class AppStore {
     var chat: BotChat?          // the open Bot Chat or side chat
     var group: GroupChat?       // the open group chat
 
-    init() {
+    @ObservationIgnored private let pathMonitor = NWPathMonitor()
+    @ObservationIgnored private var sawNetwork = false
+
+    @ObservationIgnored private var waitingForUnlock = false
+    func restoreAfterUnlock() {
+        guard waitingForUnlock, UIApplication.shared.isProtectedDataAvailable else { return }
+        waitingForUnlock = false
         machines = ServerSettings.machines.map(Machine.init(saved:))
         machines.forEach(wire)
+        Task { await connectAll() }
+    }
+
+    init() {
+        // A push can start the process while WhenUnlocked keychain items are unavailable.
+        waitingForUnlock = !UIApplication.shared.isProtectedDataAvailable
+        if !waitingForUnlock {
+            machines = ServerSettings.machines.map(Machine.init(saved:))
+            machines.forEach(wire)
+        }
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let reachable = path.status == .satisfied
+            Task { @MainActor in
+                guard let self else { return }
+                defer { self.sawNetwork = true }
+                guard self.sawNetwork, reachable, UIApplication.shared.applicationState == .active else { return }
+                for machine in self.machines where machine.isSignedIn {
+                    Task { await machine.networkChanged() }
+                }
+            }
+        }
+        pathMonitor.start(queue: DispatchQueue(label: "hermes.connectivity"))
     }
 
     private func wire(_ m: Machine) {
+        m.onSignOut = { [weak self] machine in
+            guard let self else { return }
+            if self.chat?.machine === machine {
+                self.chat?.browser.enabled = false
+                self.chat = nil
+            }
+            if self.group?.machine === machine { self.group?.close(); self.group = nil }
+        }
         m.onEvent = { [weak self] machine, event in self?.route(event, from: machine) }
         m.onServerRequest = { [weak self] machine, req in self?.route(req, from: machine) }
         m.onConnected = { [weak self] machine in
             guard let self else { return }
+            Task { await machine.catchUp() }
             if let c = self.chat, c.machine === machine { Task { await c.attach() } }
             if let g = self.group, g.machine === machine { Task { await g.poll() } }
         }
@@ -45,6 +84,7 @@ final class AppStore {
         await withTaskGroup(of: Void.self) { group in
             for m in machines { group.addTask { await m.wake() } }
         }
+        for m in machines where m.isConnected { Task { await m.catchUp() } }
         if let c = chat, !c.isStreaming { await c.attach() }
         if let g = group { await g.poll() }
     }
@@ -64,7 +104,6 @@ final class AppStore {
 
     func remove(_ m: Machine) {
         m.signOut()
-        m.deleteCache()
         if chat?.machine === m { chat = nil }
         if group?.machine === m { group = nil }
         machines.removeAll { $0 === m }
@@ -81,7 +120,7 @@ final class AppStore {
     // MARK: Opening chats
 
     func openBotChat(_ bot: Bot, sessionID: String? = nil, side: Bool = false) {
-        guard let m = machine(bot.machineID) else { return }
+        guard let m = machine(bot.machineID), m.isSignedIn else { return }
         if let c = chat, c.bot.id == bot.id, c.isSideChat == side, c.requestedSessionID == sessionID {
             if !c.isStreaming { Task { await c.attach() } }   // returning to it: pick up anything new
             return
@@ -92,7 +131,7 @@ final class AppStore {
     }
 
     func openGroup(machineID: UUID, roomID: String, name: String) {
-        guard let m = machine(machineID) else { return }
+        guard let m = machine(machineID), m.isSignedIn else { return }
         if group?.roomID == roomID { return }
         group?.close()
         let g = GroupChat(machine: m, roomID: roomID, name: name)
@@ -110,24 +149,51 @@ final class AppStore {
     // MARK: Event routing
 
     private func route(_ event: GatewayClient.Event, from m: Machine) {
+        if let sid = event.sessionID ?? event.payload["session_id"]?.string {
+            let profile = event.profile ?? (chat?.machine === m && chat?.owns(sessionID: sid) == true ? chat?.bot.name : nil)
+                ?? m.bots.first { $0.canonicalResolvedID == sid || $0.canonicalSessionID == sid }?.name
+            if ["message.start", "message.complete", "error"].contains(event.type) {
+                let interrupted = event.payload["status"]?.string == "interrupted"
+                let failed = event.type == "error" || event.payload["error"]?.string?.isEmpty == false
+                let status = event.type == "message.start" ? "running" : interrupted ? "stopped" : failed ? "failed" : "complete"
+                if (status == "failed" || status == "stopped"), let profile, let bot = m.bot(named:profile) {
+                    m.alerts.pulse.interrupted(status,sid:sid,bot:bot)
+                }
+                m.alerts.record(status, sid: sid, profile: profile, identity: event.payload["turn_id"]?.string ?? event.generation.map { String($0) })
+            }
+            if let generation = event.generation {
+                m.attention.removeAll { item in
+                    item.sid == sid && (profile == nil || item.profile == profile) &&
+                    item.generation.map { $0 < generation } == true
+                }
+            }
+            let kind = event.type == "approval.request" ? "approval" : event.type == "clarify.request" ? "clarify" : event.type
+            if kind == "approval" || kind == "clarify" || kind == "request.cancel" || kind.hasSuffix(".settled") || kind.hasSuffix(".cancelled") {
+                m.track(kind, sid: sid, profile: profile, data: event.payload, generation: event.generation)
+            }
+        }
         if event.type == "groups.changed", let g = group, g.machine === m {
             let ids = (event.payload["room_ids"]?.array ?? []).compactMap(\.string)
             if ids.isEmpty || ids.contains(g.roomID) { Task { await g.poll() } }
         }
         guard let chat, chat.machine === m, let sid = event.sessionID, chat.owns(sessionID: sid) else { return }
+        if let profile = event.profile, chat.bot.name != profile { return }
         chat.handle(event)
     }
 
     private func route(_ req: GatewayClient.ServerRequest, from m: Machine) {
-        // Approval, clarify and the masked prompts (secret, sudo, vault login / code / unlock) have native
-        // cards. Anything else (desktop-only bridges) gets an explicit "can't answer" so the agent isn't
-        // left waiting. A refusal counts as a decline, so requests for a
-        // chat that isn't on screen stay open for Desktop / the Webapp to answer.
-        guard req.method == "approval" || req.method == "clarify" || SecureRequest.methods.contains(req.method) else {
+        if req.method == "approval" || req.method == "clarify" {
+            guard let sid = req.params["session_id"]?.string else { return }
+            let profile = req.params["profile"]?.string ?? (chat?.machine === m && chat?.owns(sessionID: sid) == true ? chat?.bot.name : nil)
+            m.track(req.method, sid: sid, profile: profile, data: req.params, generation: nil, rpc: req.id)
+            return
+        }
+        guard SecureRequest.methods.contains(req.method) else {
             m.gateway.refuse(req.id, method: req.method)
             return
         }
         guard let chat, chat.machine === m, let sid = req.params["session_id"]?.string, chat.owns(sessionID: sid) else { return }
+        if let profile = req.params["profile"]?.string, chat.bot.name != profile { return }
         chat.handle(req)
     }
 }

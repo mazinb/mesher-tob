@@ -16,7 +16,7 @@ struct VaultGate: View {
                 VStack(spacing: 16) {
                     Image(systemName: "lock.shield.fill").font(.system(size: 44)).foregroundStyle(Theme.textSecondary)
                     Text("Vault locked").font(.title3.weight(.semibold)).foregroundStyle(Theme.textPrimary)
-                    Text("Use \(DeviceAuth.biometryName) to see and manage the logins, cards and addresses saved on \(machine.label).")
+                    Text("Set a device passcode, then use \(DeviceAuth.biometryName) to see and manage the logins, cards and addresses saved on \(machine.label).")
                         .font(.footnote).foregroundStyle(Theme.textSecondary).multilineTextAlignment(.center)
                         .padding(.horizontal, 32)
                     pill(trying ? "Checking…" : "Unlock", style: .primary) { Task { await unlock() } }
@@ -26,6 +26,7 @@ struct VaultGate: View {
             }
         }
         .navigationTitle("Vault")
+        .workspaceBar()
         .task { if !unlocked { await unlock() } }
         .onChange(of: scenePhase) { _, phase in if phase != .active { unlocked = false } }
     }
@@ -280,6 +281,7 @@ private struct VaultAddSheet: View {
             .background(Theme.background)
             .navigationTitle("Add \(kind.singular.lowercased())")
             .navigationBarTitleDisplayMode(.inline)
+            .workspaceBar()
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Cancel") { f = [:]; dismiss() } }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -355,6 +357,7 @@ private struct VaultUnlockSheet: View {
             .background(Theme.background)
             .navigationTitle("Unlock \(source.displayName)")
             .navigationBarTitleDisplayMode(.inline)
+            .workspaceBar()
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Cancel") { password = ""; dismiss() } }
                 ToolbarItem(placement: .topBarTrailing) {

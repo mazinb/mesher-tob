@@ -85,13 +85,13 @@ fun HermesTheme(content: @Composable () -> Unit) {
         primary = c.textPrimary, onPrimary = c.onPrimary, background = c.background, onBackground = c.textPrimary,
         surface = c.background, onSurface = c.textPrimary, surfaceVariant = c.surface, onSurfaceVariant = c.textSecondary,
         surfaceContainer = c.surface, surfaceContainerHigh = c.surfaceRaised, surfaceContainerHighest = c.surfaceRaised,
-        surfaceContainerLow = c.surface, secondaryContainer = c.surfaceRaised, onSecondaryContainer = c.textPrimary,
+        surfaceContainerLow = c.surface, secondaryContainer = androidx.compose.ui.graphics.lerp(c.background, c.textPrimary, 0.09f), onSecondaryContainer = c.textPrimary,
         outline = c.strokeStrong, outlineVariant = c.stroke, error = c.danger,
     ) else lightColorScheme(
         primary = c.textPrimary, onPrimary = c.onPrimary, background = c.background, onBackground = c.textPrimary,
         surface = c.background, onSurface = c.textPrimary, surfaceVariant = c.surface, onSurfaceVariant = c.textSecondary,
         surfaceContainer = c.surface, surfaceContainerHigh = c.surfaceRaised, surfaceContainerHighest = c.surfaceRaised,
-        surfaceContainerLow = c.surface, secondaryContainer = c.surfaceRaised, onSecondaryContainer = c.textPrimary,
+        surfaceContainerLow = c.surface, secondaryContainer = androidx.compose.ui.graphics.lerp(c.background, c.textPrimary, 0.09f), onSecondaryContainer = c.textPrimary,
         outline = c.strokeStrong, outlineVariant = c.stroke, error = c.danger,
     )
     CompositionLocalProvider(LocalHermesColors provides c) {

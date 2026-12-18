@@ -56,18 +56,26 @@ enum BrowserProtocol {
         guard let re = try? NSRegularExpression(pattern: "```" + fence + "[ \\t]*\\n([\\s\\S]*?)```"),
               let m = re.matches(in: reply, range: NSRange(reply.startIndex..., in: reply)).last,
               let r = Range(m.range(at: 1), in: reply) else { return nil }
+        guard NSMaxRange(m.range) <= reply.utf16.count,
+              let whole = Range(m.range, in: reply),
+              reply[whole.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              reply[r].utf8.count <= 32768 else { return nil }
         let list = parse(String(reply[r]))
-        return list.isEmpty ? nil : list
+        return list.isEmpty || list.count > maxActionsPerBlock ? nil : list
     }
 
     static func parse(_ json: String) -> [BrowserAction] {
         guard let data = json.data(using: .utf8), let any = try? JSONSerialization.jsonObject(with: data) else { return [] }
         let raw: [Any]
         if let d = any as? [String: Any] { raw = (d["actions"] as? [Any]) ?? [d] } else { raw = (any as? [Any]) ?? [] }
-        return raw.compactMap { item in
+        let supported: Set<String> = ["open_url", "get_page", "click", "type", "select_option",
+            "set_date", "check", "uncheck", "press_key", "scroll", "wait_for", "submit", "back", "forward", "wait"]
+        let actions: [BrowserAction] = raw.compactMap { item in
             guard let d = item as? [String: Any], let name = (d["action"] as? String)?.lowercased() else { return nil }
+            guard supported.contains(name) else { return nil }
             return BrowserAction(name: name, args: d)
         }
+        return actions.count == raw.count ? actions : []
     }
 
     /// One line for the chat log and the action strip.
@@ -80,8 +88,7 @@ enum BrowserProtocol {
             return "Open " + (BrowserLogic.url(for: raw)?.host() ?? raw)
         case "get_page", "read": return "Read the page"
         case "click": return "Click \(target.isEmpty ? "“" + short(a.string("text") ?? "") + "”" : target)"
-        case "type":
-            return "Type “\(short(a.string("text") ?? ""))” \(target.isEmpty ? "" : "into \(target)")"
+        case "type": return "Enter text in \(target)"
         case "select_option", "select": return "Choose “\(short(a.string("value") ?? a.string("option") ?? ""))” \(target.isEmpty ? "" : "in \(target)")"
         case "set_date": return "Set \(target.isEmpty ? "date" : target) to \(a.string("date") ?? "")"
         case "check": return "Check \(target)"
@@ -97,11 +104,20 @@ enum BrowserProtocol {
         }
     }
 
+    static func pageAddress(_ url: URL?) -> String {
+        guard let url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return "" }
+        parts.query = nil
+        parts.fragment = nil
+        parts.user = nil
+        parts.password = nil
+        return parts.string ?? ""
+    }
+
     static func resultText(_ results: [[String: Any]], url: URL?, title: String) -> String {
-        let payload: [String: Any] = ["results": results, "page": ["url": url?.absoluteString ?? "", "title": title]]
+        let payload: [String: Any] = ["results": results, "page": ["url": pageAddress(url), "title": title]]
         let data = (try? JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])) ?? Data()
-        var json = String(decoding: data, as: UTF8.self)
-        if json.count > 16_000 { json = String(json.prefix(16_000)) + " …(truncated)" }
+        let json = String(decoding: data, as: UTF8.self)
+        if json.count > 16_000 { return resultPrefix + "\n" + #"{"error":"Result too large. Request fewer elements."}"# }
         return resultPrefix + "\n" + json
     }
 }
@@ -115,12 +131,45 @@ final class BrowserAgent {
     enum Ask: Equatable { case permission, limit }
 
     let model = BrowserModel()
-    var enabled: Bool {
-        didSet {
-            UserDefaults.standard.set(enabled, forKey: defaultsKey)
-            if !enabled { stopRun() }
+    // Control is scoped to this browser session. Each action needs its own approval.
+    var enabled = false {
+        didSet { if !enabled { userTookOver() } }
+    }
+    private(set) var pendingResults: String?
+    func sendReviewedResults() {
+        guard enabled, showing, let results = pendingResults else { return }
+        pendingResults = nil
+        running = false
+        strip = nil
+        onResult?(results)
+    }
+
+    private(set) var pendingApproval: String?
+    @ObservationIgnored private var decision: CheckedContinuation<Bool, Never>?
+    @ObservationIgnored private var approvedPage: URL?
+
+    func decide(_ allow: Bool) {
+        let reply = decision
+        decision = nil
+        pendingApproval = nil
+        let valid = allow && enabled && showing && approvedRevision == model.pageRevision && approvedPage == model.webView.url
+        reply?.resume(returning: valid)
+        if !valid { stopRun() }
+    }
+
+    private func confirm(_ action: BrowserAction) async -> Bool {
+        guard enabled, showing, !Task.isCancelled else { return false }
+        approvedPage = model.webView.url
+        approvedRevision = model.pageRevision
+        let host = approvedPage?.host() ?? "New tab"
+        return await withCheckedContinuation { reply in
+            decision = reply
+            let details = (try? JSONSerialization.data(withJSONObject: action.args, options: [.sortedKeys]))
+                .map { String(decoding: $0, as: UTF8.self) } ?? action.name
+            pendingApproval = host + " • " + details
         }
     }
+
     var showing = false
     var detent: PresentationDetent = .large
     var ask: Ask?
@@ -128,14 +177,16 @@ final class BrowserAgent {
     private(set) var running = false
     /// Posts the results as a hidden message (Hermes's next step).
     @ObservationIgnored var onResult: ((String) -> Void)?
-    @ObservationIgnored private let defaultsKey: String
     @ObservationIgnored private var waiting: [BrowserAction] = []
     @ObservationIgnored private var used = 0
     @ObservationIgnored private var run: Task<Void, Never>?
 
-    init(chatID: String) {
-        defaultsKey = "browserControl." + chatID
-        enabled = UserDefaults.standard.bool(forKey: defaultsKey)
+    @ObservationIgnored private var approvedRevision = 0
+    init(chatID _: String) {
+        model.onPageChange { [weak self] in
+            guard let self, self.decision != nil || self.pendingResults != nil else { return }
+            self.stopRun()
+        }
     }
 
     /// You opened a link or a blank browser in this chat.
@@ -147,7 +198,7 @@ final class BrowserAgent {
 
     /// A finished reply asked for browser actions.
     func handle(_ actions: [BrowserAction]) {
-        guard !actions.isEmpty else { return }
+        guard !running, !actions.isEmpty else { return }
         waiting = actions
         if !enabled { ask = .permission; Haptics.warning(); return }
         if used + min(actions.count, BrowserProtocol.maxActionsPerBlock) > BrowserProtocol.maxActionsPerLoop {
@@ -175,6 +226,11 @@ final class BrowserAgent {
     }
 
     private func stopRun() {
+        pendingResults = nil
+        let pending = decision
+        decision = nil
+        pendingApproval = nil
+        pending?.resume(returning: false)
         run?.cancel()
         run = nil
         running = false
@@ -191,18 +247,22 @@ final class BrowserAgent {
             var results: [[String: Any]] = []
             for a in actions {
                 if Task.isCancelled { return }
+                guard await self.confirm(a), !Task.isCancelled, self.enabled,
+                      self.approvedRevision == self.model.pageRevision, self.approvedPage == self.model.webView.url else {
+                    if !Task.isCancelled { self.stopRun() }
+                    return
+                }
                 self.strip = BrowserProtocol.describe(a)
                 var r = await self.model.perform(a)
+                guard !Task.isCancelled, self.enabled else { return }
                 r["action"] = a.name
                 results.append(r)
                 self.used += 1
             }
             if Task.isCancelled { return }
-            self.running = false
             self.run = nil
-            self.onResult?(BrowserProtocol.resultText(results, url: self.model.webView.url, title: self.model.webView.title ?? ""))
-            try? await Task.sleep(for: .seconds(2))
-            if !self.running { self.strip = nil }
+            self.strip = nil
+            self.pendingResults = BrowserProtocol.resultText(results, url: self.model.webView.url, title: self.model.webView.title ?? "")
         }
     }
 }
@@ -213,10 +273,14 @@ extension BrowserModel {
     /// Runs one action in the page. The page runtime (BrowserScripts.core) runs in the app's own content world
     /// (the page can't see or tamper with it); it never reads cookies, storage or password / card / one-time-code values.
     func perform(_ a: BrowserAction) async -> [String: Any] {
+        if !["open_url", "open", "back", "forward", "wait"].contains(a.name),
+           webView.url?.scheme?.lowercased() != "https" {
+            return ["ok": false, "error": "Open an HTTPS page first."]
+        }
         switch a.name {
         case "open_url", "open":
-            guard let raw = a.string("url"), let url = BrowserLogic.url(for: raw), BrowserLogic.isWeb(url) else {
-                return ["ok": false, "error": "open_url needs an http(s) url."]
+            guard let raw = a.string("url"), let url = BrowserLogic.url(for: raw), url.scheme?.lowercased() == "https", url.user == nil, url.password == nil else {
+                return ["ok": false, "error": "Open an HTTPS address without embedded credentials."]
             }
             load(url)
             await settle()
@@ -243,7 +307,7 @@ extension BrowserModel {
     }
 
     private func page() -> [String: Any] {
-        ["ok": true, "url": webView.url?.absoluteString ?? "", "title": webView.title ?? ""]
+        ["ok": true, "url": BrowserProtocol.pageAddress(webView.url), "title": webView.title ?? ""]
     }
 
     /// Lets a navigation start, then waits (up to 20 s) for it to finish.
@@ -281,7 +345,7 @@ extension BrowserModel {
 private enum BrowserScripts {
     static let core = #"""
 // Hermes in-app browser agent. Function body: called with name (action) and args (object); returns a JSON string.
-// Runs in the app's own content world. Never reads cookies, storage, or password / card / one-time-code values.
+// Shared DOM actions. Never access cookies or storage. Omit recognized sensitive input values.
 const S = window.__hbState || (window.__hbState = { ids: new WeakMap(), els: new Map(), next: 1, last: null });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
@@ -548,7 +612,7 @@ const settle = async (quiet = 500, max = 5000) => {
 // ---- snapshots and diffs
 const snapshot = (maxEls) => {
   const items = discover(maxEls).slice(0, maxEls).map((p) => ({ p, d: describe(p.el, p.kind) }));
-  return { url: location.href, title: document.title, items, errors: errorsNow() };
+  return { url: location.origin + location.pathname, title: document.title, items, errors: errorsNow() };
 };
 const BASE = 200;
 const brief = (snap) => ({ url: snap.url, map: new Map(snap.items.map(({ d }) => [d.id, d])), errors: snap.errors });
@@ -658,8 +722,8 @@ const keyInit = (key) => {
 };
 const typeInto = async (el, text, opts = {}) => {
   const f = focusable(el);
-  if (isSecret(f) && typeOf(f) === 'password' || lower(f.getAttribute('autocomplete')).includes('password'))
-    return { ok: false, error: 'Refused: password field. Ask the user to type it in the browser themselves.' };
+  if (isSecret(f))
+    return { ok: false, error: 'Sensitive field. The user must complete this in the browser.' };
   if (f.disabled || f.readOnly) return { ok: false, error: 'Field is ' + (f.disabled ? 'disabled' : 'read-only') + (f.readOnly ? '; if it is a date or picker, use set_date or select_option' : '') + '.' };
   f.scrollIntoView({ block: 'center' });
   try { f.focus({ preventScroll: true }); } catch (e) {}
@@ -874,7 +938,7 @@ const HB = async (name, a) => {
     }
     case 'changes': {
       const after = brief(snapshot(BASE));
-      const res = { ok: true, url: location.href, title: document.title, changes: diff(S.last, after) };
+      const res = { ok: true, url: location.origin + location.pathname, title: document.title, changes: diff(S.last, after) };
       S.last = after; return res;
     }
     case 'click': return observe(async () => { const el = find(a); if (!el) return notFound(); const l = labelOf(el); if (disabledOf(el)) { const cap = captcha(); return { ok: false, error: 'That element is disabled.' + (cap ? ' ' + cap : ' Fill the required fields first.'), label: l }; } await clickAt(el); return { ok: true, clicked: l }; });
@@ -929,7 +993,7 @@ const HB = async (name, a) => {
         if (hit !== gone) { await settle(300, 2000); const r = { ok: true, found: !gone }; const after = brief(snapshot(BASE)); r.changes = diff(S.last, after); S.last = after; return r; }
         await sleep(200);
       }
-      return { ok: false, error: 'Timed out after ' + timeout + ' ms.', url: location.href };
+      return { ok: false, error: 'Timed out after ' + timeout + ' ms.', url: location.origin + location.pathname };
     }
     default: return { ok: false, error: 'Unknown action ' + name + '.' };
   }

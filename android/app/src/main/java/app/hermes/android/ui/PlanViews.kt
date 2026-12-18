@@ -142,6 +142,7 @@ fun PlanChecklist(plan: PlanDoc, onSetState: ((PlanState) -> Unit)?, onApprove: 
             PlanParser.shortTime(plan.updated)?.let { Text("Updated " + it, color = Theme.textTertiary, fontSize = 11.sp) }
         }
         // controls
+        if (onSetState == null) Text("Read only. Controls require a current pinned v1 plan and an enabled plan-mode skill.", color = Theme.textSecondary, fontSize = 12.sp)
         if (onSetState != null && plan.state != PlanState.DONE) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (plan.state == PlanState.ACTIVE) {
@@ -177,7 +178,7 @@ fun PlanChecklist(plan: PlanDoc, onSetState: ((PlanState) -> Unit)?, onApprove: 
         }
     }
     if (confirmStop) {
-        ConfirmDialog("Stop this plan?", "Hermes stops picking up steps. A step that's running finishes its current action, then halts.",
+        ConfirmDialog("Stop this plan?", "Request that Hermes stop scheduling steps. Work already running may continue.",
             "Stop plan", onConfirm = { confirmStop = false; onSetState?.invoke(PlanState.STOPPED) }, onDismiss = { confirmStop = false })
     }
 }

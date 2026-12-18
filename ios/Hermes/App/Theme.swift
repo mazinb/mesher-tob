@@ -103,3 +103,41 @@ struct HermesMark: View {
         .accessibilityLabel("Hermes")
     }
 }
+
+/// Draw the shadow behind the surface only, keeping text and symbols sharp.
+private struct FloatingSurface<S: InsettableShape>: ViewModifier {
+    let shape: S
+    let raised: Bool
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        content.background {
+            ZStack {
+                if opaque {
+                    shape.fill(Theme.surface)
+                } else {
+                    shape.fill(.thinMaterial)
+                    shape.fill(LinearGradient(
+                        colors: [Theme.background.opacity(0.62), Theme.background.opacity(0.25)],
+                        startPoint: .top, endPoint: .bottom))
+                }
+                shape.strokeBorder(Theme.strokeStrong, lineWidth: 0.5)
+                shape.inset(by: 0.75).stroke(
+                    Color.white.opacity(scheme == .dark ? 0.08 : 0.8), lineWidth: 0.5)
+            }
+            .shadow(color: .black.opacity(raised ? 0.09 : 0), radius: 9, y: 3)
+            .allowsHitTesting(false)
+        }
+    }
+}
+
+extension View {
+    func floatingSurface<S: InsettableShape>(_ shape: S, raised: Bool = true) -> some View {
+        modifier(FloatingSurface(shape: shape, raised: raised))
+    }
+
+    func workspaceBar() -> some View {
+        toolbarBackground(.thinMaterial, for: .navigationBar)
+    }
+}

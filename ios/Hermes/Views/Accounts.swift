@@ -213,101 +213,236 @@ struct DestructiveActionButton: View {
     }
 }
 
-// MARK: - Settings → Mailboxes → one mailbox
+// MARK: - Settings → Mailboxes (Safari + Nous connector, serverless)
 
-struct ReconAccountView: View {
-    @State private var recon = ReconConnection.shared
-    @State private var base = EventsSettings.baseURL.absoluteString
-    @State private var testResult: String?
-    @State private var testing = false
-    @State private var confirmDisconnect = false
-    @Environment(\.openURL) private var openURL
-    @State private var showAdvanced = false
+extension Notification.Name {
+    static let openHermesPrompt = Notification.Name("hermes.openPrompt")
+}
+
+struct MailboxesSection: View {
+    @Environment(AppStore.self) private var store
+    @State private var agentReady = false
+    @State private var mainGmailConnected = false
+    @State private var loaded = false
+
+    private var machine: Machine? { store.machines.first(where: \.isShownConnected) }
+    private var defaultBot: Bot? { machine?.bots.first(where: \.isDefault) ?? machine?.bots.first }
 
     var body: some View {
-        List {
-            Section {
-                VStack(spacing: 10) {
-                    Image(systemName: "envelope")
-                        .font(.system(size: 30, weight: .light))
-                        .foregroundStyle(Theme.textPrimary)
-                        .frame(width: 64, height: 64)
-                        .background(Theme.surfaceRaised, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    Text(title).font(.title3.weight(.semibold)).foregroundStyle(Theme.textPrimary)
-                        .lineLimit(1).truncationMode(.middle)
-                    AccountStatusLabel(text: statusText, color: recon.connected ? Theme.success : Theme.textTertiary)
+        Section("Mailboxes") {
+            NavigationLink {
+                MailboxOnboardingView(initialStep: .agent, agentReady: agentReady, mainGmailConnected: mainGmailConnected) {
+                    Task { await refresh() }
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
+            } label: {
+                AccountRow(icon: "paperplane.fill", title: "Agent mailbox",
+                           status: agentReady ? "Connected" : (machine == nil ? "Offline" : "Set up"),
+                           statusColor: agentReady ? Theme.success : Theme.textTertiary)
+            }
+            NavigationLink {
+                MailboxOnboardingView(initialStep: .main, agentReady: agentReady, mainGmailConnected: mainGmailConnected) {
+                    Task { await refresh() }
+                }
+            } label: {
+                AccountRow(icon: "envelope", title: "Main Gmail",
+                           status: mainGmailConnected ? "Connected" : (machine == nil ? "Offline" : "Set up"),
+                           statusColor: mainGmailConnected ? Theme.success : Theme.textTertiary)
+            }
+            NavigationLink {
+                MailboxOnboardingView(initialStep: .agent, agentReady: agentReady, mainGmailConnected: mainGmailConnected) {
+                    Task { await refresh() }
+                }
+            } label: {
+                AddRow(title: "Add mailbox")
+            }
+        }
+        .task(id: machine?.id) { await refresh() }
+    }
+
+    private func refresh() async {
+        guard let m = machine, let bot = defaultBot else {
+            agentReady = false
+            mainGmailConnected = false
+            loaded = true
+            return
+        }
+        let path = (bot.path.isEmpty ? "~/.hermes" : bot.path) + "/gmail-workflows-data/console/flows.json"
+        if let f = try? await m.readText(path: path, profile: bot.name), !f.binary, !f.text.isEmpty {
+            agentReady = true
+        } else {
+            agentReady = false
+        }
+        if let state = try? await m.connectorStates(bot) {
+            mainGmailConnected = state.connected.contains("gmail")
+        } else {
+            mainGmailConnected = false
+        }
+        loaded = true
+    }
+}
+
+struct MailboxOnboardingView: View {
+    enum Step: String, CaseIterable, Identifiable {
+        case agent = "1. Agent Gmail"
+        case main = "2. Main Gmail"
+        var id: String { rawValue }
+    }
+
+    @Environment(AppStore.self) private var store
+    @Environment(\.openURL) private var openURL
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var step: Step
+    @State private var agentReady: Bool
+    @State private var mainGmailConnected: Bool
+    @State private var busy = false
+    @State private var statusText: String?
+    @State private var errorText: String?
+    var onChanged: (() -> Void)? = nil
+
+    init(initialStep: Step, agentReady: Bool, mainGmailConnected: Bool, onChanged: (() -> Void)? = nil) {
+        _step = State(initialValue: initialStep)
+        _agentReady = State(initialValue: agentReady)
+        _mainGmailConnected = State(initialValue: mainGmailConnected)
+        self.onChanged = onChanged
+    }
+
+    private var machine: Machine? { store.machines.first(where: \.isShownConnected) }
+    private var defaultBot: Bot? { machine?.bots.first(where: \.isDefault) ?? machine?.bots.first }
+
+    var body: some View {
+        Form {
+            Section {
+                Picker("Step", selection: $step) {
+                    ForEach(Step.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
                 .listRowBackground(Color.clear)
             }
 
-            Section {
-                if recon.connected {
-                    SecondaryActionButton(title: "Manage", icon: "safari") {
-                        openURL(URL(string: "https://recon.getzoro.com/")!)
+            if step == .agent {
+                Section("Agent Gmail") {
+                    HStack {
+                        Text("Status")
+                        Spacer()
+                        StatusDot(label: agentReady ? "Connected" : "Not connected",
+                                  color: agentReady ? Theme.success : Theme.textTertiary)
                     }
-                } else {
-                    PrimaryActionButton(title: "Connect", icon: "person.crop.circle.badge.checkmark", busy: recon.connecting) {
-                        Task { await recon.connect() }
+                    Button {
+                        if let url = URL(string: "https://accounts.google.com/AddSession?service=mail") {
+                            openURL(url)
+                        }
+                    } label: {
+                        Label("Sign in to Gmail in Safari", systemImage: "safari")
                     }
+                    Button {
+                        Task { await connectGmailViaNous() }
+                    } label: {
+                        HStack {
+                            Label("Connect via Nous in Safari", systemImage: "link")
+                            Spacer()
+                            if busy { ProgressView().controlSize(.small) }
+                        }
+                    }
+                    .disabled(busy || machine == nil || defaultBot == nil)
                 }
-                if let e = recon.lastError { Text(e).font(.footnote).foregroundStyle(Theme.danger) }
-            }
-            .listRowBackground(recon.connected ? Theme.surface : Color.clear)
-            .listRowSeparator(.hidden)
+            } else {
+                Section("Main Gmail") {
+                    HStack {
+                        Text("Nous Gmail")
+                        Spacer()
+                        StatusDot(label: mainGmailConnected ? "Connected" : "Not connected",
+                                  color: mainGmailConnected ? Theme.success : Theme.textTertiary)
+                    }
+                    Button {
+                        Task { await connectGmailViaNous() }
+                    } label: {
+                        HStack {
+                            Label("Connect in Safari", systemImage: "safari")
+                            Spacer()
+                            if busy { ProgressView().controlSize(.small) }
+                        }
+                    }
+                    .disabled(busy || machine == nil || defaultBot == nil)
 
-            Section {
-              DisclosureGroup("Advanced", isExpanded: $showAdvanced) {
-                TextField("Events service", text: $base)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                    .onSubmit(saveBase)
-                if recon.connected {
-                    Button(testing ? "Testing…" : "Test connection") { saveBase(); Task { await test() } }
-                        .disabled(testing)
+                    Button {
+                        openMainGmailPrompt()
+                    } label: {
+                        Label("Connect with Hermes prompt", systemImage: "bubble.left.and.text.bubble.right")
+                    }
+                    .disabled(defaultBot == nil)
                 }
-                if let testResult { Text(testResult).font(.footnote).foregroundStyle(Theme.textSecondary) }
-              }
-              .tint(Theme.textSecondary)
             }
 
-            if recon.connected {
+            if let statusText {
                 Section {
-                    DestructiveActionButton(title: "Disconnect") { confirmDisconnect = true }
+                    Text(statusText).font(.footnote).foregroundStyle(Theme.textSecondary)
                 }
-                .listRowBackground(Theme.surface)
+            }
+            if let errorText {
+                Section {
+                    Text(errorText).font(.footnote).foregroundStyle(Theme.danger)
+                }
             }
         }
-        .listRowBackground(Theme.surface)
-        .scrollContentBackground(.hidden)
-        .background(Theme.background)
-        .navigationTitle("Mailbox")
+        .navigationTitle("Mailboxes")
         .navigationBarTitleDisplayMode(.inline)
-        .tint(Theme.textPrimary)
-        .onAppear { recon.refresh() }
-        .confirmationDialog("Disconnect this mailbox?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
-            Button("Disconnect", role: .destructive) { recon.disconnect() }
+    }
+
+    private func connectGmailViaNous() async {
+        guard let m = machine, let bot = defaultBot else {
+            errorText = "Connect a machine first."
+            return
+        }
+        busy = true
+        errorText = nil
+        statusText = "Starting Nous connector…"
+        defer { busy = false }
+        do {
+            var op = try await m.connectApp("gmail", bot: bot)
+            var opened = false
+            for _ in 0..<150 {
+                if op.state == "connected" {
+                    mainGmailConnected = true
+                    statusText = "Gmail connected."
+                    Haptics.success()
+                    onChanged?()
+                    return
+                }
+                if ["failed", "expired", "skipped"].contains(op.state) {
+                    errorText = op.detail ?? "Gmail didn't connect. Try again."
+                    statusText = nil
+                    return
+                }
+                if let url = op.connectURL, !opened {
+                    opened = true
+                    statusText = "Finish signing in in Safari…"
+                    openURL(url)
+                }
+                if op.settled { break }
+                try await Task.sleep(for: .seconds(2))
+                guard !op.opID.isEmpty else { break }
+                op = try await m.connectStatus(op.opID, slug: "gmail", bot: bot)
+            }
+            if let state = try? await m.connectorStates(bot), state.connected.contains("gmail") {
+                mainGmailConnected = true
+                statusText = "Gmail connected."
+                Haptics.success()
+                onChanged?()
+            } else if !opened {
+                errorText = op.detail ?? "Gmail connector needs Nous sign-in in Capabilities."
+                statusText = nil
+            }
+        } catch {
+            errorText = error.localizedDescription
+            statusText = nil
         }
     }
 
-    private var title: String {
-        if let e = recon.email, !e.isEmpty, recon.connected { return e }
-        return "Mailbox"
-    }
-
-    private var statusText: String {
-        recon.connected ? "Connected" : "Not connected"
-    }
-
-    private func saveBase() {
-        let t = base.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let u = URL(string: t), u.scheme != nil { EventsSettings.baseURL = u } else { base = EventsSettings.baseURL.absoluteString }
-    }
-
-    private func test() async {
-        testing = true
-        defer { testing = false }
-        do { _ = try await EventsClient().test(); testResult = "Connected." }
-        catch { testResult = error.localizedDescription }
+    private func openMainGmailPrompt() {
+        guard let bot = defaultBot else { return }
+        let prompt = "Connect my main Gmail using the Nous Gmail connector (open Safari OAuth link if needed), confirm the connected account, and refresh the gmail-workflows mailbox snapshot."
+        NotificationCenter.default.post(name: .openHermesPrompt, object: nil, userInfo: ["bot": bot, "prompt": prompt])
+        dismiss()
     }
 }

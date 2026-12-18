@@ -82,6 +82,7 @@ struct DefaultModelPicker: View {
         .scrollContentBackground(.hidden)
         .background(Theme.background)
         .navigationTitle("Default model")
+        .workspaceBar()
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { Task { await load(refresh: true) } } label: { Image(systemName: "arrow.clockwise") }
@@ -215,6 +216,7 @@ struct ProvidersView: View {
         .scrollContentBackground(.hidden)
         .background(Theme.background)
         .navigationTitle("Providers")
+        .workspaceBar()
         .refreshable { await load() }
         .task { await load() }
     }
@@ -373,6 +375,7 @@ struct ProviderDetailView: View {
         .scrollContentBackground(.hidden)
         .background(Theme.background)
         .navigationTitle(entry.name)
+        .workspaceBar()
         .overlay { if busy { ProgressView() } }
         .sheet(item: $keySheet) { k in ApiKeySheet(machine: machine, variable: k) { await onChange() } }
         .sheet(item: $signIn) { a in OAuthSignInSheet(machine: machine, provider: a) { await onChange() } }
@@ -491,6 +494,7 @@ struct AddProviderView: View {
         .scrollContentBackground(.hidden)
         .background(Theme.background)
         .navigationTitle("Add a provider")
+        .workspaceBar()
         .sheet(item: $keySheet) { k in ApiKeySheet(machine: machine, variable: k, onChange: onChange) }
         .sheet(item: $signIn) { a in OAuthSignInSheet(machine: machine, provider: a, onChange: onChange) }
     }
@@ -535,6 +539,7 @@ struct ApiKeySheet: View {
             .background(Theme.background)
             .navigationTitle(variable.providerLabel)
             .navigationBarTitleDisplayMode(.inline)
+            .workspaceBar()
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -621,6 +626,7 @@ struct OAuthSignInSheet: View {
             .background(Theme.background)
             .navigationTitle(provider.name)
             .navigationBarTitleDisplayMode(.inline)
+            .workspaceBar()
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button(done ? "Done" : "Cancel") {
@@ -739,6 +745,7 @@ struct CustomEndpointForm: View {
         .scrollContentBackground(.hidden)
         .background(Theme.background)
         .navigationTitle(existing == nil ? "Custom endpoint" : existing!.name)
+        .workspaceBar()
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { Task { await save() } } label: {
@@ -879,6 +886,7 @@ struct LocalModelsView: View {
         .scrollContentBackground(.hidden)
         .background(Theme.background)
         .navigationTitle("Local models")
+        .workspaceBar()
         .refreshable { await load() }
         .task { await load() }
         .confirmationDialog("Delete this model from \(machine.label)?", isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } }), titleVisibility: .visible) {

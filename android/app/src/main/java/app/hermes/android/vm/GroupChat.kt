@@ -60,7 +60,7 @@ class GroupChat(machine: Machine, val roomID: String, name: String) {
         pollJob = AppScope.launch {
             while (true) {
                 delay(if (isWorking || isOffline) 3_000 else 12_000)
-                poll()
+                if (AppStore.foreground) poll()
             }
         }
     }
@@ -70,13 +70,15 @@ class GroupChat(machine: Machine, val roomID: String, name: String) {
         val g = machine?.gateway ?: return
         try {
             var more = true
-            while (more) {
+            var pages = 0
+            while (more && pages++ < 50) {
+                val previous = cursor
                 val res = g.request("groups.log", mapOf("room_id" to roomID, "since_seq" to cursor, "limit" to 200))
                 val new = res["events"].arr.orEmpty().mapNotNull { RoomMessage.fromEvent(it) }
                 val known = messages.map { it.id }.toSet()
                 messages = messages + new.filter { it.id !in known }
-                cursor = res["cursor"].dbl?.toInt() ?: cursor
-                more = res["has_more"].bool ?: false
+                cursor = maxOf(cursor, res["cursor"].dbl?.toInt() ?: cursor)
+                more = cursor > previous && res["has_more"].bool == true
             }
             val state = g.request("groups.state", mapOf("room_id" to roomID))
             state["room"]?.let { room ->

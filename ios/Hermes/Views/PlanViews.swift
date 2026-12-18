@@ -7,38 +7,19 @@ extension PlanStepStatus {
         switch self {
         case .done: return Theme.success
         case .running: return Theme.textPrimary
-        case .needsApproval: return Theme.warning
+        case .needsApproval: return Color.orange
         case .blocked: return Theme.danger
         case .todo, .skipped: return Theme.textTertiary
         }
     }
 }
 
-/// The status glyph: a status dot (tap to read it); a spinner while an agent or subagent is on the step.
+/// The status glyph: a spinner while an agent or subagent is on the step.
 struct PlanStatusIcon: View {
     let status: PlanStepStatus
     var size: CGFloat = 20
-    var dot = false
 
     var body: some View {
-        if dot {
-            StatusDot(label: status.label, color: dotColor, size: 10, inline: true)
-        } else {
-            glyph
-        }
-    }
-
-    private var dotColor: Color {
-        switch status {
-        case .done: return Theme.success
-        case .running: return Theme.success
-        case .needsApproval: return Theme.warning
-        case .blocked: return Theme.danger
-        case .todo, .skipped: return Theme.textTertiary
-        }
-    }
-
-    private var glyph: some View {
         Group {
             switch status {
             case .running:
@@ -47,7 +28,7 @@ struct PlanStatusIcon: View {
             case .done:
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.success)
             case .needsApproval:
-                Image(systemName: "hand.raised.circle.fill").foregroundStyle(Theme.warning)
+                Image(systemName: "hand.raised.circle.fill").foregroundStyle(Color.orange)
             case .blocked:
                 Image(systemName: "exclamationmark.octagon.fill").foregroundStyle(Theme.danger)
             case .skipped:
@@ -70,7 +51,7 @@ struct PlanBarSummary: View {
             if plan.runningCount > 0 && plan.state == .active {
                 ProgressView().controlSize(.mini).tint(Theme.textSecondary)
             } else if plan.waitingOnYou > 0 {
-                Image(systemName: "hand.raised.fill").font(.caption2).foregroundStyle(Theme.warning)
+                Image(systemName: "hand.raised.fill").font(.caption2).foregroundStyle(Color.orange)
             } else if plan.state == .done {
                 Image(systemName: "checkmark.circle.fill").font(.caption2).foregroundStyle(Theme.success)
             }
@@ -97,8 +78,9 @@ struct PlanChecklistView: View {
     var onSetState: ((PlanState) -> Void)? = nil
     var onApprove: ((PlanStep) -> Void)? = nil
     var busy = false
-    /// The step a tapped push points at: opened and tinted.
     var highlight: String? = nil
+    var autoApprove: String? = nil
+    var onAutoApproved: (() -> Void)? = nil
 
     @State private var expanded: Set<String> = []
     @State private var confirmStop = false
@@ -112,10 +94,6 @@ struct PlanChecklistView: View {
             VStack(spacing: 0) {
                 ForEach(Array(plan.steps.enumerated()), id: \.element.id) { i, step in
                     row(step)
-                        .padding(.horizontal, step.id == highlight ? 8 : 0)
-                        .background(step.id == highlight ? step.status.tint.opacity(0.12) : .clear,
-                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .id(step.id)
                     if i < plan.steps.count - 1 {
                         Rectangle().fill(Theme.stroke).frame(height: 1).padding(.leading, 44)
                     }
@@ -127,12 +105,19 @@ struct PlanChecklistView: View {
         .padding(16)
         .frame(maxWidth: Theme.maxContentWidth, alignment: .leading)
         .frame(maxWidth: .infinity)
-        .onChange(of: highlight, initial: true) { _, h in if let h { expanded.insert(h) } }
+        .onAppear {
+            if let h = highlight { expanded.insert(h) }
+            if let a = autoApprove, let st = plan.steps.first(where: { $0.id == a }), st.status == .needsApproval, let onApprove {
+                onAutoApproved?()
+                onApprove(st)
+            }
+        }
+        .onChange(of: highlight) { _, h in if let h { expanded.insert(h) } }
         .confirmationDialog("Stop this plan?", isPresented: $confirmStop, titleVisibility: .visible) {
             Button("Stop plan", role: .destructive) { onSetState?(.stopped) }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Hermes stops picking up steps. A step that's running finishes its current action, then halts.")
+            Text("Request that Hermes stop scheduling steps. Work already running may continue.")
         }
     }
 
@@ -144,7 +129,6 @@ struct PlanChecklistView: View {
                 statePill
             }
             if let goal = plan.goal {
-                // One line; tap to read the whole goal.
                 Text(goal).font(.subheadline).foregroundStyle(Theme.textSecondary)
                     .lineLimit(goalOpen ? nil : 1)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -163,13 +147,18 @@ struct PlanChecklistView: View {
     private var statePill: some View {
         let (text, color): (String, Color) = {
             switch plan.state {
-            case .active: return plan.waitingOnYou > 0 ? ("Needs you", Theme.warning) : (plan.runningCount > 0 ? "Running" : "Active", Theme.success)
-            case .paused: return ("Paused", Theme.textTertiary)
+            case .active: return plan.waitingOnYou > 0 ? ("Needs you", Color.orange) : (plan.runningCount > 0 ? "Running" : "Active", Theme.success)
+            case .paused: return ("Paused", Color.orange)
             case .stopped: return ("Stopped", Theme.danger)
             case .done: return ("Done", Theme.success)
             }
         }()
-        return StatusDot(label: text, color: color)
+        return HStack(spacing: 5) {
+            Circle().fill(color).frame(width: 7, height: 7)
+            Text(text).font(.caption.weight(.semibold)).foregroundStyle(Theme.textPrimary)
+        }
+        .padding(.horizontal, 9).padding(.vertical, 4)
+        .background(Theme.surfaceRaised, in: Capsule())
     }
 
     private var controls: some View {
@@ -208,7 +197,7 @@ struct PlanChecklistView: View {
                 withAnimation(.snappy) { if open { expanded.remove(s.id) } else { expanded.insert(s.id) } }
             } label: {
                 HStack(alignment: .top, spacing: 12) {
-                    PlanStatusIcon(status: s.status, dot: true).padding(.top, 1)
+                    PlanStatusIcon(status: s.status).padding(.top, 1)
                     VStack(alignment: .leading, spacing: 3) {
                         Text("\(s.id) · \(s.title)")
                             .font(.subheadline.weight(s.status == .running ? .semibold : .regular))
@@ -244,8 +233,7 @@ struct PlanChecklistView: View {
             if open { details(s).padding(.leading, 36) }
         }
         .padding(.vertical, 10)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(s.id) \(s.title), \(s.status.label)")
+        .accessibilityElement(children: .contain)
     }
 
     @ViewBuilder
@@ -266,6 +254,9 @@ struct PlanChecklistView: View {
                     .padding(.horizontal, 7).padding(.vertical, 2)
                     .background(Theme.surfaceRaised, in: Capsule())
                     .foregroundStyle(Theme.textPrimary)
+                }
+                if s.status == .needsApproval || s.status == .blocked {
+                    Text(s.status.label).font(.caption.weight(.semibold)).foregroundStyle(s.status.tint)
                 }
                 if let time { Text(time).font(.caption).foregroundStyle(Theme.textTertiary) }
             }
@@ -320,57 +311,3 @@ struct PlanChecklistView: View {
         return d.formatted(date: .omitted, time: .shortened) + line[sep.lowerBound...]
     }
 }
-
-#if DEBUG
-/// Screenshot harness: -PlanShot <path to a plan .md> shows the pinned plan panel over an empty chat,
-/// rendered by the real checklist view (no machine needed).
-struct PlanShotHarness: View {
-    let path: String
-    @State private var text: String = ""
-    @State private var push = PushService.shared
-    @State private var focus: String?
-
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                if let plan = PlanParser.parse(text) {
-                    HStack(spacing: 10) {
-                        Image(systemName: "checklist").font(.subheadline).foregroundStyle(Theme.textSecondary)
-                        Text((path as NSString).lastPathComponent).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.textPrimary)
-                        PlanBarSummary(plan: plan)
-                        Spacer()
-                        Image(systemName: "chevron.up").font(.caption.weight(.semibold)).foregroundStyle(Theme.textSecondary)
-                    }
-                    .padding(.horizontal, 16).frame(height: 44)
-                    Rectangle().fill(Theme.stroke).frame(height: 1)
-                    ScrollView {
-                        PlanChecklistView(plan: plan, onSetState: { _ in }, onApprove: { _ in }, highlight: focus)
-                    }
-                    .onChange(of: push.pendingFocus?.id, initial: true) { _, _ in
-                        // A tapped push lands here too (no machine in the harness): highlight its step.
-                        if let f = push.pendingFocus { focus = f.step.isEmpty ? nil : f.step; push.pendingFocus = nil }
-                    }
-                    .frame(maxHeight: .infinity)
-                    .background(Theme.surface)
-                    Rectangle().fill(Theme.stroke).frame(height: 1)
-                    HStack {
-                        Text("Message Hermes").font(.body).foregroundStyle(Theme.textTertiary)
-                        Spacer()
-                        Image(systemName: "mic.fill").foregroundStyle(Theme.textSecondary)
-                    }
-                    .padding(14)
-                    .background(Theme.surface, in: Capsule())
-                    .padding(12)
-                } else {
-                    Text("No plan at \(path)").foregroundStyle(Theme.textSecondary).padding()
-                    Spacer()
-                }
-            }
-            .background(Theme.background)
-            .navigationTitle("Hermes")
-            .navigationBarTitleDisplayMode(.inline)
-        }
-        .task { text = (try? String(contentsOfFile: path, encoding: .utf8)) ?? "" }
-    }
-}
-#endif

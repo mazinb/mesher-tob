@@ -17,7 +17,9 @@ object ServerSettings {
 
     private val prefs: SharedPreferences by lazy { AppContext.app.getSharedPreferences("hermes", Context.MODE_PRIVATE) }
 
-    private val secure: SharedPreferences by lazy {
+    private val secure: SharedPreferences? by lazy {
+        // Discard tokens written by older builds during a Keystore failure.
+        AppContext.app.deleteSharedPreferences("hermes.tokens.fallback")
         try {
             val key = MasterKey.Builder(AppContext.app).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
             EncryptedSharedPreferences.create(
@@ -26,8 +28,7 @@ object ServerSettings {
                 EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
             )
         } catch (e: Exception) {
-            Log.rpc("encrypted prefs unavailable: ${e.message}")
-            AppContext.app.getSharedPreferences("hermes.tokens.fallback", Context.MODE_PRIVATE)
+            null
         }
     }
 
@@ -44,12 +45,32 @@ object ServerSettings {
             prefs.edit().putString(MACHINES_KEY, arr.toString()).apply()
         }
 
-    fun tokens(id: String): AuthTokens? = secure.getString("tokens-$id", null)?.let { parseJson(it) }?.let { AuthTokens.fromJson(it) }
+    fun permits(machine: SavedMachine): Boolean =
+        machine.url.startsWith("https://") ||
+            (machine.url.startsWith("http://") && prefs.getString("httpConsent." + machine.id, null) == machine.url)
 
-    fun setTokens(t: AuthTokens?, id: String) {
-        if (t == null) secure.edit().remove("tokens-$id").apply()
-        else secure.edit().putString("tokens-$id", t.toJson().toString()).apply()
+    fun rememberConsent(machine: SavedMachine) {
+        if (machine.url.startsWith("http://")) prefs.edit().putString("httpConsent." + machine.id, machine.url).apply()
     }
+
+    fun tokens(id: String): AuthTokens? = try {
+        secure?.getString("tokens-$id", null)?.let { parseJson(it) }?.let { AuthTokens.fromJson(it) }
+    } catch (_: Exception) {
+        null
+    }
+
+    fun setTokens(t: AuthTokens?, id: String): Boolean = try {
+        if (t == null) prefs.edit().remove("httpConsent." + id).apply()
+        val edit = secure?.edit()
+        if (t == null) edit?.remove("tokens-$id") else edit?.putString("tokens-$id", t.toJson().toString())
+        edit?.commit() == true
+    } catch (_: Exception) {
+        false
+    }
+
+    fun relayKey(binding: String) = secure?.getString("relay." + binding, null)
+    fun saveRelayKey(binding: String, key: String?): Boolean =
+        secure?.edit()?.putString("relay." + binding, key)?.commit() == true
 
     var appearance: String
         get() = prefs.getString("appearance", "system") ?: "system"
@@ -76,17 +97,17 @@ object ServerSettings {
         var s = input.trim()
         if (s.isEmpty()) return null
         val hadScheme = s.contains("://")
-        if (!hadScheme) s = "http://$s"
+        if (!hadScheme) s = "https://$s"
         s = s.trimEnd('/')
         val u = Uri.parse(s)
         val host = u.host ?: return null
         if (host.isEmpty()) return null
-        var scheme = u.scheme ?: "http"
+        val scheme = u.scheme?.lowercase() ?: return null
+        if (scheme !in setOf("https", "http") || u.userInfo != null || u.query != null || u.fragment != null) return null
         var port = u.port
-        if (!hadScheme && host.endsWith(".ts.net")) scheme = "https"
-        else if (!hadScheme && port == -1) port = 9120
+        if (!hadScheme && !host.endsWith(".ts.net", ignoreCase = true) && port == -1) port = 9120
         val path = (u.encodedPath ?: "").trimEnd('/')
-        val hostPart = if (host.contains(':')) "[$host]" else host
+        val hostPart = if (host.contains(':') && !host.startsWith('[')) "[$host]" else host
         return "$scheme://$hostPart${if (port != -1) ":$port" else ""}$path"
     }
 }

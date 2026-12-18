@@ -65,13 +65,16 @@ final class GroupChat: Identifiable {
         guard await ensureConnected(), let g = machine?.gateway else { return }
         do {
             var more = true
-            while more {
+            var pages = 0
+            while more && pages < 50 {
+                pages += 1
+                let previous = cursor
                 let res = try await g.request("groups.log", ["room_id": roomID, "since_seq": cursor, "limit": 200])
                 let new = (res["events"]?.array ?? []).compactMap(RoomMessage.init(event:))
                 let known = Set(messages.map(\.id))
                 messages += new.filter { !known.contains($0.id) }
-                cursor = Int(res["cursor"]?.double ?? Double(cursor))
-                more = res["has_more"]?.bool ?? false
+                cursor = max(cursor, (res["cursor"]?.double).flatMap { Int(exactly: $0) } ?? cursor)
+                more = cursor > previous && res["has_more"]?.bool == true
             }
             let state = try await g.request("groups.state", ["room_id": roomID])
             if let room = state["room"] {

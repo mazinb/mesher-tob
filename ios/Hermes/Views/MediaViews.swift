@@ -209,6 +209,7 @@ private struct ImageViewer: View {
             .background(Color.black)
             .navigationTitle(name)
             .navigationBarTitleDisplayMode(.inline)
+            .workspaceBar()
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Done") { dismiss() } }
