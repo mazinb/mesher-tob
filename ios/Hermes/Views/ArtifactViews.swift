@@ -198,7 +198,7 @@ struct ArtifactPane: View {
                 let latest = idx == nil
                 VStack(spacing: 0) {
                     if !fullScreen { header(art) }
-                    if !(fullScreen && !book.isDirty(art.path)) { controls(art, idx: idx) }
+                    if book.isDirty(art.path) { controls(art) }
                     Rectangle().fill(Theme.stroke).frame(height: 1)
                     content(art, idx: idx)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -267,8 +267,10 @@ struct ArtifactPane: View {
                     Text(art.name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
                 }
                 .padding(.leading, 16)
+                .contextMenu { editMenu(art) }
                 Spacer(minLength: 0)
             }
+            versionTrailing(art)
             if let onFullScreen {
                 Button { Haptics.tap(); onFullScreen() } label: {
                     Image(systemName: "arrow.up.left.and.arrow.down.right").font(.subheadline.weight(.medium))
@@ -298,6 +300,19 @@ struct ArtifactPane: View {
             .foregroundStyle(selected ? Theme.onPrimary : Theme.textPrimary)
         }
         .buttonStyle(.plain)
+        .contextMenu { editMenu(a) }
+    }
+
+    /// Edit / Preview live behind a long-press: the bar itself stays a single chips row.
+    private func editMenu(_ a: Artifact) -> some View {
+        Group {
+            if book.editing.contains(a.path) {
+                Button("Preview") { setEditing(a, false) }
+            } else {
+                Button("Edit") { setEditing(a, true) }
+                    .disabled(a.truncated || index(a) != nil)
+            }
+        }
     }
 
     @ViewBuilder
@@ -323,38 +338,20 @@ struct ArtifactPane: View {
         }
     }
 
-    // Row 2: version stepper, Save / Discard.
-    private func controls(_ art: Artifact, idx: Int?) -> some View {
-        let dirty = book.isDirty(art.path)
-        let n = art.versions.count
-        let shown = idx ?? max(n - 1, 0)
-        return HStack(spacing: 8) {
-            if n > 1 {
-                HStack(spacing: 2) {
-                    Button { step(art, to: shown - 1) } label: { Image(systemName: "chevron.left").frame(width: 28, height: 28) }
-                        .disabled(dirty || shown == 0)
-                    Text(idx == nil ? "Latest · v\(n)" : "v\(shown + 1) of \(n)")
-                        .font(.caption.monospacedDigit()).foregroundStyle(Theme.textSecondary)
-                        .frame(minWidth: 72)
-                    Button { step(art, to: shown + 1) } label: { Image(systemName: "chevron.right").frame(width: 28, height: 28) }
-                        .disabled(dirty || idx == nil)
-                }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(Theme.textPrimary)
-            }
+    // Dirty row: Discard / Save. The version stepper lives in the pane's top bar (and the
+    // full-screen nav bar's trailing slot); editing is entered from the title/chip menu.
+    private func controls(_ art: Artifact) -> some View {
+        HStack(spacing: 8) {
             Spacer(minLength: 4)
-
-            if dirty {
-                Button { confirmDiscard = true } label: { Image(systemName: "arrow.uturn.backward").frame(width: 28, height: 28) }
-                    .foregroundStyle(Theme.textSecondary)
-                    .accessibilityLabel("Discard changes")
-                if saving {
-                    ProgressView().controlSize(.small).frame(width: 44)
-                } else {
-                    Button("Save") { Task { await save(force: false) } }
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Theme.textPrimary)
-                }
+            Button { confirmDiscard = true } label: { Image(systemName: "arrow.uturn.backward").frame(width: 28, height: 28) }
+                .foregroundStyle(Theme.textSecondary)
+                .accessibilityLabel("Discard changes")
+            if saving {
+                ProgressView().controlSize(.small).frame(width: 44)
+            } else {
+                Button("Save") { Task { await save(force: false) } }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.textPrimary)
             }
         }
         .padding(.horizontal, 12)
