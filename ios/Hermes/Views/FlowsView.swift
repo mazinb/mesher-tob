@@ -24,6 +24,7 @@ final class FlowsModel {
         let watch: String?
         let reply: String?
         let steps: [String]
+        var bot: String?
         var lastRun: LastRun?
     }
 
@@ -205,6 +206,15 @@ final class FlowsModel {
         }
     }
 
+    /// Flow edit: send a flow-update request patch, then re-read the snapshot.
+    func updateFlow(_ flowID: String, patch: [String: Any], machines: [Machine]) {
+        Task {
+            if await send(["action": "update", "flow": flowID, "patch": patch]) {
+                await load(machines: machines)
+            }
+        }
+    }
+
     /// Write one request file into `console/requests/`; the engine takes it from there.
     @discardableResult
     func send(_ payload: [String: Any]) async -> Bool {
@@ -265,6 +275,7 @@ final class FlowsModel {
                         watch: f["watch_mailbox"] as? String,
                         reply: f["reply_mailbox"] as? String,
                         steps: (f["steps"] as? [Any])?.compactMap { $0 as? String } ?? [],
+                        bot: f["bot"] as? String,
                         lastRun: lr.map {
                             LastRun(status: $0["status"] as? String,
                                     updated: $0["updated"] as? String,
@@ -309,6 +320,11 @@ final class FlowsModel {
 
 // MARK: - List (the tab)
 
+/// Dismiss the keyboard from anywhere (tap Done on the keyboard bar).
+func hideKeyboard() {
+    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+}
+
 /// The Flows tab: the mail automations that run on the agent's machine. Read the
 /// snapshot, toggle flows, approve or reject pending rules, describe a change.
 struct FlowsView: View {
@@ -335,6 +351,7 @@ struct FlowsView: View {
         }
         .listRowBackground(Theme.surface)
         .scrollContentBackground(.hidden)
+        .scrollDismissesKeyboard(.interactively)
         .background(Theme.background.ignoresSafeArea())
         .navigationTitle("Flows")
         .navigationBarTitleDisplayMode(.large)
@@ -345,6 +362,10 @@ struct FlowsView: View {
                     Image(systemName: "gearshape").foregroundStyle(Theme.textPrimary)
                 }
                 .accessibilityLabel("Settings")
+            }
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Done") { hideKeyboard() }
             }
         }
         .refreshable { await model.load(machines: store.machines) }
@@ -601,15 +622,26 @@ struct FlowsView: View {
 
 // MARK: - Detail
 
-/// One flow: what it does, its last run, and the recent run log
-/// (the last lines of `state/runs.jsonl` that belong to this flow).
-struct FlowDetailView: View {
-    let model: FlowsModel
-    let flowID: String
-    @State private var log: [FlowsModel.RunLine] = []
-    @State private var logLoading = false
+    /// One flow: what it does, its last run, and the recent run log
+    /// (the last lines of `state/runs.jsonl` that belong to this flow).
+    /// Edit mode rewrites the flow config via `update` request files.
+    struct FlowDetailView: View {
+        let model: FlowsModel
+        let flowID: String
+        @Environment(AppStore.self) private var store
+        @State private var log: [FlowsModel.RunLine] = []
+        @State private var logLoading = false
+        @State private var editing = false
+        @State private var configText = ""
+        @State private var configError: String?
 
-    private var flow: FlowsModel.Flow? { model.flows.first(where: { $0.id == flowID }) }
+        private var flow: FlowsModel.Flow? { model.flows.first(where: { $0.id == flowID }) }
+
+        /// Every bot the app knows, across all signed-in machines (same pool as the Bots tab).
+        private var knownBots: [String] {
+            var seen = Set<String>()
+            return store.machines.flatMap { $0.bots.map(\.name) }.filter { seen.insert($0).inserted }
+        }
 
     var body: some View {
         List {
@@ -628,11 +660,27 @@ struct FlowDetailView: View {
                     }
                 }
 
-                Section("Configuration") {
-                    LabeledContent("Enabled", value: model.effectiveEnabled(flow) ? "On" : "Off")
-                    if !flow.steps.isEmpty { LabeledContent("Steps", value: flow.steps.joined(separator: " → ")) }
-                    if let w = flow.watch, !w.isEmpty { LabeledContent("Watches", value: w) }
-                    if let r = flow.reply, !r.isEmpty { LabeledContent("Replies from", value: r) }
+                Section {
+                    if editing {
+                        Toggle("Enabled", isOn: enabledBinding(flow)).tint(Theme.success)
+                        Picker("Bot", selection: botBinding) {
+                            Text("None").tag("")
+                            ForEach(knownBots, id: \.self) { Text($0).tag($0) }
+                        }
+                        configEditor
+                    } else {
+                        LabeledContent("Enabled", value: model.effectiveEnabled(flow) ? "On" : "Off")
+                        if let b = flow.bot, !b.isEmpty { LabeledContent("Bot", value: b) }
+                        if !flow.steps.isEmpty { LabeledContent("Steps", value: flow.steps.joined(separator: " → ")) }
+                        if let w = flow.watch, !w.isEmpty { LabeledContent("Watches", value: w) }
+                        if let r = flow.reply, !r.isEmpty { LabeledContent("Replies from", value: r) }
+                    }
+                } header: {
+                    Text("Configuration")
+                } footer: {
+                    if editing {
+                        Text("Edits land as a flow-update request; the engine applies them on its next run.")
+                    }
                 }
 
                 Section("Recent activity") {
@@ -651,13 +699,107 @@ struct FlowDetailView: View {
         }
         .listRowBackground(Theme.surface)
         .scrollContentBackground(.hidden)
+        .scrollDismissesKeyboard(.interactively)
         .background(Theme.background.ignoresSafeArea())
         .navigationTitle(flow?.name ?? flowID)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Theme.background, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(editing ? "Done" : "Edit") {
+                    hideKeyboard()
+                    if editing { withAnimation(.snappy) { editing = false } }
+                    else { beginEditing() }
+                }
+                .disabled(flow == nil)
+            }
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Done") { hideKeyboard() }
+            }
+        }
         .refreshable { await load() }
         .task { await load() }
         .overlay { if logLoading && log.isEmpty { ProgressView().tint(Theme.textSecondary) } }
+    }
+
+    // MARK: Edit mode
+
+    private var configEditor: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TextEditor(text: $configText)
+                .font(.footnote.monospaced())
+                .frame(minHeight: 120)
+                .scrollContentBackground(.hidden)
+                .background(Theme.background)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            if let e = configError {
+                Text(e).font(.caption).foregroundStyle(Theme.danger)
+            }
+            Button {
+                saveConfig()
+            } label: {
+                Text("Save")
+                    .font(.footnote.weight(.semibold)).foregroundStyle(Theme.textPrimary)
+                    .frame(maxWidth: .infinity).padding(.vertical, 7)
+                    .background(Theme.textPrimary.opacity(0.13), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func enabledBinding(_ flow: FlowsModel.Flow) -> Binding<Bool> {
+        Binding(
+            get: { model.effectiveEnabled(flow) },
+            set: { on in
+                guard on != model.effectiveEnabled(flow) else { return }
+                Haptics.tap()
+                model.pressToggle(flow, to: on, machines: store.machines)
+            }
+        )
+    }
+
+    private var botBinding: Binding<String> {
+        Binding(
+            get: { flow?.bot ?? "" },
+            set: { bot in
+                guard bot != (flow?.bot ?? "") else { return }
+                Haptics.tap()
+                model.updateFlow(flowID, patch: ["bot": bot], machines: store.machines)
+            }
+        )
+    }
+
+    /// Seed the editor with the flow's live config (watch / reply / raw steps).
+    private func beginEditing() {
+        configError = nil
+        guard let flow else { return }
+        var doc: [String: Any] = ["watch_mailbox": flow.watch ?? "", "reply_mailbox": flow.reply ?? ""]
+        if let raw = try? JSONSerialization.jsonObject(with: Data(flow.stepsJSON.utf8)) { doc["steps"] = raw }
+        let data = (try? JSONSerialization.data(withJSONObject: doc, options: [.prettyPrinted, .sortedKeys]))
+        configText = String(data: data ?? Data("{}".utf8), encoding: .utf8) ?? "{}"
+        withAnimation(.snappy) { editing = true }
+    }
+
+    /// Parse the editor's JSON and send the changed fields as one update request.
+    private func saveConfig() {
+        guard let d = configText.data(using: .utf8),
+              let parsed = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else {
+            configError = "Not valid JSON."
+            return
+        }
+        var patch: [String: Any] = [:]
+        if let v = parsed["watch_mailbox"] as? String { patch["watch_mailbox"] = v }
+        if let v = parsed["reply_mailbox"] as? String { patch["reply_mailbox"] = v }
+        if let v = parsed["steps"] { patch["steps"] = v }
+        guard !patch.isEmpty else {
+            configError = "Nothing to update (watch_mailbox, reply_mailbox, steps)."
+            return
+        }
+        configError = nil
+        hideKeyboard()
+        model.updateFlow(flowID, patch: patch, machines: store.machines)
     }
 
     private func load() async {
