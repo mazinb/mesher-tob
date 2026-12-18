@@ -136,6 +136,8 @@ struct AccountRow: View {
 struct AddRow: View {
     let title: String
     var busy = false
+    /// Optional right-aligned note (e.g. "Coming soon" on a placeholder row).
+    var trailing: String? = nil
     var body: some View {
         HStack(spacing: 12) {
             Group {
@@ -146,6 +148,10 @@ struct AddRow: View {
             .frame(width: 34, height: 34)
             .background(Theme.surfaceRaised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             Text(title).foregroundStyle(Theme.textPrimary)
+            Spacer(minLength: 8)
+            if let trailing {
+                Text(trailing).font(.caption).foregroundStyle(Theme.textTertiary)
+            }
         }
         .padding(.vertical, 2)
     }

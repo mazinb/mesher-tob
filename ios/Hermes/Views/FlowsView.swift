@@ -1,0 +1,545 @@
+import Observation
+import SwiftUI
+
+// MARK: - Model
+
+/// Local mirror of the console snapshot the engine writes
+/// (`~/.hermes/gmail-workflows-data/console/flows.json`). The app never edits
+/// flows.json: every change is a small request file dropped in
+/// `console/requests/`, applied by the engine on its next run. After sending a
+/// request the snapshot is simply re-read.
+@MainActor
+@Observable
+final class FlowsModel {
+    struct LastRun: Equatable {
+        var status: String?
+        var updated: String?
+        var stepsDone: Int
+    }
+
+    struct Flow: Identifiable, Equatable {
+        let id: String
+        let name: String
+        let enabled: Bool
+        let watch: String?
+        let reply: String?
+        let steps: [String]
+        var lastRun: LastRun?
+    }
+
+    struct PendingRule: Identifiable, Equatable {
+        let slug: String
+        let name: String?
+        let from: String?
+        let proposedAt: String?
+        let steps: [String]
+        var id: String { slug }
+    }
+
+    /// One line of `state/runs.jsonl`, filtered to one flow.
+    struct RunLine: Identifiable, Equatable {
+        let n: Int
+        let ts: String
+        let actions: [String]
+        let outcome: String
+        let detail: String?
+        var id: String { String(n) }
+    }
+
+    private(set) var flows: [Flow] = []
+    private(set) var pending: [PendingRule] = []
+    private(set) var generated: String?
+    private(set) var loading = false
+    private(set) var error: String?
+    /// A snapshot has been read at least once (the console has content to show).
+    private(set) var loadedOnce = false
+
+    /// Toggles tapped but not yet reflected in a snapshot (the engine applies
+    /// requests on its next run); kept until the snapshot agrees.
+    var toggleIntent: [String: Bool] = [:]
+
+    // The machine and paths the snapshot came from; requests go to the same place.
+    private(set) var machine: Machine?
+    private(set) var profile = "default"
+    private(set) var baseDir = "~/.hermes"
+    private var lastGoodMachine: Machine?
+
+    static func consoleDir(_ base: String) -> String { base + "/gmail-workflows-data/console" }
+    static func snapshotPath(_ base: String) -> String { consoleDir(base) + "/flows.json" }
+    static func runsPath(_ base: String) -> String { base + "/gmail-workflows-data/state/runs.jsonl" }
+
+    /// Read the snapshot from the first signed-in machine that has one. The
+    /// machine that answered last time is tried first.
+    func load(machines: [Machine]) async {
+        loading = true
+        defer { loading = false }
+        var candidates: [(Machine, String, String)] = []
+        for m in machines where m.isSignedIn {
+            let bot = m.bots.first(where: { $0.isDefault }) ?? m.bots.first
+            let base = (bot?.path.isEmpty ?? true) ? "~/.hermes" : bot!.path
+            candidates.append((m, bot?.name ?? "default", base))
+        }
+        if let prev = lastGoodMachine, let i = candidates.firstIndex(where: { $0.0 === prev }) {
+            candidates.insert(candidates.remove(at: i), at: 0)
+        }
+        var lastError: String?
+        for (m, profile, base) in candidates {
+            do {
+                let file = try await m.readText(path: Self.snapshotPath(base), profile: profile)
+                guard !file.binary, let parsed = Self.parse(file.text) else {
+                    lastError = "The automation snapshot on \(m.label) could not be read."
+                    continue
+                }
+                // Keep a toggle intent only where the snapshot doesn't reflect it yet.
+                toggleIntent = toggleIntent.filter { id, on in
+                    parsed.flows.first(where: { $0.id == id })?.enabled != on
+                }
+                flows = parsed.flows
+                pending = parsed.pending
+                generated = parsed.generated
+                machine = m
+                self.profile = profile
+                self.baseDir = base
+                lastGoodMachine = m
+                self.error = nil
+                loadedOnce = true
+                return
+            } catch {
+                lastError = error.localizedDescription
+            }
+        }
+        if let e = lastError { self.error = e }
+        if !loadedOnce {
+            flows = []
+            pending = []
+            generated = nil
+            if self.error == nil { self.error = "No connected machine has the mail automations." }
+        }
+    }
+
+    func effectiveEnabled(_ flow: Flow) -> Bool { toggleIntent[flow.id] ?? flow.enabled }
+
+    /// Optimistic toggle: remember the intent, send the request, re-read.
+    func pressToggle(_ flow: Flow, to on: Bool, machines: [Machine]) {
+        toggleIntent[flow.id] = on
+        Task {
+            if await send(["action": "toggle", "flow": flow.id, "enabled": on]) {
+                await load(machines: machines)
+            } else {
+                toggleIntent[flow.id] = nil
+            }
+        }
+    }
+
+    /// Write one request file into `console/requests/`; the engine takes it from there.
+    @discardableResult
+    func send(_ payload: [String: Any]) async -> Bool {
+        guard let m = machine else {
+            error = "No machine connected."
+            return false
+        }
+        let path = Self.consoleDir(baseDir) + "/requests/" + Self.requestName()
+        do {
+            let data = try JSONSerialization.data(withJSONObject: payload)
+            try await m.writeText(path: path, text: String(decoding: data, as: UTF8.self), profile: profile)
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
+    static func requestName() -> String {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
+        fmt.timeZone = TimeZone(secondsFromGMT: 0)
+        return "r" + fmt.string(from: Date()) + "-" + String(Int.random(in: 100...999)) + ".json"
+    }
+
+    /// The last runs of one flow, newest first, from `state/runs.jsonl`.
+    func runLog(flowID: String, flowName: String?) async -> [RunLine] {
+        guard let m = machine else { return [] }
+        do {
+            let file = try await m.readText(path: Self.runsPath(baseDir), profile: profile)
+            guard !file.binary else { return [] }
+            var out: [RunLine] = []
+            for (n, line) in file.text.split(separator: "\n").enumerated() {
+                guard let d = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { continue }
+                let wf = d["workflow"] as? String ?? ""
+                guard wf == flowID || wf == flowName else { continue }
+                out.append(RunLine(n: n,
+                                   ts: d["ts"] as? String ?? "",
+                                   actions: (d["actions"] as? [Any])?.compactMap { $0 as? String } ?? [],
+                                   outcome: d["outcome"] as? String ?? "",
+                                   detail: d["detail"] as? String))
+            }
+            return Array(out.suffix(20).reversed())
+        } catch {
+            return []
+        }
+    }
+
+    /// Tolerant parse: `pending` is a list in today's snapshot, a dict in older ones.
+    static func parse(_ text: String) -> (flows: [Flow], pending: [PendingRule], generated: String?)? {
+        guard let doc = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { return nil }
+        let flows: [Flow] = ((doc["flows"] as? [[String: Any]]) ?? []).compactMap { f in
+            guard let id = f["id"] as? String else { return nil }
+            let lr = f["last_run"] as? [String: Any]
+            return Flow(id: id,
+                        name: f["name"] as? String ?? id,
+                        enabled: f["enabled"] as? Bool ?? true,
+                        watch: f["watch_mailbox"] as? String,
+                        reply: f["reply_mailbox"] as? String,
+                        steps: (f["steps"] as? [Any])?.compactMap { $0 as? String } ?? [],
+                        lastRun: lr.map {
+                            LastRun(status: $0["status"] as? String,
+                                    updated: $0["updated"] as? String,
+                                    stepsDone: ($0["steps_done"] as? [Any])?.count ?? 0)
+                        })
+        }
+        var pending: [PendingRule] = []
+        switch doc["pending"] {
+        case let list as [[String: Any]]:
+            pending = list.compactMap { pendingRule($0) }
+        case let outer as [String: Any]:
+            let inner = (outer["pending"] as? [String: Any]) ?? outer
+            pending = inner.sorted { $0.key < $1.key }.compactMap { slug, entry in
+                guard let e = entry as? [String: Any] else { return nil }
+                return pendingRule(e, slug: slug)
+            }
+        default:
+            break
+        }
+        return (flows, pending, doc["generated"] as? String)
+    }
+
+    private static func pendingRule(_ e: [String: Any], slug: String? = nil) -> PendingRule? {
+        let s = slug ?? (e["slug"] as? String) ?? ""
+        guard !s.isEmpty else { return nil }
+        return PendingRule(slug: s,
+                           name: e["name"] as? String,
+                           from: e["from"] as? String,
+                           proposedAt: e["proposed_at"] as? String,
+                           steps: (e["steps"] as? [Any])?.compactMap { $0 as? String } ?? [])
+    }
+
+    static func date(_ iso: String?) -> Date? {
+        guard let iso, !iso.isEmpty else { return nil }
+        let fmt = ISO8601DateFormatter()
+        fmt.formatOptions = [.withInternetDateTime]
+        if let d = fmt.date(from: iso) { return d }
+        fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return fmt.date(from: iso)
+    }
+}
+
+// MARK: - List (the tab)
+
+/// The Flows tab: the mail automations that run on the agent's machine. Read the
+/// snapshot, toggle flows, approve or reject pending rules, describe a change.
+struct FlowsView: View {
+    @Binding var showSettings: Bool
+    @Environment(AppStore.self) private var store
+    @State private var model = FlowsModel()
+    @State private var describeText = ""
+    @State private var busySlug: String?
+
+    var body: some View {
+        List {
+            if model.loadedOnce {
+                flowsSection
+                if !model.pending.isEmpty { pendingSection }
+                describeSection
+            } else if !model.loading {
+                emptySection
+            }
+            if let e = model.error {
+                Text(e).font(.footnote).foregroundStyle(Theme.danger)
+                    .listRowBackground(Color.clear).listRowSeparator(.hidden)
+            }
+        }
+        .listRowBackground(Theme.surface)
+        .scrollContentBackground(.hidden)
+        .background(Theme.background.ignoresSafeArea())
+        .navigationTitle("Flows")
+        .navigationBarTitleDisplayMode(.large)
+        .toolbarBackground(Theme.background, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button { showSettings = true } label: {
+                    Image(systemName: "gearshape").foregroundStyle(Theme.textPrimary)
+                }
+                .accessibilityLabel("Settings")
+            }
+        }
+        .refreshable { await model.load(machines: store.machines) }
+        .onAppear { Task { await model.load(machines: store.machines) } }
+        .overlay { if model.loading && !model.loadedOnce { ProgressView().tint(Theme.textSecondary) } }
+    }
+
+    private var flowsSection: some View {
+        Section {
+            ForEach(model.flows) { flow in
+                NavigationLink {
+                    FlowDetailView(model: model, flowID: flow.id)
+                } label: {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(flow.name).font(.body.weight(.semibold)).foregroundStyle(Theme.textPrimary)
+                            Text(lastRunLine(flow)).font(.caption).foregroundStyle(Theme.textSecondary)
+                        }
+                        Spacer(minLength: 8)
+                        Toggle("", isOn: toggleBinding(flow)).labelsHidden().fixedSize()
+                            .accessibilityLabel("Toggle \(flow.name)")
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        } header: {
+            Text("Flows")
+        }
+    }
+
+    private func toggleBinding(_ flow: FlowsModel.Flow) -> Binding<Bool> {
+        Binding(
+            get: { model.effectiveEnabled(flow) },
+            set: { on in
+                guard on != model.effectiveEnabled(flow) else { return }
+                Haptics.tap()
+                model.pressToggle(flow, to: on, machines: store.machines)
+            }
+        )
+    }
+
+    private var pendingSection: some View {
+        Section {
+            ForEach(model.pending) { p in
+                VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(p.name ?? p.slug).font(.body.weight(.semibold)).foregroundStyle(Theme.textPrimary)
+                        Text(pendingSubtitle(p)).font(.caption).foregroundStyle(Theme.textSecondary)
+                    }
+                    HStack(spacing: 10) {
+                        requestButton("Approve", icon: "checkmark", tint: Theme.success, key: p.slug) {
+                            ["action": "approve", "slug": p.slug]
+                        }
+                        requestButton("Reject", icon: "xmark", tint: Theme.textSecondary, key: p.slug) {
+                            ["action": "reject", "slug": p.slug]
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        } header: {
+            Text("Pending rules")
+        } footer: {
+            Text("Rule proposals waiting to be armed. Approving adds the flow; rejecting discards it.")
+        }
+    }
+
+    private func requestButton(_ title: String, icon: String, tint: Color, key: String,
+                               payload: @escaping () -> [String: Any]) -> some View {
+        Button {
+            guard busySlug == nil else { return }
+            busySlug = key
+            Task {
+                if await model.send(payload()) { await model.load(machines: store.machines) }
+                busySlug = nil
+            }
+        } label: {
+            HStack(spacing: 5) {
+                if busySlug == key {
+                    ProgressView().tint(tint)
+                } else {
+                    Image(systemName: icon)
+                }
+                Text(title)
+            }
+            .font(.footnote.weight(.semibold)).foregroundStyle(tint)
+            .frame(maxWidth: .infinity).padding(.vertical, 7)
+            .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(busySlug != nil)
+    }
+
+    private var describeSection: some View {
+        Section {
+            HStack(spacing: 10) {
+                TextField("Describe a change", text: $describeText, axis: .vertical)
+                    .lineLimit(1...4)
+                    .submitLabel(.send)
+                    .onSubmit(sendDescribe)
+                Button(action: sendDescribe) {
+                    Image(systemName: "arrow.up.circle.fill").font(.title2)
+                        .foregroundStyle(canDescribe ? Theme.textPrimary : Theme.textTertiary)
+                }
+                .buttonStyle(.plain)
+                .disabled(!canDescribe)
+            }
+            .padding(.vertical, 2)
+        } header: {
+            Text("Describe a change")
+        } footer: {
+            Text("Tell the agent what the flows should do differently. It lands as a proposal and waits for approval like any other change.")
+        }
+    }
+
+    private var canDescribe: Bool {
+        !describeText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func sendDescribe() {
+        guard canDescribe, busySlug == nil else { return }
+        let text = describeText.trimmingCharacters(in: .whitespacesAndNewlines)
+        busySlug = "describe"
+        Task {
+            if await model.send(["action": "describe", "text": text]) {
+                describeText = ""
+                await model.load(machines: store.machines)
+            }
+            busySlug = nil
+        }
+    }
+
+    private var emptySection: some View {
+        Section {
+            VStack(spacing: 10) {
+                Image(systemName: "checklist").font(.system(size: 36, weight: .light)).foregroundStyle(Theme.textTertiary)
+                Text("No automations found").font(.headline).foregroundStyle(Theme.textPrimary)
+                Text("Connect a machine that runs the mail agent in Settings, then pull to refresh.")
+                    .font(.footnote).foregroundStyle(Theme.textSecondary).multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity).padding(.vertical, 48)
+            .listRowBackground(Color.clear).listRowSeparator(.hidden)
+        }
+    }
+
+    private func lastRunLine(_ flow: FlowsModel.Flow) -> String {
+        guard let r = flow.lastRun else { return "Never run" }
+        var parts: [String] = []
+        if let s = r.status, !s.isEmpty { parts.append(s) }
+        if let d = FlowsModel.date(r.updated) {
+            parts.append(d.formatted(.dateTime.day().month(.abbreviated).hour().minute()))
+        } else if let u = r.updated, !u.isEmpty {
+            parts.append(u)
+        }
+        return parts.isEmpty ? "Never run" : parts.joined(separator: " · ")
+    }
+
+    private func pendingSubtitle(_ p: FlowsModel.PendingRule) -> String {
+        var parts: [String] = []
+        if let f = p.from, !f.isEmpty { parts.append(f) }
+        if let d = FlowsModel.date(p.proposedAt) {
+            parts.append(d.formatted(.dateTime.day().month(.abbreviated).hour().minute()))
+        }
+        return parts.isEmpty ? p.slug : parts.joined(separator: " · ")
+    }
+}
+
+// MARK: - Detail
+
+/// One flow: what it does, its last run, and the recent run log
+/// (the last lines of `state/runs.jsonl` that belong to this flow).
+struct FlowDetailView: View {
+    let model: FlowsModel
+    let flowID: String
+    @State private var log: [FlowsModel.RunLine] = []
+    @State private var logLoading = false
+
+    private var flow: FlowsModel.Flow? { model.flows.first(where: { $0.id == flowID }) }
+
+    var body: some View {
+        List {
+            if let flow {
+                Section("Last run") {
+                    if let r = flow.lastRun {
+                        LabeledContent("Status", value: r.status ?? "unknown")
+                        if let d = FlowsModel.date(r.updated) {
+                            LabeledContent("When", value: d.formatted(.dateTime.day().month(.abbreviated).hour().minute()))
+                        } else if let u = r.updated, !u.isEmpty {
+                            LabeledContent("When", value: u)
+                        }
+                        LabeledContent("Steps done", value: "\(r.stepsDone)")
+                    } else {
+                        Text("This flow has not run yet.").font(.footnote).foregroundStyle(Theme.textSecondary)
+                    }
+                }
+
+                Section("Configuration") {
+                    LabeledContent("Enabled", value: model.effectiveEnabled(flow) ? "On" : "Off")
+                    if !flow.steps.isEmpty { LabeledContent("Steps", value: flow.steps.joined(separator: " → ")) }
+                    if let w = flow.watch, !w.isEmpty { LabeledContent("Watches", value: w) }
+                    if let r = flow.reply, !r.isEmpty { LabeledContent("Replies from", value: r) }
+                }
+
+                Section("Recent activity") {
+                    if log.isEmpty && !logLoading {
+                        Text("No runs recorded.").font(.footnote).foregroundStyle(Theme.textSecondary)
+                            .listRowBackground(Color.clear)
+                    }
+                    ForEach(log) { line in
+                        RunRow(line: line)
+                            .listRowBackground(Theme.surface)
+                    }
+                }
+            } else {
+                Text("This flow is gone from the snapshot. Pull to refresh.").font(.footnote).foregroundStyle(Theme.textSecondary)
+            }
+        }
+        .listRowBackground(Theme.surface)
+        .scrollContentBackground(.hidden)
+        .background(Theme.background.ignoresSafeArea())
+        .navigationTitle(flow?.name ?? flowID)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(Theme.background, for: .navigationBar)
+        .refreshable { await load() }
+        .task { await load() }
+        .overlay { if logLoading && log.isEmpty { ProgressView().tint(Theme.textSecondary) } }
+    }
+
+    private func load() async {
+        logLoading = true
+        defer { logLoading = false }
+        log = await model.runLog(flowID: flowID, flowName: flow?.name)
+    }
+}
+
+private struct RunRow: View {
+    let line: FlowsModel.RunLine
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Circle()
+                .fill(line.outcome.contains("error") ? Theme.danger : Theme.success)
+                .frame(width: 8, height: 8)
+                .padding(.top, 5)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(when).font(.footnote.weight(.semibold)).foregroundStyle(Theme.textPrimary)
+                if !actions.isEmpty {
+                    Text(actions).font(.caption).foregroundStyle(Theme.textSecondary)
+                }
+                if !outcome.isEmpty {
+                    Text(outcome).font(.caption).foregroundStyle(Theme.textSecondary)
+                }
+            }
+        }
+        .padding(.vertical, 1)
+    }
+
+    private var when: String {
+        if let d = FlowsModel.date(line.ts) {
+            return d.formatted(.dateTime.day().month(.abbreviated).hour().minute().second())
+        }
+        return line.ts.isEmpty ? "Run" : line.ts
+    }
+
+    private var actions: String { line.actions.joined(separator: " · ") }
+
+    private var outcome: String {
+        var parts: [String] = []
+        if !line.outcome.isEmpty { parts.append(line.outcome) }
+        if let d = line.detail, !d.isEmpty { parts.append(d) }
+        return parts.joined(separator: " — ")
+    }
+}

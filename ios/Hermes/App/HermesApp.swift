@@ -41,9 +41,10 @@ struct HermesApp: App {
 }
 
 /// Three tabs: **Bots** (the default, Bot Mode across every machine),
-/// **Chats** (every ordinary conversation, newest first) and **Events** (recon mail and
-/// recorded meetings, with whether a workflow ran on each). Each tab keeps its
-/// own navigation stack; Settings is on both tabs' top bars.
+/// **Chats** (every ordinary conversation, newest first) and **Flows** (the mail
+/// automations running on the agent's machine: enable/disable, run history,
+/// pending rule proposals). Each tab keeps its own navigation stack; Settings is
+/// reachable from every tab.
 struct RootView: View {
     enum Tab: Hashable { case bots, chats, events }
 
@@ -155,15 +156,15 @@ struct RootView: View {
 
     private var eventsTab: some View {
         NavigationStack(path: $eventsPath) {
-            EventsView(showSettings: $showSettings)
+            FlowsView(showSettings: $showSettings)
         }
-        .tabItem { Label("Events", systemImage: "tray.full.fill") }
+        .tabItem { Label("Flows", systemImage: "checklist") }
         .tag(Tab.events)
     }
 
     /// Re-attach the chat on top of the tab you switch to (only one chat is live at a time).
     private func tabChanged(_ newTab: Tab) {
-        guard newTab != .events else { return }   // Events has no live chat to re-attach
+        guard newTab != .events else { return }   // Flows has no live chat to re-attach
         let top: ChatRoute? = (newTab == .bots ? botsPath : chatsPath).last
         reopen(top)
     }

@@ -12,7 +12,6 @@ struct SettingsView: View {
     @State private var shotRecon = UserDefaults.standard.string(forKey: "Shot") == "recon"
     @State private var shotMachine = UserDefaults.standard.string(forKey: "Shot") == "machine"
     #endif
-    @Environment(\.openURL) private var openURL
     @State private var confirmClearBrowser = false
     @State private var browserCleared = false
 
@@ -32,18 +31,16 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    if recon.connected {
-                        NavigationLink { ReconAccountView() } label: {
-                            AccountRow(icon: "envelope", title: mailboxTitle, status: "Connected", statusColor: Theme.success)
-                        }
-                    }
-                    if recon.connected {
-                        Button { openURL(URL(string: "https://recon.getzoro.com/")!) } label: { AddRow(title: "Add mailbox") }
-                    } else {
-                        Button { Task { await recon.connect() } } label: { AddRow(title: "Add mailbox", busy: recon.connecting) }
-                            .disabled(recon.connecting)
-                    }
-                    if let e = recon.lastError { Text(e).font(.footnote).foregroundStyle(Theme.danger) }
+                    // The mailbox the agent sends from; reachable whenever a machine is.
+                    AccountRow(icon: "paperplane.fill", title: "Agent mailbox",
+                               status: store.machines.contains(where: \.isShownConnected) ? "Connected" : "Not connected",
+                               statusColor: store.machines.contains(where: \.isShownConnected) ? Theme.success : Theme.textTertiary)
+                    // The user's own mailbox the agent watches on their behalf.
+                    AccountRow(icon: "envelope", title: "Linked Gmail",
+                               status: recon.connected ? "Connected" : "Not connected",
+                               statusColor: recon.connected ? Theme.success : Theme.textTertiary)
+                    // Placeholder: more mailboxes arrive here; nothing to set up yet.
+                    AddRow(title: "Add mailbox", trailing: "Coming soon")
                 } header: {
                     Text("Mailboxes")
                 }
@@ -96,11 +93,6 @@ struct SettingsView: View {
             recon.refresh()
             if !store.hasMachines { showAdd = true }
         }
-    }
-
-    private var mailboxTitle: String {
-        if let e = recon.email, !e.isEmpty { return e }
-        return "Mailbox"
     }
 }
 
