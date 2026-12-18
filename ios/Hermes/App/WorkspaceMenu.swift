@@ -117,7 +117,7 @@ struct WorkspaceMenu: View {
                             row("Bots","person.2",.bots,selected:current == nil && active == .bots)
                             row("Chats","bubble.left.and.bubble.right",.chats,selected:current == nil && active == .chats)
                             if flowsEnabled {
-                                row("Flows","checklist",.flows,selected:current == nil && active == .flows)
+                                row("Tasks","checklist",.flows,selected:current == nil && active == .flows)
                             }
                             row("Needs attention","tray",.attention,store.machines.flatMap(\.attention).count)
                             row("Capabilities","square.grid.2x2",.capabilities)

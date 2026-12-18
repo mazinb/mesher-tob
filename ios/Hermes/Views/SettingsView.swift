@@ -34,7 +34,7 @@ struct SettingsView: View {
                 NotificationsSection()
 
                 Section("Workflows") {
-                    Toggle("Flows", isOn: $flowsEnabled)
+                    Toggle("Tasks", isOn: $flowsEnabled)
                         .tint(Theme.success)
                 }
 

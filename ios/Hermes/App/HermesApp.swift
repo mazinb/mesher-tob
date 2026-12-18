@@ -270,7 +270,7 @@ struct RootView: View {
 
     private var flowsTab: some View {
         NavigationStack {
-            FlowsView(showSettings: $showSettings, menu: menu)
+            FlowsView(showSettings: $showSettings, menu: menu, selectTab: selectHomeTab)
         }
         // Chat handoffs from the flows tab land on the bots stack (the only
         // one with chat destinations).
@@ -349,7 +349,11 @@ struct RootView: View {
     }
 
     private func selectHomeTab(_ selected: Tab) {
-        choose(selected == .bots ? .bots : .chats)
+        switch selected {
+        case .bots: choose(.bots)
+        case .chats: choose(.chats)
+        case .flows: choose(.flows)
+        }
     }
 
     /// Re-attach the chat on top of the tab you switch to (only one chat is live at a time).

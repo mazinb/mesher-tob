@@ -161,12 +161,7 @@ struct HomeDock: View {
             }
 
             HStack(spacing:12) {
-                HStack(spacing:4) {
-                    tabButton(.bots, title:"Bots", icon:"person.2.fill")
-                    tabButton(.chats, title:"Chat", icon:"bubble.left.and.bubble.right.fill")
-                }
-                .padding(4)
-                .floatingSurface(Capsule())
+                HomeTabs(selected:selected,selectTab:{ searching = false; selectTab($0) })
                 CapabilitiesButton { searching = false; capabilities() }
             }
         }
@@ -175,11 +170,31 @@ struct HomeDock: View {
         .frame(maxWidth:.infinity)
         .foregroundStyle(Theme.textPrimary)
     }
+}
+
+/// The home tab strip: Bots, Chats and -- when the Settings Workflows toggle
+/// enables it -- Tasks. Shared by the Bots/Chats dock and the Tasks screen so
+/// every root shows the same three-way switch with the same selection style.
+struct HomeTabs: View {
+    let selected: RootView.Tab
+    let selectTab: (RootView.Tab) -> Void
+    @AppStorage("flowsEnabled") private var flowsEnabled = true
+
+    var body: some View {
+        HStack(spacing:4) {
+            tabButton(.bots, title:"Bots", icon:"person.2.fill")
+            tabButton(.chats, title:"Chats", icon:"bubble.left.and.bubble.right.fill")
+            if flowsEnabled {
+                tabButton(.flows, title:"Tasks", icon:"checklist")
+            }
+        }
+        .padding(4)
+        .floatingSurface(Capsule())
+    }
 
     private func tabButton(_ tab: RootView.Tab, title: String, icon: String) -> some View {
         let active = selected == tab
         return Button {
-            searching = false
             selectTab(tab)
         } label: {
             VStack(spacing: 2) {

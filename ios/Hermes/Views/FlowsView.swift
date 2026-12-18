@@ -684,6 +684,8 @@ func hideKeyboard() {
 struct FlowsView: View {
     @Binding var showSettings: Bool
     var menu: (() -> Void)? = nil
+    /// Switches to one of the other home roots from the shared bottom strip.
+    var selectTab: (RootView.Tab) -> Void = { _ in }
     @Environment(AppStore.self) private var store
     @Environment(\.openChatRoute) private var openRoute
     @State private var model = FlowsModel()
@@ -730,7 +732,12 @@ struct FlowsView: View {
         .scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.interactively)
         .background(Theme.background.ignoresSafeArea())
-        .navigationTitle("Flows")
+        .safeAreaInset(edge:.bottom,spacing:0) {
+            HomeTabs(selected:.flows,selectTab:selectTab)
+                .padding(.horizontal,20).padding(.bottom,8)
+                .frame(maxWidth:.infinity)
+        }
+        .navigationTitle("Tasks")
         .navigationBarTitleDisplayMode(.large)
         .workspaceBar()
         .toolbar {
@@ -748,7 +755,7 @@ struct FlowsView: View {
                 Button { newFlowWithHermes() } label: {
                     Image(systemName: "plus").foregroundStyle(Theme.textPrimary)
                 }
-                .accessibilityLabel("New flow with Hermes")
+                .accessibilityLabel("New task with Hermes")
                 .disabled(defaultBot == nil)
             }
             ToolbarItemGroup(placement: .keyboard) {
@@ -798,7 +805,7 @@ struct FlowsView: View {
                 }
                 onboardingRow(done: !model.flows.isEmpty,
                               icon: "plus.bubble",
-                              title: "Create your first flow",
+                              title: "Create your first task",
                               subtitle: "Hermes builds it with you in chat - watch a mailbox, run steps.") {
                     newFlowWithHermes()
                 }
@@ -1436,7 +1443,7 @@ struct FlowDetailView: View {
                 } header: {
                     Text("Configuration")
                 } footer: {
-                    Text("Edits apply as flow-update requests via chat.")
+                    Text("Edits apply as task-update requests via chat.")
                 }
 
                 if let runs = trace, !runs.isEmpty {
@@ -1511,7 +1518,7 @@ struct FlowDetailView: View {
         var prompt = ""
         if flow.lastRun == nil {
             // First contact with a brand-new flow: two lines of what a flow is.
-            prompt += "Quick context: a flow watches a mailbox, matches messages, and runs steps in order - this one is new, so we are shaping it together.\n"
+            prompt += "Quick context: a task watches a mailbox, matches messages, and runs steps in order - this one is new, so we are shaping it together.\n"
         }
         prompt += "Editing flow \(flow.name) (`\(flow.id)`) - tell me what to change. Its current config is in the flow config JSON below. Keep replies under 3 lines, focused only on editing this flow; propose the exact config change; ask me a follow-up only when truly ambiguous; confirm each applied change in one line. If the watch or reply mailbox is missing or unclear, confirm it with me before applying. Apply accepted changes with a console flow-update request (action \"update\", flow `\(flow.id)`). When finished, end with a line \"Done editing\" followed by the full final config as one line of JSON."
         store.openBotChat(bot)

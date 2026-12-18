@@ -648,7 +648,7 @@ struct FlowContextCard: Hashable {
     }
 
     /// Label above the JSON block that rides with the sent message.
-    var payloadLabel: String { kind == .vault ? "Context (JSON)" : "Flow config (JSON)" }
+    var payloadLabel: String { kind == .vault ? "Context (JSON)" : "Task config (JSON)" }
 
     /// The machine-readable half: same shape the old inline prefill carried.
     var jsonPayload: String {
