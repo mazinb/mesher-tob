@@ -26,6 +26,7 @@ Usage:
 """
 import argparse
 import copy
+import datetime
 import json
 import os
 import sys
@@ -40,6 +41,7 @@ import runlog
 
 CONSOLE_DIR = paths.CONSOLE_DIR
 SNAPSHOT_FILE = os.path.join(CONSOLE_DIR, "flows.json")
+MAILBOXES_FILE = os.path.join(CONSOLE_DIR, "mailboxes.json")
 REQUESTS_DIR = os.path.join(CONSOLE_DIR, "requests")
 DONE_DIR = os.path.join(REQUESTS_DIR, "done")
 CHANGES_DIR = os.path.join(CONSOLE_DIR, "changes")
@@ -65,6 +67,145 @@ def _last_run(runs, flow_id):
         return None
     return {"status": best.get("status"), "updated": best.get("updated"),
             "steps_done": len(best.get("steps_done") or [])}
+
+
+# ---- connected-mailboxes snapshot (plan: flows-polish S1) -----------------
+
+STALE_AFTER_S = 15 * 60
+
+
+def _parse_ts(text):
+    """Best-effort ISO parse; returns an aware datetime or None."""
+    if not text:
+        return None
+    try:
+        dt = datetime.datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    return dt
+
+
+def _health(ts_text, now=None):
+    """ok | stale | unknown from a last-contact timestamp."""
+    dt = _parse_ts(ts_text)
+    if dt is None:
+        return "unknown"
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    return "ok" if (now - dt).total_seconds() <= STALE_AFTER_S else "stale"
+
+
+def _latest_account_snapshot():
+    """Newest snapshots/accounts-*.json path, or None."""
+    try:
+        names = [n for n in os.listdir(paths.SNAPSHOTS_DIR)
+                 if n.startswith("accounts-") and n.endswith(".json")]
+    except FileNotFoundError:
+        return None
+    if not names:
+        return None
+    return os.path.join(paths.SNAPSHOTS_DIR, sorted(names)[-1])
+
+
+def _last_workflow_run(workflow, runs_path=None):
+    """(ts, outcome) of the newest runs.jsonl entry for one workflow."""
+    path = runs_path or runlog.LOG_FILE
+    try:
+        with open(path) as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return None, None
+    best = None
+    for line in lines:
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if rec.get("workflow") == workflow:
+            best = rec
+    if not best:
+        return None, None
+    return best.get("ts"), best.get("outcome")
+
+
+def mailboxes_snapshot(accounts_path=None, runs_path=None, flows_path=None,
+                       out_path=None, now=None):
+    """Write console/mailboxes.json: every connected mailbox, no secrets.
+
+    Sources, in order:
+      - the operator-refreshed accounts snapshot (snapshots/accounts-*.json):
+        one row per linked connector account + the agent (bot26) mailbox;
+      - runs.jsonl: last companion poll time -> bot26 health;
+      - flows.json: any literal watch_mailbox/reply_mailbox value not already
+        listed (e.g. a label a flow pins) shows up as an unknown row so the
+        app can see the mailbox is referenced but unverified.
+    Health: ok if last contact <= 15 min, stale if older, unknown if never.
+    """
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    boxes = {}
+    snap_path = accounts_path or _latest_account_snapshot()
+    snap = {}
+    if snap_path:
+        try:
+            with open(snap_path) as f:
+                snap = json.load(f)
+        except (OSError, ValueError):
+            snap = {}
+    captured = snap.get("captured")
+    for acc in snap.get("accounts") or []:
+        label = acc.get("label") or acc.get("address") or "unknown"
+        boxes.setdefault(label, {
+            "id": "conn:%s" % label,
+            "label": label,
+            "address": acc.get("address") or "",
+            "kind": "connector",
+            "health": _health(captured, now),
+            "last_sync": captured or "",
+            "last_error": "",
+        })
+    agent = snap.get("agent_mailbox") or {}
+    agent_addr = agent.get("address") or "bot26"
+    ts, outcome = _last_workflow_run("companion-inbound", runs_path)
+    err = ""
+    if outcome and "error" in str(outcome).lower():
+        err = str(outcome)
+    boxes.setdefault(agent_addr, {
+        "id": "agent:bot26",
+        "label": "bot26",
+        "address": agent_addr,
+        "kind": "agent",
+        "health": "error" if err else _health(ts, now),
+        "last_poll": ts or "",
+        "last_error": err,
+    })
+    if err:
+        boxes[agent_addr]["health"] = "error"
+    # any literal mailbox a flow pins that is not listed above
+    try:
+        flows = engine.load_flows(flows_path or author.DEFAULT_FLOWS)
+    except Exception:
+        flows = []
+    known = {b["label"].lower() for b in boxes.values()}
+    known |= {b["address"].lower() for b in boxes.values() if b["address"]}
+    for fl in flows:
+        for key in ("watch_mailbox", "reply_mailbox"):
+            val = str(fl.get(key) or "").strip()
+            if not val or val in ("active", "agent") or val.lower() in known:
+                continue
+            known.add(val.lower())
+            boxes[val] = {
+                "id": "flow:%s" % val,
+                "label": val,
+                "address": "",
+                "kind": "flow-ref",
+                "health": "unknown",
+                "last_sync": "",
+                "last_error": "referenced by flow %s, no snapshot entry" % fl["id"],
+            }
+    doc = {"generated": runlog.now(), "mailboxes": list(boxes.values())}
+    _atomic_write(out_path or MAILBOXES_FILE, doc)
+    return doc
 
 
 def _unlock_secret(flow):
@@ -122,6 +263,14 @@ def snapshot(flows_path=None, engine_state_path=None, pending_path=None,
         } for mid, e in sorted(captures.items(), key=lambda kv: str(kv[1].get("asked_at") or ""), reverse=True)],
     }
     _atomic_write(out_path or SNAPSHOT_FILE, doc)
+    try:
+        mailboxes_snapshot(flows_path=flows_path)
+    except Exception as e:  # never let the mailbox side-car break flows
+        try:
+            runlog.log("console-mailboxes", [], [],
+                       "mailbox snapshot FAILED: %s" % e)
+        except Exception:
+            pass
     return doc
 
 
