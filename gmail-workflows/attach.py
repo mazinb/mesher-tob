@@ -6,13 +6,17 @@ qpdf --decrypt with the stored password -> derived file result with sha256
 and per (message,attachment) dedupe. Runs directly on fetched attachment
 bytes; no external service hop, no forwarding, no mail sent.
 
-Secret store: state/secrets.json, AES-256-GCM. Key = $GMAIL_WF_SECRETS_KEY
-(32-byte base64/hex) else state/secrets.key (generated on first use, 0600).
-Values are write-only via the CLI; `secret list` shows names/metadata only.
+Secret store: the Hermes vault section 'pdf-passwords' (vault.json.enc,
+Fernet, same lock/key layout as `hermes vault`; see vault_store.py) with
+state/secrets.json (AES-256-GCM, key = $GMAIL_WF_SECRETS_KEY else
+state/secrets.key) kept as a read-fallback. Values are write-only via the
+CLI; `secret list` / `vault list` show names/metadata only.
 
 Usage:
   attach.py secret set <name> [--stdin]      # value from --stdin or --value
   attach.py secret list
+  attach.py vault list                       # redacted vault section
+  attach.py vault migrate                    # one-time secrets.json -> vault
   attach.py unlock --payload payload.json [--secret NAME] [--json]
 
 payload format (attachments from the mail MCP get_attachment (format=file),
@@ -33,6 +37,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 import paths
 import runlog
+import vault_store
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = paths.DATA_DIR
@@ -107,6 +112,15 @@ def secret_set(name, value):
 
 
 def secret_value(name):
+    """Password for `name`: the vault 'pdf-passwords' section first, the
+    legacy secrets.json store as read-fallback (S11). Vault trouble
+    (missing key, keychain-only, corruption) degrades to the fallback."""
+    try:
+        pw = vault_store.PdfVault().resolve(name=name)
+    except (vault_store.VaultUnavailable, OSError, ValueError):
+        pw = None
+    if pw is not None:
+        return pw
     store = load_json(SECRETS_FILE, {"secrets": {}})
     row = store["secrets"].get(name)
     if row is None:
@@ -115,9 +129,65 @@ def secret_value(name):
 
 
 def secret_names(store_path=None):
-    """Names only, never values (for proposal checks / dry looks)."""
+    """Names only, never values (vault section + legacy store union)."""
+    names = set()
+    if store_path is None:
+        try:
+            names.update(vault_store.PdfVault().names())
+        except (vault_store.VaultUnavailable, OSError, ValueError):
+            pass
     store = load_json(store_path or SECRETS_FILE, {"secrets": {}})
-    return sorted(store.get("secrets", {}))
+    names.update(store.get("secrets", {}))
+    return sorted(names)
+
+
+def store_password(name, password, sender_contains=None, subject_contains=None):
+    """Store a pdf password: vault section first, legacy store fallback.
+
+    Returns where it landed ('vault' / 'secrets') for runlog/rec use --
+    names and pattern hints only, never the value.
+    """
+    try:
+        vault_store.PdfVault().put(name, password,
+                                   sender_contains=sender_contains,
+                                   subject_contains=subject_contains)
+        return "vault"
+    except (vault_store.VaultUnavailable, OSError, ValueError):
+        secret_set(name, password)
+        return "secrets"
+
+
+def vault_migrate():
+    """One-time copy of legacy secrets.json pdf entries into the vault
+    section. Idempotent: names already in the vault are skipped and the
+    legacy store stays untouched as the read-fallback. Returns (copied,
+    skipped) name lists."""
+    store = load_json(SECRETS_FILE, {"secrets": {}})
+    have = set()
+    try:
+        have = set(vault_store.PdfVault().names())
+    except (vault_store.VaultUnavailable, OSError, ValueError):
+        pass
+    copied, skipped = [], []
+    for name, row in sorted(store.get("secrets", {}).items()):
+        if row.get("kind") and row.get("kind") != "pdf_password":
+            continue  # only pdf passwords belong in the section
+        if name in have:
+            skipped.append(name)
+            continue
+        value = dec_value(load_key(), row)
+        where = store_password(name, value)
+        (copied if where == "vault" else skipped).append(name)
+    return copied, skipped
+
+
+def vault_list():
+    """Redacted vault section: names + pattern hints + pw length."""
+    try:
+        return vault_store.PdfVault().redacted()
+    except (vault_store.VaultUnavailable, OSError, ValueError) as e:
+        print(f"vault unavailable ({e}); showing legacy secrets.json names")
+        return [{"name": n} for n in secret_names()]
 
 
 def attachment_bytes(att):
@@ -213,8 +283,13 @@ def main():
 
     p_un = sub.add_parser("unlock")
     p_un.add_argument("--payload", required=True, help="JSON with message_id + attachments")
-    p_un.add_argument("--secret", required=True, help="secret name (state/secrets.json)")
+    p_un.add_argument("--secret", required=True, help="secret name (vault section / secrets.json)")
     p_un.add_argument("--json", action="store_true")
+
+    p_v = sub.add_parser("vault", help="pdf-passwords vault section (S11)")
+    vsub = p_v.add_subparsers(dest="v_cmd", required=True)
+    vsub.add_parser("list")
+    vsub.add_parser("migrate")
 
     a = ap.parse_args()
     if a.cmd == "secret":
@@ -222,14 +297,28 @@ def main():
             value = sys.stdin.read() if a.stdin else a.value
             if not value:
                 raise SystemExit("empty secret value")
-            secret_set(a.name, value.rstrip("\n"))
-            print(f"stored secret {a.name!r}")
+            where = store_password(a.name, value.rstrip("\n"))
+            print(f"stored secret {a.name!r} ({where})")
         else:
             store = load_json(SECRETS_FILE, {"secrets": {}})
             for n, row in sorted(store["secrets"].items()):
                 print(f"{n}  kind={row.get('kind')} created={row.get('created_at')}")
             if not store["secrets"]:
                 print("(no secrets stored)")
+    elif a.cmd == "vault":
+        if a.v_cmd == "list":
+            rows = vault_list()
+            for r in rows:
+                print("%s  sender~%s subject~%s pw_len=%s updated=%s" % (
+                    r.get("name"), r.get("sender_contains") or "-",
+                    ",".join(r.get("subject_contains") or []) or "-",
+                    r.get("password_len", "-"), r.get("updated_at") or "-"))
+            if not rows:
+                print("(vault section empty)")
+        else:
+            copied, skipped = vault_migrate()
+            print("migrated: %s" % (", ".join(copied) or "(none)"))
+            print("skipped:  %s" % (", ".join(skipped) or "(none)"))
     else:
         out = unlock_payload(load_json(a.payload), a.secret)
         runlog.log(

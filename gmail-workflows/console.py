@@ -11,6 +11,8 @@ snapshot the engine writes, and asks for changes via small request files:
       {"action": "approve", "slug": "<pending rule id>"}
       {"action": "reject",  "slug": "<pending rule id>"}
       {"action": "describe","text": "..."}     # stored as a change proposal
+      {"action": "pdf-password-set", "name": "...", "password": "...",
+       "sender_contains": "...", "subject_contains": ["..."]}  # S11 vault
   console/requests/done/        processed requests land here (audit trail)
   console/changes/<ts>.json     describe-requests parked as proposals; like
                                 every flow change they wait for approval.
@@ -42,6 +44,7 @@ import paths
 import rules_email
 import runlog
 import storage
+import vault_store
 
 CONSOLE_DIR = paths.CONSOLE_DIR
 SNAPSHOT_FILE = os.path.join(CONSOLE_DIR, "flows.json")
@@ -380,6 +383,10 @@ def snapshot(flows_path=None, engine_state_path=None, pending_path=None,
             "prompt": capture.build_password_chat_prompt({**e, "id": str(mid)}),
         } for mid, e in sorted(captures.items(), key=lambda kv: str(kv[1].get("asked_at") or ""), reverse=True)],
         "actions": actions.list_actions(),
+        # S11: vault pdf-passwords, redacted (names + pattern hints + pw
+        # length; values stay in the encrypted vault). The app asks for
+        # changes via the 'pdf-password-set' request below.
+        "pdf_passwords": _vault_redacted(),
     }
     _atomic_write(out_path or SNAPSHOT_FILE, doc)
     try:
@@ -405,6 +412,14 @@ def snapshot(flows_path=None, engine_state_path=None, pending_path=None,
     except OSError:
         pass
     return doc
+
+
+def _vault_redacted():
+    """Best-effort redacted pdf-passwords view; never breaks the snapshot."""
+    try:
+        return vault_store.PdfVault().redacted()
+    except (vault_store.VaultUnavailable, OSError, ValueError):
+        return []
 
 
 def _load_flows_doc(flows_path):
@@ -488,6 +503,25 @@ def apply_request(req, flows_path=None, pending_path=None):
         return True, "change proposal stored: %s" % text[:80]
     if action in ("test", "rerun"):
         return run_rule(req, flows_path)
+    if action == "pdf-password-set":
+        # S11: app add/edit into the vault section. The password rides the
+        # request file (console/ is app-writable runtime data, same trust
+        # domain as state/secrets.json) and is consumed then archived.
+        name = str(req.get("name") or "").strip()
+        password = str(req.get("password") or "")
+        if not name or not password:
+            return False, "pdf-password-set: name and password are required"
+        try:
+            vault_store.PdfVault().put(
+                name, password,
+                sender_contains=req.get("sender_contains"),
+                subject_contains=req.get("subject_contains"))
+        except (vault_store.VaultUnavailable, OSError, ValueError) as e:
+            return False, "pdf-password-set: vault unavailable (%s)" % e
+        return True, "pdf password %r stored in vault (hints: %s)" % (
+            name, ", ".join(x for x in (
+                str(req.get("sender_contains") or ""),
+                " ".join(req.get("subject_contains") or [])) if x) or "none")
     if action == "run-action":
         slug = str(req.get("slug") or "")
         try:
@@ -648,8 +682,8 @@ def apply(dry_run=False, flows_path=None, pending_path=None,
                 ok = req.get("action") in ("toggle", "approve", "reject",
                                            "describe", "test", "rerun",
                                            "update", "dismiss-capture",
-                                           "run-action", "answer-action") \
-                    and isinstance(req, dict)
+                                           "run-action", "answer-action",
+                                           "pdf-password-set") and isinstance(req, dict)
                 detail = "dry-run: request looks %s" % \
                     ("valid" if ok else "INVALID")
             else:

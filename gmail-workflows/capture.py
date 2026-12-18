@@ -792,8 +792,16 @@ def _password_reply(item, seen, seen_state, seen_path, pending, pending_path,
         seen_key = "pw-unmatched:%s" % mid
     else:
         secret = entry["secret"]
+        stored = None
         if not dry_run:
-            attach.secret_set(secret, pw)
+            # S11: the answer lands in the vault 'pdf-passwords' section
+            # (name + sender/subject pattern hints); secrets.json only if
+            # the vault is unavailable. Values never reach logs/state.
+            stored = attach.store_password(
+                secret, pw,
+                sender_contains=rules_email.sender_address(
+                    entry.get("orig_from") or ""),
+                subject_contains=subject_tokens(entry.get("orig_subject")))
         atts = []
         try:
             manifest = companion.read_one(orig_mid).get("attachments")
@@ -840,6 +848,8 @@ def _password_reply(item, seen, seen_state, seen_path, pending, pending_path,
                 save_pending(pending, pending_path)
             rec["action"] = "pw-applied"
             rec["orig"] = orig_mid
+            if stored:
+                rec["secret_stored"] = stored
             seen_key = "offer:%s" % orig_mid
     records.append(rec)
     if not dry_run:
