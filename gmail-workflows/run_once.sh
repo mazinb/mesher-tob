@@ -6,7 +6,8 @@
 #   3. router poll            - route every other bot26 mail into flows
 #   4. capture poll           - manual runs + ask/offer capture loop (S9)
 #   5. bot dispatch           - deliver queued agent messages
-#   6. console apply          - apply app requests, refresh console snapshot
+#   6. recorder poll          - meeting bots + live transcript (meeting-recorder S2)
+#   7. console apply          - apply app requests, refresh console snapshot
 #
 # Everything is idempotent: companion seen-file, rules seen-file, router
 # seen-file and the engine's per-(flow,message) run state make a re-run a
@@ -39,6 +40,9 @@ step "capture poll (manual runs + rule offers)"
 
 step "bot dispatch (queued agent messages)"
 "${PYTHON}" "${HERE}/bot.py" run ${DRY}
+
+step "recorder poll (meeting bots + live transcript, meeting-recorder S2)"
+"${PYTHON}" "${HERE}/recorder.py" poll ${DRY} || echo "warn: recorder poll failed"
 
 step "console apply + refresh"
 "${PYTHON}" "${HERE}/console.py" apply ${DRY}

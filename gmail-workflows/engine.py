@@ -34,6 +34,8 @@ Step types (fixed vocabulary):
   save        write attachment bytes under a per-run deterministic name
   notify      append a notification record to state/notify.jsonl
   bot         enqueue a payload file for the message_agent invoker (S5)
+  record      arm the meeting-recorder scheduler for this message's meeting
+              draft (meeting-recorder S2; recorder.py does the gateway work)
 
 Determinism & crash safety
 - match is pure: same message + attachments + people cache -> same result.
@@ -59,6 +61,7 @@ from datetime import datetime, timezone
 import attach
 import history
 import paths
+import recorder as recorder_mod
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = paths.DATA_DIR
@@ -70,7 +73,7 @@ RESULTS_DIR = paths.RESULTS_DIR
 
 SCHEMA_VERSION = 3
 MATCH_KEYS = ("subject", "from", "participant")
-STEP_TYPES = ("attachment", "unlock", "save", "notify", "bot")
+STEP_TYPES = ("attachment", "unlock", "save", "notify", "bot", "record")
 UPSTREAM = {"attachment", "unlock"}  # step types that produce files
 
 
@@ -112,6 +115,13 @@ def validate_step(step, where, seen_types):
             raise FlowError("%s: save needs a preceding attachment/unlock step" % where)
     if stype == "bot" and not str(step.get("agent") or "").strip():
         raise FlowError("%s: bot needs an 'agent' name" % where)
+    if stype == "record":
+        for key in ("bot_name", "platform"):
+            if key in step and not str(step[key] or "").strip():
+                raise FlowError("%s: record.%s must be a non-empty string" % (where, key))
+        lead = step.get("lead_s")
+        if lead is not None and not isinstance(lead, (int, float)):
+            raise FlowError("%s: record.lead_s must be a number (seconds)" % where)
     if "require" in step and stype == "attachment" and not isinstance(step["require"], bool):
         raise FlowError("%s: attachment.require must be boolean" % where)
     return stype
@@ -163,6 +173,9 @@ def normalize(flow):
                 else "results/%s" % flow["id"]
         elif step["type"] == "notify":
             step.setdefault("text", "{name}: mail matched - {subject}")
+        elif step["type"] == "record":
+            step.setdefault("bot_name", recorder_mod.BOT_NAME_DEFAULT)
+            step.setdefault("platform", recorder_mod.PLATFORM_DEFAULT)
     return flow
 
 
@@ -350,7 +363,7 @@ def step_bot(flow, step, ctx):
 
 
 HANDLERS = {"attachment": step_attachment, "unlock": step_unlock, "save": step_save,
-            "notify": step_notify, "bot": step_bot}
+            "notify": step_notify, "bot": step_bot, "record": recorder_mod.step_record}
 
 
 # ------------------------------------------------------------------- runner
