@@ -287,6 +287,82 @@ class FeedPersistTest(EnvTest):
         self.assertEqual(evs[-1]["meta"]["dropped"], [])
 
 
+class DedupeTest(EnvTest):
+    """S6: near-duplicate collapse (thread+sender+kind == one card)."""
+
+    def test_same_thread_sender_kind_collapses(self):
+        msgs = [msg("m1", "amazon.com: Sign-in", "Amazon <a@x.com>",
+                    thread="t1"),
+                msg("m2", "Re: amazon.com: Sign-in", "Amazon <a@x.com>",
+                    thread="t1"),
+                msg("m3", "amazon.com: Sign-in", "amazon <A@x.com>",
+                    thread="t1")]
+        cards = suggest.mail_candidates(msgs, events=[], signals_doc={})
+        self.assertEqual([c["id"] for c in cards], ["mail:m3"])  # newest wins
+        self.assertEqual(cards[0]["meta"]["similar"], 3)
+        self.assertEqual(cards[0]["meta"]["thread"], "t1")
+        self.assertEqual(cards[0]["evidence"], "thread has 3 new messages")
+
+    def test_group_importance_takes_strongest_label(self):
+        plain = msg("old", "statement a", "s@x.com", thread="t1")
+        hot = msg("new", "Re: statement a", "s@x.com", thread="t1",
+                  labels=["IMPORTANT"])
+        hot["date"] = iso(NOW + timedelta(minutes=1))  # strictly newest
+        cards = suggest.mail_candidates([plain, hot], events=[],
+                                        signals_doc={})
+        self.assertEqual([c["id"] for c in cards], ["mail:new"])
+        self.assertGreaterEqual(cards[0]["importance"], 0.4)
+
+    def test_different_threads_stay_separate(self):
+        msgs = [msg("a", "sign-in alert", "a@x.com", thread="t1"),
+                msg("b", "sign-in alert", "a@x.com", thread="t2")]
+        cards = suggest.mail_candidates(msgs, events=[], signals_doc={})
+        self.assertEqual([c["id"] for c in cards], ["mail:a", "mail:b"])
+        for c in cards:
+            self.assertNotIn("similar", c["meta"])
+
+    def test_same_thread_different_kinds_stay_separate(self):
+        msgs = [msg("a", "invoice due", "b@x.com", thread="t1"),
+                msg("c", "statement enclosed", "b@x.com", thread="t1")]
+        cards = suggest.mail_candidates(msgs, events=[], signals_doc={})
+        self.assertEqual({c["id"] for c in cards}, {"mail:a", "mail:c"})
+
+    def test_rank_supersedes_stored_lookalikes(self):
+        dup = lambda cid: {"id": cid, "kind": "mail", "title": "Sign-in",
+                           "evidence": "e", "importance": 0.55,
+                           "bot": "hermes",
+                           "meta": {"sender": "a@x.com", "thread": "t1"}}
+        feed.save_feed([dup("mail:o1"), dup("mail:o2"), dup("mail:o3")])
+        collapsed = dup("mail:o3")          # newest of the group, re-proposed
+        newcomer = {"id": "z", "kind": "mail", "title": "Z", "evidence": "e",
+                    "importance": 0.7, "bot": "hermes", "meta": {}}
+        top = suggest.rank_into_feed([collapsed, newcomer])
+        self.assertEqual([c["id"] for c in top], ["z", "mail:o3"])
+        groups = [suggest.card_group(c) for c in top]
+        self.assertEqual(groups.count(("mail", "a@x.com", "t1")), 1)
+        evs = [e for e in history.events() if e["type"] == "feed"]
+        self.assertEqual(evs[-1]["meta"]["dropped"], ["mail:o1", "mail:o2"])
+
+    def test_legacy_cards_without_thread_supersede_by_title(self):
+        legacy = {"id": "mail:o1", "kind": "mail", "title": "amazon.com: Sign-in",
+                  "evidence": "e", "importance": 0.55, "bot": "hermes",
+                  "meta": {"sender": "a@x.com"}}       # pre-S6: no thread
+        newest = dict(legacy, id="mail:o2", meta={"sender": "a@x.com",
+                                                  "thread": "t1"})
+        feed.save_feed([legacy])
+        top = suggest.rank_into_feed([newest])
+        self.assertEqual([c["id"] for c in top], ["mail:o2"])  # o1 superseded
+        evs = [e for e in history.events() if e["type"] == "feed"]
+        self.assertEqual(evs[-1]["meta"]["dropped"], ["mail:o1"])
+
+    def test_cards_without_thread_never_supersede(self):
+        card = {"id": "a", "kind": "meeting", "title": "A", "evidence": "e",
+                "importance": 0.9, "bot": "hermes", "meta": {}}
+        suggest.rank_into_feed([card])
+        top = suggest.rank_into_feed([dict(card, importance=0.5)])
+        self.assertEqual([c["id"] for c in top], ["a"])
+
+
 class RunEndToEnd(EnvTest):
 
     def test_dry_run_writes_nothing(self):

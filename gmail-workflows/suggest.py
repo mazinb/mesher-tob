@@ -26,7 +26,9 @@ choices and a strict majority); until then the documented default rides the
 card payload.
 
 Card shape (app-visible): id, kind, title (<=12 words), evidence (<=8 words,
-e.g. "3 approvals for this sender"), importance in [0,1], bot, meta.
+e.g. "3 approvals for this sender"), importance in [0,1], bot, meta. Near-
+duplicate mail (same sender + thread + action kind) collapses into ONE card;
+meta.similar counts the merged messages (S6).
 
 Usage:
   suggest.py [--dry-run] [--json]
@@ -122,7 +124,14 @@ def _action_worthy(msg):
 
 
 def mail_candidates(msgs=None, events=None, signals_doc=None, prompt_ents=None):
-    """Cards from the primary snapshot; sender/thread history weights."""
+    """Cards from the primary snapshot; sender/thread history weights.
+
+    Near-duplicate collapse (S6): messages sharing sender + thread + action
+    kind collapse into ONE card -- the newest message carries the id, the
+    strongest label of the group sets the importance bonus, and meta.similar
+    counts the merged messages. A busy thread can no longer fill the feed
+    with look-alike cards.
+    """
     events = history.events() if events is None else events
     signals_doc = signals_doc if signals_doc is not None else {}
     prompt_ents = (brain.prompt_entities()
@@ -140,22 +149,36 @@ def mail_candidates(msgs=None, events=None, signals_doc=None, prompt_ents=None):
         tid = str(m.get("thread") or m.get("threadId") or m.get("id") or "")
         thread_counts[tid] = thread_counts.get(tid, 0) + 1
 
-    cards = []
+    groups = {}   # (sender, thread, action kind) -> [msg, ...]
     for m in msgs or []:
         if not _action_worthy(m):
             continue
-        mid = str(m.get("id") or m.get("messageId") or "")
-        if not mid:
+        if not str(m.get("id") or m.get("messageId") or ""):
             continue
         sender = _email(m.get("from") or m.get("sender"))
-        labels = set(m.get("labels") or m.get("labelIds") or [])
-        important = "IMPORTANT" in labels
+        tid = str(m.get("thread") or m.get("threadId") or m.get("id") or "")
+        key = (sender, tid, _action_kind(m.get("subject")))
+        groups.setdefault(key, []).append(m)
+
+    cards = []
+    for (sender, tid, _kind), members in groups.items():
+        # deterministic: oldest first, so the newest message carries the card
+        members.sort(key=lambda mm: (_parse_ts(mm.get("date")
+                                               or mm.get("messageTimestamp"))
+                                     or datetime.min.replace(
+                                         tzinfo=timezone.utc),
+                                     str(mm.get("id") or "")))
+        m = members[-1]
+        n = len(members)
+        mid = str(m.get("id"))
+        important = any("IMPORTANT" in
+                        set(mm.get("labels") or mm.get("labelIds") or [])
+                        for mm in members)
         hist = per_sender.get(sender, {})
         approved = hist.get("approve", 0) + hist.get("like", 0)
         disliked = hist.get("dismiss", 0) + hist.get("delete", 0)
         sig = float((signals_doc.get("entities", {}).get(sender) or
                      {}).get("score", 0.0) or 0.0)
-        tid = str(m.get("thread") or m.get("threadId") or mid)
         thread_n = thread_counts.get(tid, 1)
 
         importance = 0.30
@@ -177,6 +200,12 @@ def mail_candidates(msgs=None, events=None, signals_doc=None, prompt_ents=None):
             evidence = "thread has %d new messages" % thread_n
         else:
             evidence = "first seen from this sender"
+        meta = {"sender": sender,
+                "ts": str(m.get("date")
+                          or m.get("messageTimestamp") or ""),
+                "thread": tid}
+        if n > 1:
+            meta["similar"] = n       # collapsed near-duplicate count
         cards.append({
             "id": "mail:%s" % mid,
             "kind": "mail",
@@ -186,11 +215,18 @@ def mail_candidates(msgs=None, events=None, signals_doc=None, prompt_ents=None):
             "evidence": _words(evidence, EVIDENCE_WORDS),
             "importance": round(importance, 4),
             "bot": choose_bot("mail", events),
-            "meta": {"sender": sender,
-                     "ts": str(m.get("date")
-                               or m.get("messageTimestamp") or "")},
+            "meta": meta,
         })
     return cards
+
+
+def _action_kind(subject):
+    """Coarse action kind of a mail (first action stem); dedupe key part."""
+    s = str(subject or "").lower()
+    for stem in ACTION_STEMS:
+        if stem in s:
+            return stem
+    return "message"
 
 
 # -------------------------------------------------------------- meetings
@@ -359,11 +395,54 @@ def vexa_dispatch(link, meeting_id, gateway=VEXA_GATEWAY, key=None, timeout=10):
 
 # ------------------------------------------------------------------ feed
 
+def card_group(card):
+    """Near-duplicate identity of a stored/candidate card, or None.
+
+    Mail cards collapse by (kind, sender, thread): only one card may
+    represent a given thread/sender/action-kind in the feed.
+    """
+    meta = card.get("meta") or {}
+    thread = meta.get("thread")
+    if not thread:
+        return None
+    return (str(card.get("kind")), str(meta.get("sender") or ""),
+            str(thread))
+
+
 def rank_into_feed(candidates, path=None, events=None):
-    """Rank candidates against the stored feed; persist + emit on change."""
+    """Rank candidates against the stored feed; persist + emit on change.
+
+    A stored card whose collapse-group is re-proposed under a newer id is
+    superseded: it counts as dropped rather than surviving as a look-alike.
+    Legacy stored cards (no thread in meta) match on kind + sender + title.
+    """
     events = history.events() if events is None else events
     prev = feed.load_feed(path).get("feed") or []
-    new = feed.rank(candidates, history_events=events, current=prev)
+    group_ids = {}
+    title_ids = {}
+    for c in candidates:
+        g = card_group(c)
+        if g:
+            group_ids.setdefault(g, set()).add(c.get("id"))
+        meta = c.get("meta") or {}
+        if meta.get("sender") and c.get("title"):
+            k = (str(c.get("kind")), str(meta["sender"]), str(c["title"]))
+            title_ids.setdefault(k, set()).add(c.get("id"))
+
+    def kept(c):
+        g = card_group(c)
+        if g:
+            return g not in group_ids or c.get("id") in group_ids[g]
+        meta = c.get("meta") or {}
+        if meta.get("sender") and c.get("title"):
+            ids = title_ids.get((str(c.get("kind")), str(meta["sender"]),
+                                 str(c["title"])))
+            if ids and c.get("id") not in ids:
+                return False     # legacy look-alike, re-proposed collapsed
+        return True
+
+    survivors = [c for c in prev if kept(c)]
+    new = feed.rank(candidates, history_events=events, current=survivors)
     if new != prev:
         feed.save_feed(new, path)
         old_ids = [c.get("id") for c in prev]
