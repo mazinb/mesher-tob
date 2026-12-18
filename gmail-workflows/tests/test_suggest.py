@@ -179,6 +179,9 @@ class VexaTest(EnvTest):
         cards = suggest.vexa_candidates(meetings, now=NOW)
         self.assertEqual([c["id"] for c in cards], ["meet:record:soon"])
         self.assertEqual(cards[0]["kind"], "record")
+        self.assertTrue(cards[0]["title"].startswith("Record & follow up:"))
+        self.assertTrue(cards[0]["meta"]["steps"])     # S3: the offered steps ride the card
+        self.assertIn("records call", cards[0]["evidence"])
         self.assertEqual(cards[0]["meta"]["link"],
                          "https://meet.google.com/abc-defg-hij")
 

@@ -46,11 +46,24 @@ Usage:
   recorder.py poll [--dry-run]              # scheduler + live leg, one pass
   recorder.py watch [--interval S] [--max-cycles N]   # standalone live loop
   recorder.py arm <meeting_id> [--bot-name N] [--platform P]
+  recorder.py offer --meeting <id> [--skip T,...] [--keep T,...] [--json]
+  recorder.py adopt --meeting <id> [--flows F] [--template P]
+        [--skip T,...] [--keep T,...] [--subject T,...] [--dry-run]
   recorder.py store-key --key-file F [--name vexa-gateway-key]
   recorder.py verify                        # cred check, values never printed
   recorder.py status                        # marker state, names only
+
+Template + adopt (meeting-recorder S3): templates/meeting-recorder.json is the
+canonical flow for the pipeline above.  ``offer`` prints the editable
+"Record & follow up" card for one meeting (the exact shape the app's feed card
+carries, meta.steps included); ``adopt`` instantiates the template into the
+live flow set bound to that meeting id and arms the scheduler in one confirmed
+step.  Idempotent per meeting: the flow id is derived from the meeting id, so
+a re-adopt replaces the earlier flow and rewrites the same armed marker --
+never duplicates.  --skip/--keep drop/keep template steps before the merge.
 """
 import argparse
+import copy
 import json
 import os
 import re
@@ -93,6 +106,20 @@ TAIL_LINES = 12                        # transcript lines shown to the LLM
 TIMEOUT_S = 15
 
 MEET_RE = re.compile(r"meet\.google\.com/([A-Za-z0-9\-]+)", re.I)
+
+TEMPLATE_ID = "meeting-recorder"
+TEMPLATE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                             "templates", "%s.json" % TEMPLATE_ID)
+TITLE_WORDS = 12         # card title cap, same discipline as suggest.py
+EVIDENCE_WORDS = 8
+# One human line per engine step type: the offer card's meta.steps face.
+STEP_SUMMARY = {
+    "record": "record: vexa bot joins at the scheduled start; live transcript "
+              "while it is on the call",
+    "notify": "notify: follow-up draft - summary + action items once the "
+              "transcript is filed",
+}
+STEP_VERB = {"record": "records call", "notify": "drafts follow-up"}
 
 
 def now():
@@ -315,17 +342,39 @@ def llm_suggest(lines, url, key, model, _send=None):
 
 # ------------------------------------------------------- engine record step
 
+def _arm_meeting(mid, flow_id, step):
+    """Write the armed marker for one meeting (the redo-safe stage gate)."""
+    seen = load_seen()
+    seen.setdefault("meetings", {}).setdefault(mid, {})["armed"] = {
+        "flow": flow_id,
+        "bot_name": str(step.get("bot_name") or "").strip() or BOT_NAME_DEFAULT,
+        "platform": str(step.get("platform") or "").strip() or PLATFORM_DEFAULT,
+        "lead_s": step.get("lead_s"),
+        "ts": now(),
+    }
+    save_seen(seen)
+    return seen
+
+
 def step_record(flow, step, ctx):
-    """Engine `record` step: arm the scheduler for this message's meeting."""
-    mid = str(ctx["msg"].get("id") or ctx["msg_id"])
+    """Engine `record` step: arm the scheduler for this message's meeting.
+
+    An optional ``meeting_id`` in the step pins the meeting outright (the
+    adopt path); without it the meeting draft is resolved from the matched
+    message id / source_msg_id as before.
+    """
     state = meeting.load_state(MEETINGS_STATE)
     meetings = state.get("meetings", {})
+    mid = str(ctx["msg"].get("id") or ctx["msg_id"])
     m = meetings.get(mid)
     if m is None:
         for key, cand in meetings.items():
             if str(cand.get("source_msg_id") or "") == mid:
                 mid, m = key, cand
                 break
+    pin = str(step.get("meeting_id") or "").strip()
+    if pin:
+        mid, m = pin, meetings.get(pin)
     if m is None:
         return {"status": "skipped",
                 "detail": "no meeting draft for message %s" % mid}
@@ -336,16 +385,135 @@ def step_record(flow, step, ctx):
     if ctx.get("dry"):
         return {"status": "ok",
                 "detail": "dry-run: would arm recorder for %s (meet %s)" % (mid, code)}
-    seen = load_seen()
-    seen.setdefault("meetings", {}).setdefault(mid, {})["armed"] = {
-        "flow": flow["id"],
-        "bot_name": str(step.get("bot_name") or "").strip() or BOT_NAME_DEFAULT,
-        "platform": str(step.get("platform") or "").strip() or PLATFORM_DEFAULT,
-        "lead_s": step.get("lead_s"),
-        "ts": now(),
-    }
-    save_seen(seen)
+    _arm_meeting(mid, flow["id"], step)
     return {"status": "ok", "detail": "recorder armed for %s (meet %s)" % (mid, code)}
+
+
+# --------------------------------------------------- template / offer / adopt
+
+def _id_slug(s):
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "_", str(s)).strip("._-")
+    return (slug or "meeting")[:60]
+
+
+def _words(text, limit):
+    return " ".join(str(text or "").split()[:limit])
+
+
+def load_template(path=None):
+    """The canonical meeting-recorder flow, engine-validated. Lazy engine
+    import: engine imports this module at load time."""
+    import engine  # noqa: circular-safe at call time (engine -> recorder)
+    with open(path or TEMPLATE_PATH) as f:
+        flow = json.load(f)
+    engine.validate_flow(flow)
+    return flow
+
+
+def instantiated(mid, m, template=None, skip=(), keep=(), subject=None):
+    """Template -> the concrete flow for one meeting. Pure.
+
+    Binding: the flow id is ``meeting-recorder-<slug(mid)>`` (idempotency
+    anchor), the record step carries ``meeting_id`` and the match keys on the
+    meeting title's words, so later mail in the meeting's thread re-arms the
+    same meeting via the pinned step.
+    """
+    import engine  # lazy, see load_template
+    m = m or {}
+    flow = copy.deepcopy(template) if template is not None else load_template()
+    title = str(m.get("title") or "(untitled meeting)")
+    flow["id"] = "%s-%s" % (TEMPLATE_ID, _id_slug(mid))
+    flow["name"] = _words("Meeting recorder: %s" % title, 60)
+    for step in flow["steps"]:
+        if step.get("type") == "record":
+            step["meeting_id"] = str(mid)
+            break
+    if subject:
+        if isinstance(subject, str):
+            subject = subject.split(",")
+        toks = [str(t).strip() for t in subject if str(t).strip()]
+    else:
+        toks = [t.lower() for t in re.split(r"[^A-Za-z0-9]+", title)
+                if len(t) >= 3][:3]
+    flow["match"] = {"subject": toks or ["meeting"], "from": [], "participant": []}
+    steps = flow["steps"]
+    if keep:
+        keep = {str(k).strip() for k in keep if str(k).strip()}
+        steps = [s for s in steps if s.get("type") in keep]
+    if skip:
+        skip = {str(s).strip() for s in skip if str(s).strip()}
+        steps = [s for s in steps if s.get("type") not in skip]
+    if not steps:
+        raise engine.FlowError("adopt: step overrides removed every step")
+    flow["steps"] = steps
+    engine.validate_flow(flow)
+    engine.normalize(flow)
+    return flow
+
+
+def offer_card(mid, m, template=None, skip=(), keep=(), bot="hermes",
+               link=None, now=None):
+    """The 'Record & follow up' card for one meeting. Pure; the exact shape
+    the app's feed path renders: title / evidence / importance / bot / meta,
+    with meta.steps carrying the pipeline the adoption will run."""
+    m = m or {}
+    flow = instantiated(mid, m, template=template, skip=skip, keep=keep)
+    steps = ["%s" % STEP_SUMMARY.get(s["type"], s["type"]) for s in flow["steps"]]
+    verbs = ", ".join(STEP_VERB.get(s["type"], "runs %s" % s["type"])
+                      for s in flow["steps"])
+    evidence = verbs
+    start = parse_when(m.get("start"))
+    if start and (now is None or start > now):
+        mins = (start - (now or start)).total_seconds() / 60.0 if now else None
+        if mins is not None:
+            evidence += "; starts in %s" % (
+                "%dm" % round(max(mins, 1), 0) if mins < 60
+                else "%dh" % round(mins / 60.0, 0))
+    evidence = _words(evidence, EVIDENCE_WORDS)
+    return {
+        "id": "meet:record:%s" % mid,
+        "kind": "record",
+        "title": _words("Record & follow up: %s" % m.get("title"), TITLE_WORDS),
+        "evidence": evidence,
+        "importance": 0.85,
+        "bot": bot,
+        "meta": {
+            "meeting_id": str(mid),
+            "link": link if link is not None else str(m.get("location") or ""),
+            "start": m.get("start") or "",
+            "template": TEMPLATE_ID,
+            "flow": flow["id"],
+            "steps": steps,
+        },
+    }
+
+
+def adopt(mid, flows_path, template=None, skip=(), keep=(), subject=None,
+          dry_run=False, via="recorder-adopt"):
+    """Instantiate the template for ``mid`` into the live flow set and arm.
+
+    Idempotent per meeting: author.arm merges with replace=True under the
+    derived flow id, so a re-adopt updates the flow in place and rewrites the
+    same armed marker -- never duplicates.  Returns (flow, info).
+    """
+    import author  # lazy: reuses the audited arm/merge path
+    state = meeting.load_state(MEETINGS_STATE)
+    m = state.get("meetings", {}).get(str(mid))
+    if m is None:
+        raise SystemExit("no meeting %s in %s" % (mid, MEETINGS_STATE))
+    flow = instantiated(mid, m, template=template, skip=skip, keep=keep,
+                        subject=subject)
+    code = meet_code(m.get("location"))
+    if dry_run:
+        return flow, {"dry-run": True, "meeting": str(mid), "flow": flow["id"],
+                      "steps": [s["type"] for s in flow["steps"]],
+                      "match_subject": flow["match"]["subject"], "meet": code,
+                      "would": "merge into %s, then arm the recorder" % flows_path}
+    fid, how = author.arm(copy.deepcopy(flow), flows_path, replace=True, via=via)
+    _arm_meeting(str(mid), fid, next(
+        (s for s in flow["steps"] if s.get("type") == "record"), {}))
+    return flow, {"meeting": str(mid), "flow": fid, "how": how,
+                  "steps": [s["type"] for s in flow["steps"]], "meet": code}
 
 
 # ---------------------------------------------------------------- scheduler
@@ -569,6 +737,58 @@ def cmd_arm(args):
     return 0
 
 
+def cmd_offer(args):
+    state = meeting.load_state(MEETINGS_STATE)
+    mid = str(args.meeting)
+    m = state.get("meetings", {}).get(mid)
+    if m is None:
+        print("no meeting %s in %s" % (mid, MEETINGS_STATE))
+        return 1
+    skip = args.skip.split(",") if args.skip else ()
+    keep = args.keep.split(",") if args.keep else ()
+    card = offer_card(mid, m, template=load_template(args.template)
+                      if args.template else None,
+                      skip=skip, keep=keep,
+                      now=datetime.now(timezone.utc))
+    if args.json:
+        print(json.dumps(card, indent=1))
+        return 0
+    print("offer %s (importance %.2f, bot %s)" %
+          (card["id"], card["importance"], card["bot"]))
+    print("  title: %s" % card["title"])
+    print("  evidence: %s" % card["evidence"])
+    print("  steps it will run:")
+    for i, s in enumerate(card["meta"]["steps"], 1):
+        print("    %d. %s" % (i, s))
+    print("  confirm: recorder.py adopt --meeting %s" % mid)
+    print("  edit:    recorder.py adopt --meeting %s --skip notify"
+          "   # or --keep record" % mid)
+    return 0
+
+
+def cmd_adopt(args):
+    skip = args.skip.split(",") if args.skip else ()
+    keep = args.keep.split(",") if args.keep else ()
+    flow, info = adopt(args.meeting, args.flows,
+                       template=load_template(args.template)
+                       if args.template else None,
+                       skip=skip, keep=keep, subject=args.subject,
+                       dry_run=args.dry_run)
+    if info.get("dry-run"):
+        print("dry-run adopt for meeting %s" % info["meeting"])
+    else:
+        print("adopted flow %s (%s) for meeting %s; recorder armed"
+              % (info["flow"], info["how"], info["meeting"]))
+    print("  steps: %s" % " -> ".join(info["steps"]))
+    print("  match subject: %s" % ", ".join(info.get("match_subject")
+                                            or flow["match"]["subject"]))
+    print("  meet: %s" % (info["meet"] or "(none on file)"))
+    if info.get("dry-run"):
+        print("  would: %s" % info["would"])
+        print("  confirm: recorder.py adopt --meeting %s" % info["meeting"])
+    return 0
+
+
 def cmd_store_key(args):
     with open(os.path.expanduser(args.key_file)) as f:
         value = f.read().strip()
@@ -620,6 +840,20 @@ def main():
     p.add_argument("meeting_id")
     p.add_argument("--bot-name")
     p.add_argument("--platform")
+    p = sub.add_parser("offer", help="the editable 'Record & follow up' offer")
+    p.add_argument("--meeting", required=True)
+    p.add_argument("--template")
+    p.add_argument("--skip", help="comma-separated step types to drop")
+    p.add_argument("--keep", help="comma-separated step types to keep")
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("adopt", help="instantiate the template (idempotent)")
+    p.add_argument("--meeting", required=True)
+    p.add_argument("--flows", default=paths.FLOWS_FILE)
+    p.add_argument("--template")
+    p.add_argument("--skip")
+    p.add_argument("--keep")
+    p.add_argument("--subject", help="comma-separated match subject tokens")
+    p.add_argument("--dry-run", action="store_true")
     p = sub.add_parser("store-key", help="store a secret into the vault-first store")
     p.add_argument("--key-file", required=True)
     p.add_argument("--name", default=KEY_SECRET)
@@ -627,6 +861,7 @@ def main():
     sub.add_parser("status", help="show recorder markers (names only)")
     a = ap.parse_args()
     return {"poll": cmd_poll, "watch": cmd_watch, "arm": cmd_arm,
+            "offer": cmd_offer, "adopt": cmd_adopt,
             "store-key": cmd_store_key, "verify": cmd_verify,
             "status": cmd_status}[a.cmd](a)
 

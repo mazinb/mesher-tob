@@ -52,6 +52,7 @@ import feed
 import history
 import meeting
 import paths
+import recorder
 import tasks_ingest
 
 SNAPSHOT_GLOB = "primary-*.json"
@@ -311,7 +312,9 @@ def meeting_candidates_core(meetings, acted, now):
 
 
 def vexa_candidates(meetings, now=None):
-    """Meetings starting <VEXA_WINDOW_H away with a meet link -> record-it."""
+    """Meetings starting <VEXA_WINDOW_H away with a meet link -> the
+    'Record & follow up' offer; card shape + meta.steps come from the
+    recorder template via recorder.offer_card (meeting-recorder S3)."""
     now = now or _now()
     out = []
     for mid, m in sorted((meetings or {}).items()):
@@ -321,18 +324,8 @@ def vexa_candidates(meetings, now=None):
         link = MEET_LINK_RE.search(str(m.get("location") or ""))
         if not link:
             continue
-        out.append({
-            "id": "meet:record:%s" % mid,
-            "kind": "record",
-            "title": _words("Record: %s" % m.get("title"), TITLE_WORDS),
-            "evidence": _words("starts within %dh, meet link on file"
-                               % VEXA_WINDOW_H, EVIDENCE_WORDS),
-            "importance": 0.85,
-            "bot": choose_bot("record"),
-            "meta": {"meeting_id": str(mid),
-                     "link": link.group(0),
-                     "start": m.get("start") or ""},
-        })
+        out.append(recorder.offer_card(mid, m, bot=choose_bot("record"),
+                                       link=link.group(0), now=now))
     return out
 
 

@@ -35,7 +35,8 @@ Step types (fixed vocabulary):
   notify      append a notification record to state/notify.jsonl
   bot         enqueue a payload file for the message_agent invoker (S5)
   record      arm the meeting-recorder scheduler for this message's meeting
-              draft (meeting-recorder S2; recorder.py does the gateway work)
+              draft (meeting-recorder S2; recorder.py does the gateway work);
+              optional ``meeting_id`` pins the meeting outright (S3 adopt)
 
 Determinism & crash safety
 - match is pure: same message + attachments + people cache -> same result.
@@ -116,7 +117,7 @@ def validate_step(step, where, seen_types):
     if stype == "bot" and not str(step.get("agent") or "").strip():
         raise FlowError("%s: bot needs an 'agent' name" % where)
     if stype == "record":
-        for key in ("bot_name", "platform"):
+        for key in ("bot_name", "platform", "meeting_id"):
             if key in step and not str(step[key] or "").strip():
                 raise FlowError("%s: record.%s must be a non-empty string" % (where, key))
         lead = step.get("lead_s")

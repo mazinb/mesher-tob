@@ -1,0 +1,15 @@
+{
+ "id": "meeting-recorder",
+ "name": "Meeting recorder",
+ "watch_mailbox": "active",
+ "reply_mailbox": "agent",
+ "match": {
+  "subject": ["meeting"],
+  "from": [],
+  "participant": []
+ },
+ "steps": [
+  {"type": "record", "bot_name": "Hermes Recorder", "platform": "google_meet", "lead_s": 120},
+  {"type": "notify", "text": "{name}: recorder armed - bot joins at the scheduled start, live transcript while it is on the call, follow-up draft (summary + action items) once the transcript is filed"}
+ ]
+}
