@@ -18,6 +18,26 @@ final class AppStore {
     @ObservationIgnored private var sawNetwork = false
 
     @ObservationIgnored private var waitingForUnlock = false
+
+    /// Screenshot harness (DEBUG): `simctl launch ... -DebugTokenB64 <b64 AuthTokens JSON>
+    /// -DebugMachineID <uuid>` seeds sign-in credentials for the named machine, so headless
+    /// simulator runs can reach signed-in screens without the interactive PKCE sheet.
+    #if DEBUG
+    private func seedDebugCredentials() {
+        guard let b64 = UserDefaults.standard.string(forKey: "DebugTokenB64"),
+              let data = Data(base64Encoded: b64),
+              let tokens = try? JSONDecoder().decode(AuthTokens.self, from: data) else { return }
+        let id = UserDefaults.standard.string(forKey: "DebugMachineID").flatMap { UUID(uuidString: $0) }
+            ?? ServerSettings.machines.first?.id
+        guard let id else { return }
+        ServerSettings.setTokens(tokens, for: id)
+        // Headless runs cannot tap the HTTP-plain consent sheet: grant it for the seeded machine.
+        if let m = ServerSettings.machines.first(where: { $0.id == id }) { ServerSettings.rememberConsent(m) }
+    }
+    #else
+    private func seedDebugCredentials() {}
+    #endif
+
     func restoreAfterUnlock() {
         guard waitingForUnlock, UIApplication.shared.isProtectedDataAvailable else { return }
         waitingForUnlock = false
@@ -27,6 +47,7 @@ final class AppStore {
     }
 
     init() {
+        seedDebugCredentials()
         // A push can start the process while WhenUnlocked keychain items are unavailable.
         waitingForUnlock = !UIApplication.shared.isProtectedDataAvailable
         if !waitingForUnlock {
