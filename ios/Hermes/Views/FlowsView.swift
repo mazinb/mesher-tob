@@ -208,14 +208,8 @@ final class FlowsModel {
         }
     }
 
-    /// Flow edit: send a flow-update request patch, then re-read the snapshot.
-    func updateFlow(_ flowID: String, patch: [String: Any], machines: [Machine]) {
-        Task {
-            if await send(["action": "update", "flow": flowID, "patch": patch]) {
-                await load(machines: machines)
-            }
-        }
-    }
+    /// Flow edits are applied by Hermes in chat (console flow-update requests);
+    /// the app only sends toggles and approvals and re-reads the snapshot.
 
     /// Write one request file into `console/requests/`; the engine takes it from there.
     @discardableResult
@@ -332,11 +326,20 @@ func hideKeyboard() {
 /// The Flows tab: the mail automations that run on the agent's machine. Read the
 /// snapshot, toggle flows, approve or reject pending rules, describe a change.
 struct FlowsView: View {
-    @Binding var showSettings: Bool
+    let menu: () -> Void
+    /// Opens Settings (used by the empty state's mailbox onboarding).
+    var openSettings: (() -> Void)? = nil
     @Environment(AppStore.self) private var store
+    @Environment(\.openChatRoute) private var openRoute
     @State private var model = FlowsModel()
     @State private var describeText = ""
     @State private var busySlug: String?
+
+    /// The bot edit/create chats are addressed to (the machine's default).
+    private var defaultBot: Bot? {
+        let signedIn = store.machines.first(where: { $0.isSignedIn })
+        return signedIn?.pulseDefault ?? signedIn?.bots.first
+    }
 
     var body: some View {
         List {
@@ -359,13 +362,15 @@ struct FlowsView: View {
         .background(Theme.background.ignoresSafeArea())
         .navigationTitle("Flows")
         .navigationBarTitleDisplayMode(.large)
-        .toolbarBackground(Theme.background, for: .navigationBar)
+        .workspaceBar()
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Button { showSettings = true } label: {
-                    Image(systemName: "gearshape").foregroundStyle(Theme.textPrimary)
+            ToolbarItem(placement: .topBarLeading) { MenuToggle(action:menu) }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { newFlowWithHermes() } label: {
+                    Image(systemName: "plus").foregroundStyle(Theme.textPrimary)
                 }
-                .accessibilityLabel("Settings")
+                .accessibilityLabel("New flow with Hermes")
+                .disabled(defaultBot == nil)
             }
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()
@@ -379,6 +384,10 @@ struct FlowsView: View {
 
     private var flowsSection: some View {
         Section {
+            if model.flows.isEmpty {
+                Text("No flows yet. Connect a companion Gmail in Settings > Mailboxes, forward mail to it, or tap + to create one.")
+                    .font(.footnote).foregroundStyle(Theme.textSecondary)
+            }
             ForEach(model.flows) { flow in
                 NavigationLink {
                     FlowDetailView(model: model, flowID: flow.id)
@@ -409,6 +418,26 @@ struct FlowsView: View {
                 model.pressToggle(flow, to: on, machines: store.machines)
             }
         )
+    }
+
+    /// "+" hands flow creation to Hermes in chat - the same handoff the
+    /// Edit button uses, with a creation brief instead of an edit one.
+    private func newFlowWithHermes() {
+        guard let bot = defaultBot else { return }
+        let prompt = """
+        Create a new mail flow for me. A flow watches a mailbox, matches messages, and runs steps - ask what this one should watch and do, one question at a time; keep replies under 3 lines. Confirm the watch and reply mailboxes with me before writing anything. Apply the finished flow with a console flow-update request, confirm it in one line, and end with a line "Done editing" followed by the flow's final config as one line of JSON.
+        """
+        openChat(prompt, bot: bot)
+    }
+
+    /// Shared chat handoff: open the bot's chat with `prompt` pre-filled in the
+    /// composer (same pattern as the Pulse hub handoff) - the user just sends it.
+    private func openChat(_ prompt: String, bot: Bot) {
+        store.openBotChat(bot)
+        if let c = store.chat, c.bot.id == bot.id {
+            c.draft += (c.draft.isEmpty ? "" : "\n") + prompt
+        }
+        openRoute(.bot(bot))
     }
 
     private var pendingSection: some View {
@@ -594,8 +623,17 @@ struct FlowsView: View {
             VStack(spacing: 10) {
                 Image(systemName: "checklist").font(.system(size: 36, weight: .light)).foregroundStyle(Theme.textTertiary)
                 Text("No automations found").font(.headline).foregroundStyle(Theme.textPrimary)
-                Text("Connect a machine that runs the mail agent in Settings, then pull to refresh.")
+                Text("Connect a machine that runs the mail agent in Settings, then pull to refresh. To give the agent mail to act on, connect a companion Gmail in Settings > Mailboxes and forward mail to it.")
                     .font(.footnote).foregroundStyle(Theme.textSecondary).multilineTextAlignment(.center)
+                Button {
+                    openSettings?()
+                } label: {
+                    Text("Open Settings")
+                        .font(.footnote.weight(.semibold)).foregroundStyle(Theme.textPrimary)
+                        .padding(.horizontal, 14).padding(.vertical, 7)
+                        .background(Theme.textPrimary.opacity(0.13), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                }
+                .buttonStyle(.plain)
             }
             .frame(maxWidth: .infinity).padding(.vertical, 48)
             .listRowBackground(Color.clear).listRowSeparator(.hidden)
@@ -628,24 +666,17 @@ struct FlowsView: View {
 
     /// One flow: what it does, its last run, and the recent run log
     /// (the last lines of `state/runs.jsonl` that belong to this flow).
-    /// Edit mode rewrites the flow config via `update` request files.
+    /// Edit hands the flow to Hermes in chat: the button pre-fills a focused
+    /// brief and Hermes applies changes via console flow-update requests.
     struct FlowDetailView: View {
         let model: FlowsModel
         let flowID: String
         @Environment(AppStore.self) private var store
+        @Environment(\.openChatRoute) private var openRoute
         @State private var log: [FlowsModel.RunLine] = []
         @State private var logLoading = false
-        @State private var editing = false
-        @State private var configText = ""
-        @State private var configError: String?
 
         private var flow: FlowsModel.Flow? { model.flows.first(where: { $0.id == flowID }) }
-
-        /// Every bot the app knows, across all signed-in machines (same pool as the Bots tab).
-        private var knownBots: [String] {
-            var seen = Set<String>()
-            return store.machines.flatMap { $0.bots.map(\.name) }.filter { seen.insert($0).inserted }
-        }
 
     var body: some View {
         List {
@@ -665,26 +696,15 @@ struct FlowsView: View {
                 }
 
                 Section {
-                    if editing {
-                        Toggle("Enabled", isOn: enabledBinding(flow)).tint(Theme.success)
-                        Picker("Bot", selection: botBinding) {
-                            Text("None").tag("")
-                            ForEach(knownBots, id: \.self) { Text($0).tag($0) }
-                        }
-                        configEditor
-                    } else {
-                        LabeledContent("Enabled", value: model.effectiveEnabled(flow) ? "On" : "Off")
-                        if let b = flow.bot, !b.isEmpty { LabeledContent("Bot", value: b) }
-                        if !flow.steps.isEmpty { LabeledContent("Steps", value: flow.steps.joined(separator: " → ")) }
-                        if let w = flow.watch, !w.isEmpty { LabeledContent("Watches", value: w) }
-                        if let r = flow.reply, !r.isEmpty { LabeledContent("Replies from", value: r) }
-                    }
+                    Toggle("Enabled", isOn: enabledBinding(flow)).tint(Theme.success)
+                    if let b = flow.bot, !b.isEmpty { LabeledContent("Bot", value: b) }
+                    if !flow.steps.isEmpty { LabeledContent("Steps", value: flow.steps.joined(separator: " → ")) }
+                    if let w = flow.watch, !w.isEmpty { LabeledContent("Watches", value: w) }
+                    if let r = flow.reply, !r.isEmpty { LabeledContent("Replies from", value: r) }
                 } header: {
                     Text("Configuration")
                 } footer: {
-                    if editing {
-                        Text("Edits land as a flow-update request; the engine applies them on its next run.")
-                    }
+                    Text("Edit hands this flow to Hermes in chat; it applies changes as flow-update requests.")
                 }
 
                 Section("Recent activity") {
@@ -710,12 +730,8 @@ struct FlowsView: View {
         .toolbarBackground(Theme.background, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button(editing ? "Done" : "Edit") {
-                    hideKeyboard()
-                    if editing { withAnimation(.snappy) { editing = false } }
-                    else { beginEditing() }
-                }
-                .disabled(flow == nil)
+                Button("Edit") { editWithHermes() }
+                    .disabled(flow == nil)
             }
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()
@@ -727,30 +743,42 @@ struct FlowsView: View {
         .overlay { if logLoading && log.isEmpty { ProgressView().tint(Theme.textSecondary) } }
     }
 
-    // MARK: Edit mode
+    // MARK: Edit with Hermes
 
-    private var configEditor: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            TextEditor(text: $configText)
-                .font(.footnote.monospaced())
-                .frame(minHeight: 120)
-                .scrollContentBackground(.hidden)
-                .background(Theme.background)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            if let e = configError {
-                Text(e).font(.caption).foregroundStyle(Theme.danger)
-            }
-            Button {
-                saveConfig()
-            } label: {
-                Text("Save")
-                    .font(.footnote.weight(.semibold)).foregroundStyle(Theme.textPrimary)
-                    .frame(maxWidth: .infinity).padding(.vertical, 7)
-                    .background(Theme.textPrimary.opacity(0.13), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            }
-            .buttonStyle(.plain)
+    /// The flow's live config as JSON - the context handed to Hermes in chat.
+    private var configJSON: String {
+        guard let flow else { return "{}" }
+        var doc: [String: Any] = ["watch_mailbox": flow.watch ?? "", "reply_mailbox": flow.reply ?? ""]
+        if let b = flow.bot, !b.isEmpty { doc["bot"] = b }
+        if let raw = try? JSONSerialization.jsonObject(with: Data(flow.stepsJSON.utf8)) { doc["steps"] = raw }
+        let data = try? JSONSerialization.data(withJSONObject: doc, options: [.prettyPrinted, .sortedKeys])
+        return String(data: data ?? Data("{}".utf8), encoding: .utf8) ?? "{}"
+    }
+
+    /// Edit opens the Hermes chat with a focused, pre-filled brief (the
+    /// instruction channel lives inside the prompt); the user just sends it.
+    /// Hermes proposes changes and applies the accepted ones itself by writing
+    /// console flow-update requests - the app adds no request path here.
+    private func editWithHermes() {
+        guard let flow else { return }
+        let named = store.machines.compactMap { $0.bot(named: flow.bot ?? "") }.first
+        let signedIn = store.machines.first(where: { $0.isSignedIn })
+        guard let bot = named ?? model.machine?.pulseDefault ?? signedIn?.pulseDefault
+                          ?? signedIn?.bots.first ?? model.machine?.bots.first else { return }
+        var prompt = ""
+        if flow.lastRun == nil {
+            // First contact with a brand-new flow: two lines of what a flow is.
+            prompt += "Quick context: a flow watches a mailbox, matches messages, and runs steps in order - this one is new, so we are shaping it together.\n"
         }
-        .padding(.vertical, 2)
+        prompt += """
+        Editing flow \(flow.name) (`\(flow.id)`). Current config: \(configJSON)
+        Keep replies under 3 lines, focused only on editing this flow; propose the exact config change; ask me a follow-up only when truly ambiguous; confirm each applied change in one line. If the watch or reply mailbox is missing or unclear, confirm it with me before applying. Apply accepted changes with a console flow-update request (action "update", flow `\(flow.id)`). When finished, end with a line "Done editing" followed by the full final config as one line of JSON.
+        """
+        store.openBotChat(bot)
+        if let c = store.chat, c.bot.id == bot.id {
+            c.draft += (c.draft.isEmpty ? "" : "\n") + prompt
+        }
+        openRoute(.bot(bot))
     }
 
     private func enabledBinding(_ flow: FlowsModel.Flow) -> Binding<Bool> {
@@ -762,48 +790,6 @@ struct FlowsView: View {
                 model.pressToggle(flow, to: on, machines: store.machines)
             }
         )
-    }
-
-    private var botBinding: Binding<String> {
-        Binding(
-            get: { flow?.bot ?? "" },
-            set: { bot in
-                guard bot != (flow?.bot ?? "") else { return }
-                Haptics.tap()
-                model.updateFlow(flowID, patch: ["bot": bot], machines: store.machines)
-            }
-        )
-    }
-
-    /// Seed the editor with the flow's live config (watch / reply / raw steps).
-    private func beginEditing() {
-        configError = nil
-        guard let flow else { return }
-        var doc: [String: Any] = ["watch_mailbox": flow.watch ?? "", "reply_mailbox": flow.reply ?? ""]
-        if let raw = try? JSONSerialization.jsonObject(with: Data(flow.stepsJSON.utf8)) { doc["steps"] = raw }
-        let data = (try? JSONSerialization.data(withJSONObject: doc, options: [.prettyPrinted, .sortedKeys]))
-        configText = String(data: data ?? Data("{}".utf8), encoding: .utf8) ?? "{}"
-        withAnimation(.snappy) { editing = true }
-    }
-
-    /// Parse the editor's JSON and send the changed fields as one update request.
-    private func saveConfig() {
-        guard let d = configText.data(using: .utf8),
-              let parsed = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else {
-            configError = "Not valid JSON."
-            return
-        }
-        var patch: [String: Any] = [:]
-        if let v = parsed["watch_mailbox"] as? String { patch["watch_mailbox"] = v }
-        if let v = parsed["reply_mailbox"] as? String { patch["reply_mailbox"] = v }
-        if let v = parsed["steps"] { patch["steps"] = v }
-        guard !patch.isEmpty else {
-            configError = "Nothing to update (watch_mailbox, reply_mailbox, steps)."
-            return
-        }
-        configError = nil
-        hideKeyboard()
-        model.updateFlow(flowID, patch: patch, machines: store.machines)
     }
 
     private func load() async {

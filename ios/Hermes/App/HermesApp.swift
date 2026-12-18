@@ -261,10 +261,17 @@ struct RootView: View {
 
     /// The mail automations ("flows") that run on the agent's machine.
     @State private var flowsPath = NavigationPath()
+    /// The mail automations ("flows") tab. Chat handoffs from here push the
+    /// bots tab (the only stack with chat destinations).
     private var flowsTab: some View {
         NavigationStack(path: $flowsPath) {
-            FlowsView(showSettings: $showSettings)
+            FlowsView(menu: menu, openSettings: { showSettings = true })
+                .navigationDestination(for: ChatRoute.self, destination: destination)
         }
+        .environment(\.openChatRoute, { route in
+            tab = .bots
+            botsPath = [route]
+        })
     }
 
     private func selectHomeTab(_ selected: Tab) {

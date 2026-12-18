@@ -64,6 +64,8 @@ struct SettingsView: View {
                 Section("Workflows") {
                     Toggle("Flows", isOn: $flowsEnabled)
                         .tint(Theme.success)
+                } footer: {
+                    Text("The Flows tab shows the mail automations the agent runs on this machine - rules, approvals, and editing flows in chat.")
                 }
 
                 Section("Daily briefing") {
