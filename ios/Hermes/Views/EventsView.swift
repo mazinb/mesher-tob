@@ -299,10 +299,6 @@ struct StatusChip: View {
     }
 }
 
-extension Theme {
-    static let warning = Color(light: 0xD68C14, dark: 0xF2B23A)
-}
-
 // MARK: - Detail
 
 struct EventDetailView: View {

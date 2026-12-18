@@ -46,8 +46,28 @@ final class FlowsModel {
         var id: String { String(n) }
     }
 
+    /// One meeting draft from `state/meetings.json`, keyed by source message id.
+    struct Meeting: Identifiable, Equatable {
+        let id: String
+        let title: String
+        let status: String
+        let start: String?
+        let attendees: [String]
+        let location: String?
+        let timeblob: String?
+    }
+
+    /// Latest engine run that touched a meeting, by meeting (source-message) id.
+    struct MeetingRun: Equatable {
+        let ts: String
+        let outcome: String
+    }
+
     private(set) var flows: [Flow] = []
     private(set) var pending: [PendingRule] = []
+    private(set) var meetings: [Meeting] = []
+    /// meeting id -> last engine run that named it
+    private(set) var meetingRuns: [String: MeetingRun] = [:]
     private(set) var generated: String?
     private(set) var loading = false
     private(set) var error: String?
@@ -67,6 +87,7 @@ final class FlowsModel {
     static func consoleDir(_ base: String) -> String { base + "/gmail-workflows-data/console" }
     static func snapshotPath(_ base: String) -> String { consoleDir(base) + "/flows.json" }
     static func runsPath(_ base: String) -> String { base + "/gmail-workflows-data/state/runs.jsonl" }
+    static func meetingsPath(_ base: String) -> String { base + "/gmail-workflows-data/state/meetings.json" }
 
     /// Read the snapshot from the first signed-in machine that has one. The
     /// machine that answered last time is tried first.
@@ -103,6 +124,7 @@ final class FlowsModel {
                 lastGoodMachine = m
                 self.error = nil
                 loadedOnce = true
+                await loadMeetings(machine: m, profile: profile, base: base)
                 return
             } catch {
                 lastError = error.localizedDescription
@@ -112,8 +134,60 @@ final class FlowsModel {
         if !loadedOnce {
             flows = []
             pending = []
+            meetings = []
+            meetingRuns = [:]
             generated = nil
             if self.error == nil { self.error = "No connected machine has the mail automations." }
+        }
+    }
+
+    /// Best-effort read of the engine's meeting state plus the run log lines
+    /// that tie runs to meetings. A missing file just means no meetings yet.
+    private func loadMeetings(machine m: Machine, profile: String, base: String) async {
+        meetings = []
+        meetingRuns = [:]
+        do {
+            let file = try await m.readText(path: Self.meetingsPath(base), profile: profile)
+            guard !file.binary,
+                  let doc = try? JSONSerialization.jsonObject(with: Data(file.utf8)) as? [String: Any],
+                  let dict = doc["meetings"] as? [String: Any] else { return }
+            meetings = dict.compactMap { id, any in
+                guard let e = any as? [String: Any], let title = e["title"] as? String else { return nil }
+                return Meeting(id: id,
+                               title: title,
+                               status: e["status"] as? String ?? "draft",
+                               start: e["start"] as? String,
+                               attendees: (e["attendees"] as? [Any])?.compactMap { $0 as? String } ?? [],
+                               location: e["location"] as? String,
+                               timeblob: e["timeblob"] as? String)
+            }
+            .sorted { Self.date($0.start) ?? .distantFuture < Self.date($1.start) ?? .distantFuture }
+        } catch {
+            return
+        }
+        // Tie runs to meetings: a `meeting` run whose trigger message is the
+        // meeting's source message, or whose actions name it (draft-created:<id>).
+        do {
+            let file = try await m.readText(path: Self.runsPath(base), profile: profile)
+            guard !file.binary else { return }
+            for line in file.text.split(separator: "\n").reversed() {
+                guard let d = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                      d["workflow"] as? String == "meeting" else { continue }
+                let triggers = (d["trigger_message_ids"] as? [Any])?.compactMap { $0 as? String } ?? []
+                let actions = (d["actions"] as? [Any])?.compactMap { $0 as? String } ?? []
+                let run = MeetingRun(ts: d["ts"] as? String ?? "",
+                                     outcome: d["outcome"] as? String ?? "")
+                for id in triggers where meetings.contains(where: { $0.id == id }) {
+                    if meetingRuns[id] == nil { meetingRuns[id] = run }
+                }
+                for a in actions {
+                    for id in meetings.map({ $0.id }) where a.contains(id) {
+                        if meetingRuns[id] == nil { meetingRuns[id] = run }
+                    }
+                }
+            }
+        } catch {
+            // run log unavailable; the list still stands without run ties
         }
     }
 
@@ -249,6 +323,7 @@ struct FlowsView: View {
             if model.loadedOnce {
                 flowsSection
                 if !model.pending.isEmpty { pendingSection }
+                meetingsSection
                 describeSection
             } else if !model.loading {
                 emptySection
@@ -335,6 +410,93 @@ struct FlowsView: View {
         } footer: {
             Text("Rule proposals waiting to be armed. Approving adds the flow; rejecting discards it.")
         }
+    }
+
+    /// Meetings the engine saw in the mail, read-only: drafts and approved
+    /// events, split into upcoming / unscheduled / past, each tied to the last
+    /// engine run that touched it.
+    private var meetingsSection: some View {
+        Section {
+            if model.meetings.isEmpty {
+                Text("No meetings seen in the mail yet.")
+                    .font(.footnote).foregroundStyle(Theme.textSecondary)
+            } else {
+                let now = Date()
+                let upcoming = model.meetings.filter { m in
+                    guard let d = FlowsModel.date(m.start) else { return false }
+                    return d >= now
+                }
+                let unscheduled = model.meetings.filter { FlowsModel.date($0.start) == nil }
+                let past = model.meetings.filter {
+                    guard let d = FlowsModel.date($0.start) else { return false }
+                    return d < now
+                }
+                if !upcoming.isEmpty {
+                    ForEach(upcoming) { meetingRow($0) }
+                }
+                if !unscheduled.isEmpty {
+                    Text("Unscheduled").font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.textSecondary)
+                        .padding(.top, 4)
+                    ForEach(unscheduled) { meetingRow($0) }
+                }
+                if !past.isEmpty {
+                    Text("Past").font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.textSecondary)
+                        .padding(.top, 4)
+                    ForEach(past.reversed()) { meetingRow($0) }
+                }
+            }
+        } header: {
+            Text("Meetings")
+        } footer: {
+            Text("Invitations and events the agent saw in the mailbox. Nothing is created until a meeting is approved.")
+        }
+    }
+
+    private func meetingRow(_ m: FlowsModel.Meeting) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Circle().fill(meetingTint(m.status)).frame(width: 7, height: 7)
+                Text(m.title).font(.body).foregroundStyle(Theme.textPrimary).lineLimit(1)
+            }
+            Text(meetingSubtitle(m)).font(.caption).foregroundStyle(Theme.textSecondary)
+            if let run = model.meetingRuns[m.id] {
+                Text("Last run \(meetingRunLine(run))").font(.caption2).foregroundStyle(Theme.textTertiary)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func meetingTint(_ status: String) -> Color {
+        switch status {
+        case "approved": return Theme.success
+        case "draft": return Theme.warning
+        default: return Theme.textTertiary
+        }
+    }
+
+    private func meetingSubtitle(_ m: FlowsModel.Meeting) -> String {
+        var parts: [String] = []
+        if let d = FlowsModel.date(m.start) {
+            parts.append(d.formatted(.dateTime.day().month(.abbreviated).hour().minute()))
+        } else if let t = m.timeblob, !t.isEmpty {
+            parts.append(t)
+        } else {
+            parts.append("Time not parsed yet")
+        }
+        if !m.attendees.isEmpty { parts.append("\(m.attendees.count) attendee\(m.attendees.count == 1 ? "" : "s")") }
+        parts.append(m.status)
+        return parts.joined(separator: " · ")
+    }
+
+    private func meetingRunLine(_ r: FlowsModel.MeetingRun) -> String {
+        var parts: [String] = []
+        if let d = FlowsModel.date(r.ts) {
+            parts.append(d.formatted(.dateTime.day().month(.abbreviated).hour().minute()))
+        }
+        if !r.outcome.isEmpty { parts.append(r.outcome) }
+        return parts.isEmpty ? "—" : parts.joined(separator: " · ")
     }
 
     private func requestButton(_ title: String, icon: String, tint: Color, key: String,

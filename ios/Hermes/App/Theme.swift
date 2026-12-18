@@ -19,6 +19,7 @@ enum Theme {
     static let codeBackground = Color(light: 0xF7F7F7, dark: 0x0E0E0E)
     static let danger = Color(light: 0xE5372E, dark: 0xFF5A52)
     static let success = Color(light: 0x1FAF60, dark: 0x3DDC84)
+    static let warning = Color(light: 0xD68C14, dark: 0xF2B23A)
 
     static let drawerWidth: CGFloat = 300
     static let maxContentWidth: CGFloat = 760
