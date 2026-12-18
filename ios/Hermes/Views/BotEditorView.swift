@@ -245,6 +245,7 @@ private struct PetPickerSheet: View {
     @State private var active = ""
     @State private var query = ""
     @State private var thumbs: [String: UIImage] = [:]
+    @State private var loading: Set<String> = []
     @State private var busy: String?
     @State private var error: String?
 
@@ -305,11 +306,28 @@ private struct PetPickerSheet: View {
                 pets = g?.pets ?? []
                 active = g?.active ?? ""
             } catch { self.error = error.localizedDescription }
+            await preloadThumbs()
+        }
+    }
+
+    /// Pull the gallery's art in as soon as the list lands, in small parallel batches, so cells
+    /// render the actual pets instead of sitting on the pawprint placeholder until scrolled to.
+    private func preloadThumbs() async {
+        let due = filtered.prefix(48).filter { thumbs[$0.slug] == nil }
+        for start in stride(from: 0, to: due.count, by: 6) {
+            await withTaskGroup(of: Void.self) { group in
+                for p in due[start..<min(start + 6, due.count)] {
+                    group.addTask { await loadThumb(p) }
+                }
+            }
         }
     }
 
     private func loadThumb(_ p: PetInfo) async {
-        guard thumbs[p.slug] == nil, let img = await machine?.petThumb(p.slug, bot: bot) else { return }
+        guard thumbs[p.slug] == nil, !loading.contains(p.slug) else { return }
+        loading.insert(p.slug)
+        defer { loading.remove(p.slug) }
+        guard let img = await machine?.petThumb(p.slug, bot: bot) else { return }
         thumbs[p.slug] = img
     }
 
