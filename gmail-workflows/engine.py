@@ -12,7 +12,7 @@ No transitions, no branching: every match runs the same steps, in order.
        "name": "SBI statement",         # user-facing display name
        "watch_mailbox": "active",       # account to watch (gate: mailboxes.py)
        "reply_mailbox": "agent",        # reply identity: account or 'agent'
-       "match": {                       # AND across non-empty keys, AND within a key,
+       "match": {                       # AND across non-empty keys, OR within a key,
          "subject": ["statement"],      # case-insensitive substring tokens
          "from": ["sbi"],
          "participant": []              # resolved via people.py at scan time
@@ -184,31 +184,42 @@ def _hit_all(tokens, hay):
     return all(t.lower() in hay for t in tokens)
 
 
+def _hit_any(tokens, hay):
+    return any(t.lower() in hay for t in tokens)
+
+
 def _participant_hit(want, have):
     have = [str(p).lower() for p in (have or [])]
     return all(any(w.lower() in p for p in have) for w in want)
 
 
+def _participant_hit_any(want, have):
+    have = [str(p).lower() for p in (have or [])]
+    return any(any(w.lower() in p for p in have) for w in want)
+
+
 def matches(flow, msg, atts=None, participants=None):
-    """Pure deterministic match: AND across the non-empty match keys (AND
+    """Pure deterministic match: AND across the non-empty match keys (OR
     within a key), no side effects.
 
     Every non-empty dimension the flow specifies (subject, from, participant)
     must match. A flow with from ["mazin.biviji1"] and subject ["gmailer"]
     therefore does not match every mail from mazin.biviji1. Empty or missing
-    keys are ignored.
+    keys are ignored. Within one key the tokens are alternatives: from
+    ["sbi", "state bank"] matches a sender containing either token (e.g. the
+    forwarded "SBI Mutual Fund <enq_sbimf@camsonline.com>" sender).
     """
     m = flow["match"]
     frm = (msg.get("from") or "").lower()
     subj = (msg.get("subject") or "").lower()
     checks = []
     if m.get("subject"):
-        checks.append(_hit_all(m["subject"], subj))
+        checks.append(_hit_any(m["subject"], subj))
     if m.get("from"):
-        checks.append(_hit_all(m["from"], frm))
+        checks.append(_hit_any(m["from"], frm))
     if m.get("participant"):
-        checks.append(_participant_hit(m["participant"],
-                                       participants or msg.get("participants")))
+        checks.append(_participant_hit_any(m["participant"],
+                                           participants or msg.get("participants")))
     return bool(checks) and all(checks)
 
 

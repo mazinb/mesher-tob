@@ -79,10 +79,23 @@ class MatchTest(unittest.TestCase):
         self.assertTrue(matches(e, msg(**{"from": "mazin.biviji1@gmail.com",
                                           "subject": "e2e-ping-v4 trigger check"})))
 
-    def test_and_within_key(self):
+    def test_or_within_key(self):
+        # tokens within one key are alternatives (sbi OR state bank)
         f = {"name": "n", "match": {"from": ["sbi", "state bank"]}}
         self.assertTrue(matches(f, msg(**{"from": "state bank sbi co"})))
-        self.assertFalse(matches(f, msg(**{"from": "sbi co"})))  # one token missing
+        self.assertTrue(matches(f, msg(**{"from": "sbi co"})))
+        self.assertTrue(matches(f, msg(**{"from": "State Bank of India <x@y>"})))
+        self.assertFalse(matches(f, msg(**{"from": "hdfc co"})))
+
+    def test_sbi_flow_matches_forwarded_sbimf_view(self):
+        f = {"name": "SBI statement",
+             "match": {"subject": ["statement"], "from": ["sbi", "state bank"], "participant": []}}
+        view = msg(**{"from": "**SBI Mutual Fund** <enq_sbimf@camsonline.com>",
+                      "subject": "Statement of Account for Folio No. XXXXX177 in SBI Mutual Fund"})
+        self.assertTrue(matches(f, view))
+        outer = msg(**{"from": "mazin.biviji1@gmail.com",
+                       "subject": "Fwd: Statement of Account for Folio No. XXXXX177 in SBI Mutual Fund"})
+        self.assertFalse(matches(f, outer))
 
     def test_no_key_hit_means_no_match(self):
         self.assertFalse(matches(SBI, msg(subject="hello"), atts=[]))
