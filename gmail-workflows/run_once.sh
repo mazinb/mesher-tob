@@ -4,8 +4,9 @@
 #   1. bot26 companion poll   - ingest new mail into the local mirror (log)
 #   2. rules_email poll       - rule:/approve authoring, allowlist-enforced
 #   3. router poll            - route every other bot26 mail into flows
-#   4. bot dispatch           - deliver queued agent messages
-#   5. console apply          - apply app requests, refresh console snapshot
+#   4. capture poll           - manual runs + ask/offer capture loop (S9)
+#   5. bot dispatch           - deliver queued agent messages
+#   6. console apply          - apply app requests, refresh console snapshot
 #
 # Everything is idempotent: companion seen-file, rules seen-file, router
 # seen-file and the engine's per-(flow,message) run state make a re-run a
@@ -32,6 +33,9 @@ step "rules_email poll (allowlist guards)"
 
 step "router poll (flows)"
 "${PYTHON}" "${HERE}/router.py" poll ${DRY}
+
+step "capture poll (manual runs + rule offers)"
+"${PYTHON}" "${HERE}/capture.py" poll ${DRY}
 
 step "bot dispatch (queued agent messages)"
 "${PYTHON}" "${HERE}/bot.py" run ${DRY}
