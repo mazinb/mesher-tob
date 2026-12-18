@@ -18,6 +18,8 @@ final class Voice: NSObject {
     var isSpeaking = false
     var transcript = ""
     var conversationMode = false
+    /// CarPlay: play-and-record, default mode, no mixing or ducking, released after each conversation.
+    var carAudio = false
     var readAloud = UserDefaults.standard.bool(forKey: "readAloud") {
         didSet { UserDefaults.standard.set(readAloud, forKey: "readAloud") }
     }
@@ -132,7 +134,11 @@ final class Voice: NSObject {
         do {
             let session = AVAudioSession.sharedInstance()
             // The older spelling keeps CI SDKs compatible and selects the same HFP option.
-            try session.setCategory(.playAndRecord, mode: .measurement, options: [.duckOthers, .defaultToSpeaker, .allowBluetooth])
+            if carAudio {
+                try session.setCategory(.playAndRecord, mode: .default, options: [])
+            } else {
+                try session.setCategory(.playAndRecord, mode: .measurement, options: [.duckOthers, .defaultToSpeaker, .allowBluetooth])
+            }
             try session.setActive(true)
             sessionActive = true
             let route = InputRoute(session)
@@ -255,7 +261,11 @@ final class Voice: NSObject {
         guard !clean.isEmpty else { then?(); return }
         stopSpeaking()
         do {
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+            if carAudio {
+                try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .default, options: [])
+            } else {
+                try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+            }
             try AVAudioSession.sharedInstance().setActive(true)
             sessionActive = true
         } catch {
@@ -269,6 +279,13 @@ final class Voice: NSObject {
         onSpokenDone = then
         isSpeaking = true
         synth.speak(u)
+    }
+
+    /// CarPlay: release the audio session so the car's media resumes when the conversation ends.
+    func releaseAudio() {
+        stopSpeaking()
+        cancelListening()
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
     func stopSpeaking() {

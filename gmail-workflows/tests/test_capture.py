@@ -164,8 +164,8 @@ def make_enc_pdf(tmp_path, password):
 
 def test_secret_name_derives_from_sender_and_subject():
     a = capture.secret_name("SBI <noreply@sbi.co.in>", "January statement!")
-    b = capture.secret_name("SBI <noreply@sbi.co.in>", "January statement!")
-    assert a == b and "sbi" in a and "january" in a
+    b = capture.secret_name("SBI <noreply@sbi.co.in>", "February statement!")
+    assert a == b == "sbi"
     assert capture.secret_name("", "")  # still a usable, non-empty name
 
 

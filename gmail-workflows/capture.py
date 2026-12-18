@@ -1,49 +1,43 @@
 #!/usr/bin/env python3
-"""Intuitive capture loop for gmail-workflows (plan: gmail-flows-v4 S9).
+"""Intuitive capture loop for gmail-workflows (plan: gmail-flows-v4 S9+).
 
-First half of the S9 capture acceptance: a forward to bot26 that matches NO
-flow is processed one-off ("does what it can"), and that one run teaches
-the rule:
+Forward-email -> password check -> open Hermes chat -> save secret -> suggest rule:
 
-  1. Manual run (allowlisted senders only): attachments are saved under
-     results/capture/<msg id>/; encrypted PDFs are unlocked with a secret
-     named from the ORIGINAL sender + subject (forwarded headers honored,
-     same extraction as the router).
-       - secret missing -> REPLY to the sender asking for the password
-         (once per message; stage 'ask' in the seen file).
-       - secret present / nothing encrypted -> the run just completes.
-  2. After EVERY completed manual run the bot offers the flow exactly once:
-     'make this a rule?' when a password round-trip happened, or the lighter
-     'want this every time?' on plain success. The draft rule (sender /
-     subject-contains / attachment shape) is parked in rules_email's pending
-     store, so approve-by-reply, the sender check and the 'armed'
-     confirmation are literally rules_email's (author.arm) - there is no
-     second approval convention.
-  3. The password answer is any allowlisted, non-self reply whose body
-     carries a 'password ...' line and whose subject matches the asked mail
-     (Re:/Fwd:/[...] prefixes stripped). The secret is stored, the run is
-     completed by unlock, and the offer follows on the original thread. A
-     wrong password keeps the pending entry, so a corrected reply retries.
-
-Dedupe / loop safety: every stage is remembered per message in
-state/capture_seen.json under '<stage>:<msg id>' keys (routed/self/sender/
-rule-mail/approval/pw-unmatched/skip/run/ask/pw/offer:<mid>), so no ask,
-offer or password reply is ever consumed twice. The bot's own mail is
-ignored entirely; messages that DO match an enabled flow (incl. the
-forwarded view and the same people expansion the router uses) are left to
-the router - capture never double-processes them. Non-allowlisted senders
-get no reply and no state beyond a seen entry (untrusted input, house rule).
-
-Secrets are stored via attach.secret_set (state/secrets.json, values
-write-only); only secret NAMES ever appear in replies, logs or state.
+  1. Manual run (allowlisted senders only): when a forwarded (or unmatched) email
+     arrives at bot26, attachments are saved under results/capture/<msg id>/ and
+     PDFs are checked for encryption (/Encrypt + qpdf --is-encrypted).
+     A clean, reusable secret name is derived from the ORIGINAL sender + subject
+     (e.g. "sbi" for SBI statements, checking existing secrets first).
+       - secret missing OR stored secret fails to unlock ->
+           * record structured pending capture in state/capture_pending.json
+           * send a once-only APNs push notification that taps straight into a
+             Hermes chat pre-seeded to capture & save the password via attach.py
+           * also send the email reply fallback ("password ...")
+       - secret present & unlock succeeds (or nothing encrypted) ->
+           * save unlocked files, park a clean suggested rule in rules_pending,
+             and send a once-only APNs push + email offer.
+  2. Existing-flow unlock failure: when router.py matches an existing flow (e.g.
+     sbi-statement) whose unlock secret is missing or wrong, it calls
+     record_flow_password_needed() so the exact same pending capture + APNs chat
+     push guides Mazin to save the secret.
+  3. Completion: either
+       - Hermes saves the secret via attach.py secret set <name> --stdin and
+         runs `capture.py complete <mid>` right inside the chat turn, OR
+       - the next `capture.py poll` detects the secret now exists / updated, OR
+       - Mazin replies by email with `password ...`.
+     Unlock completes, files are saved, pending capture clears, and (for one-off
+     captures) the suggested rule is parked & offered once.
 
 Usage:
   capture.py poll [--dry-run] [--flows ...] [--limit N] [--json]
+  capture.py complete <msg_id> [--flows ...] [--json]
 """
 import argparse
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 from datetime import datetime, timezone
@@ -54,6 +48,7 @@ import companion
 import engine
 import paths
 import people
+import push_notify
 import router
 import rules_email
 import runlog
@@ -64,8 +59,39 @@ SEEN_FILE = os.path.join(STATE_DIR, "capture_seen.json")
 PENDING_FILE = os.path.join(STATE_DIR, "capture_pending.json")
 WORKFLOW = "capture"
 
-SUBJECT_STOP = {"from", "with", "this", "that", "your", "have", "will",
-                "email", "gmail", "https", "mail", "www"}
+SUBJECT_STOP = {
+    "from", "with", "this", "that", "your", "have", "will",
+    "email", "gmail", "https", "mail", "www",
+    "january", "february", "march", "april", "june", "july",
+    "august", "september", "october", "november", "december",
+    "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug",
+    "sep", "sept", "oct", "nov", "dec",
+}
+
+GENERIC_DOMAINS = {
+    "gmail", "googlemail", "yahoo", "outlook", "hotmail", "live",
+    "icloud", "me", "mac", "proton", "protonmail", "aol", "fastmail",
+}
+
+KNOWN_SECRET_BRANDS = (
+    ("sbi", ("sbi", "state bank")),
+    ("hdfc", ("hdfc",)),
+    ("icici", ("icici",)),
+    ("scb", ("scb", "siam commercial")),
+    ("uob", ("uob",)),
+    ("hsbc", ("hsbc",)),
+    ("citi", ("citibank", "citi")),
+    ("amex", ("american express", "amex")),
+    ("enbd", ("emirates nbd", "enbd")),
+    ("wio", ("wio",)),
+    ("ibkr", ("interactive brokers", "ibkr")),
+    ("zerodha", ("zerodha",)),
+    ("cams", ("camsonline", "cams")),
+    ("kfintech", ("kfintech",)),
+    ("axis", ("axisbank", "axis bank")),
+    ("kotak", ("kotak",)),
+    ("dbs", ("dbs",)),
+)
 
 
 def now():
@@ -108,21 +134,79 @@ def save_pending(state, path=None):
     os.replace(tmp, path)
 
 
+def _secrets_mtime():
+    try:
+        return os.path.getmtime(attach.SECRETS_FILE)
+    except OSError:
+        return 0.0
+
+
 # ------------------------------------------------------------------ naming
 
-def secret_name(from_field, subject):
-    """Deterministic secret name from the original sender + subject."""
-    addr = rules_email.sender_address(from_field) or "unknown"
-    name = engine._slug("%s %s" % (addr, str(subject or "")))[:60]
-    return name or "capture-secret"
+def _domain_brand(addr):
+    if not addr or "@" not in addr:
+        return ""
+    host = addr.split("@", 1)[1].lower().strip()
+    parts = [p for p in host.split(".") if p]
+    if not parts:
+        return ""
+    # Handle ccTLD like co.in, co.th, com.sg, org.uk
+    if len(parts) >= 3 and parts[-2] in ("co", "com", "org", "net", "ac", "gov"):
+        brand = parts[-3]
+    elif len(parts) >= 2:
+        brand = parts[-2]
+    else:
+        brand = parts[0]
+    if brand in GENERIC_DOMAINS:
+        return ""
+    return engine._slug(brand)
+
+
+def secret_name(from_field, subject, existing=None):
+    """Deterministic, reusable secret name from the original sender + subject.
+
+    Prefers known institution slugs (e.g. 'sbi'), then existing matching secrets,
+    then sender domain brand (so monthly statements share one secret name),
+    falling back to a date-stripped subject slug.
+    """
+    existing_set = set(existing) if existing is not None else set()
+    addr = rules_email.sender_address(from_field) or ""
+    hay = ("%s %s" % (from_field or "", subject or "")).lower()
+
+    for slug, aliases in KNOWN_SECRET_BRANDS:
+        for alias in aliases:
+            if re.search(r"(?<![a-z0-9])" + re.escape(alias) + r"(?![a-z0-9])", hay):
+                return slug
+
+    brand = _domain_brand(addr)
+    if brand:
+        if brand in existing_set:
+            return brand
+        cand = "%s-pdf" % brand
+        if cand in existing_set:
+            return cand
+        return brand
+
+    toks = subject_tokens(subject)
+    if toks:
+        base = engine._slug("-".join(toks[:2]))[:40]
+        if base in existing_set:
+            return base
+        return base or "capture-secret"
+
+    fallback = engine._slug("%s %s" % (addr or "unknown", str(subject or "")))[:60]
+    return fallback or "capture-secret"
 
 
 def subject_tokens(subject):
-    """Up to 3 lowercase keyword tokens for match.subject (4+ chars)."""
+    """Up to 3 lowercase keyword tokens for match.subject (4+ chars, no months/years/numbers)."""
+    cleaned = strip_subject_prefixes(subject)
     seen, out = set(), []
-    for tok in re.split(r"[^A-Za-z0-9]+", str(subject or "")):
+    for tok in re.split(r"[^A-Za-z0-9]+", cleaned):
         low = tok.lower()
         if len(low) < 4 or low in SUBJECT_STOP or low in seen:
+            continue
+        if low.isdigit():
             continue
         seen.add(low)
         out.append(low)
@@ -131,31 +215,34 @@ def subject_tokens(subject):
     return out
 
 
-def norm_subject(subject):
-    """Subject with Re:/Fwd:/[tag] prefixes stripped, for reply matching."""
-    text = str(subject or "").strip().lower()
+def strip_subject_prefixes(subject):
+    text = str(subject or "").strip()
     while True:
-        nxt = re.sub(r"^(re|fwd?|tr)\s*:\s*|\[[^\]]*\]\s*", "", text, count=1)
-        nxt = nxt.strip()
+        nxt = re.sub(r"^(?:re|fwd?|tr)\s*:\s*|\[[^\]]*\]\s*", "", text, count=1, flags=re.IGNORECASE).strip()
         if nxt == text:
             return text
         text = nxt
 
 
+def norm_subject(subject):
+    """Subject with Re:/Fwd:/[tag] prefixes stripped, lowercased, for reply matching."""
+    return strip_subject_prefixes(subject).lower()
+
+
 def draft_flow(orig_from, orig_subject, att_names, encrypted, secret, mid):
     """Candidate flow from one captured mail; validated via the engine."""
-    name = str(orig_subject or "").strip() or "Forwarded mail"
+    clean_subj = strip_subject_prefixes(orig_subject) or "Forwarded mail"
     addr = rules_email.sender_address(orig_from)
     flow = {
-        "name": "Captured: %s" % name[:60],
+        "name": clean_subj[:60],
         "watch_mailbox": "active",
         "reply_mailbox": "agent",
-        "match": {"subject": subject_tokens(orig_subject),
-                  "from": [addr or "unknown-sender"]},
+        "match": {
+            "subject": subject_tokens(clean_subj),
+            "from": [addr or "unknown-sender"],
+        },
     }
-    # slug + mid: unique per captured message, so repeat forwards of the
-    # same subject park distinct proposals instead of overwriting one
-    fid = "%s-%s" % (engine._slug(flow["name"]),
+    fid = "captured-%s-%s" % (engine._slug(flow["name"]),
                      re.sub(r"[^A-Za-z0-9-]+", "", str(mid)))
     flow["id"] = fid.strip("-") or "captured-mail"
     steps = []
@@ -170,7 +257,7 @@ def draft_flow(orig_from, orig_subject, att_names, encrypted, secret, mid):
     return engine.normalize(flow)
 
 
-# ------------------------------------------------------------------- texts
+# ------------------------------------------------------------------- texts & prompts
 
 _PW_RE = re.compile(r"^password\s*[: ]\s*(.+)$", re.IGNORECASE)
 
@@ -187,16 +274,25 @@ def extract_password(body):
     return None
 
 
-def ask_markdown(orig_subject, enc_names, secret):
+def ask_markdown(orig_subject, enc_names, secret, wrong_pw=False):
     if len(enc_names) == 1:
-        locked = "this PDF is locked"
+        locked = "this PDF is locked (%s)" % enc_names[0]
     else:
         locked = "these PDFs are locked (%s)" % ", ".join(enc_names)
-    return ('Got "%s" - %s and I do not have the password yet.\n\n'
-            "Reply to this mail with a line like:\n"
-            "    password thePassWord\n\n"
-            '(I will remember it as the secret "%s" for next time.)'
-            % (orig_subject, locked, secret))
+    if wrong_pw:
+        lead = 'Got "%s" - %s, and the saved password "%s" did not unlock it.' % (
+            orig_subject, locked, secret)
+    else:
+        lead = 'Got "%s" - %s and I do not have the password yet.' % (
+            orig_subject, locked)
+    return (
+        "%s\n\n"
+        "Open the Hermes app (tap the notification or Flows tab) to enter and save it in chat, "
+        "or reply to this email with a line like:\n"
+        "    password thePassWord\n\n"
+        '(I will store it as secret "%s" for next time.)'
+        % (lead, secret)
+    )
 
 
 def offer_markdown(flow, kind, unlocked=()):
@@ -213,10 +309,118 @@ def offer_markdown(flow, kind, unlocked=()):
         lead, ask, rules_email.proposal_markdown(flow))
 
 
+def build_password_chat_prompt(entry):
+    """Pre-seeded Hermes chat prompt to capture & save a PDF password, unlock, and suggest a rule."""
+    mid = str(entry.get("id") or "")
+    secret = str(entry.get("secret") or "pdf-secret")
+    orig_subj = strip_subject_prefixes(entry.get("orig_subject") or entry.get("subject") or "Forwarded email")
+    orig_from = str(entry.get("orig_from") or entry.get("from") or "unknown sender")
+    enc_names = entry.get("enc_names") or []
+    files_str = ", ".join(enc_names) if enc_names else "encrypted PDF"
+    reason = entry.get("reason") or "missing_secret"
+    flow_id = entry.get("flow_id")
+    status_line = (
+        'The saved secret "%s" failed to unlock it.' % secret
+        if reason == "wrong_password"
+        else 'No saved password exists yet under secret "%s".' % secret
+    )
+    next_rule = (
+        'This email matched existing flow "%s", so once unlocked it will finish automatically.' % flow_id
+        if flow_id
+        else "Once unlocked, offer to approve or customize the suggested reusable rule for future emails like this."
+    )
+    return (
+        "Forwarded email needs a PDF password:\n"
+        "- Subject: %s\n"
+        "- Original sender: %s\n"
+        "- Locked file(s): %s\n"
+        "- Secret name: %s (capture ID: %s)\n"
+        "- Status: %s\n\n"
+        "Please ask me for the PDF password now. When I reply with it:\n"
+        "1. Save it securely without echoing it back:\n"
+        "   printf '%%s' '<password>' | GMAIL_WF_DATA_DIR=\"$HOME/.hermes/gmail-workflows-data\" "
+        "/usr/bin/python3 %s/attach.py secret set %s --stdin\n"
+        "2. Immediately unlock and finish the capture:\n"
+        "   GMAIL_WF_DATA_DIR=\"$HOME/.hermes/gmail-workflows-data\" "
+        "/usr/bin/python3 %s/capture.py complete %s --json\n"
+        "3. Report the saved unlocked file path. %s"
+        % (orig_subj, orig_from, files_str, secret, mid, status_line, BASE, secret, BASE, mid, next_rule)
+    )
+
+
+def build_rule_chat_prompt(flow):
+    """Pre-seeded Hermes chat prompt to review, tweak, or approve a suggested rule."""
+    name = flow.get("name") or flow.get("id") or "Suggested rule"
+    slug = flow.get("id") or ""
+    match = flow.get("match") or {}
+    steps = [s.get("type") for s in (flow.get("steps") or [])]
+    return (
+        "Help me review or approve this suggested email flow:\n"
+        "- Name: %s (slug: %s)\n"
+        "- Match from: %s | subject: %s\n"
+        "- Steps: %s\n\n"
+        "Ask if I want to approve it as-is or tweak the sender/subject/steps, then apply my choice via gmail-workflows."
+        % (name, slug, ", ".join(match.get("from") or []),
+           ", ".join(match.get("subject") or []), " -> ".join(steps))
+    )
+
+
+# --------------------------------------------------------------- push alerts
+
+def _notify_needs_password(mid, entry, dry_run=False):
+    """Send a once-only APNs push opening Hermes chat to capture & save the password."""
+    if dry_run or entry.get("push_sent_at"):
+        return []
+    short_subj = strip_subject_prefixes(entry.get("orig_subject") or entry.get("subject") or "Email")[:42]
+    reason = entry.get("reason") or "missing_secret"
+    title = "%s needs a password" % short_subj
+    body = (
+        "Saved password didn't unlock it — tap to update in chat"
+        if reason == "wrong_password"
+        else "Tap to open chat, enter & save password"
+    )
+    prompt = build_password_chat_prompt(entry)
+    res = push_notify.send_chat_prompt(
+        title=title,
+        body=body,
+        prompt=prompt,
+        thread="flow-capture:%s" % mid,
+        extra={"capture_id": str(mid), "secret": str(entry.get("secret") or "")},
+        auto_send=True,
+        dry_run=dry_run,
+    )
+    entry["push_sent_at"] = now()
+    return res
+
+
+def _notify_rule_suggested(flow, orig_mid, dry_run=False):
+    """Send a once-only APNs push announcing a suggested rule."""
+    if dry_run:
+        return []
+    title = "Rule suggested: %s" % (flow.get("name") or flow.get("id"))[:40]
+    body = "Tap to review or approve in chat (or Flows tab)"
+    return push_notify.send_chat_prompt(
+        title=title,
+        body=body,
+        prompt=build_rule_chat_prompt(flow),
+        thread="flow-suggest:%s" % flow.get("id"),
+        extra={"rule_slug": str(flow.get("id") or ""), "capture_id": str(orig_mid)},
+        auto_send=False,
+        dry_run=dry_run,
+    )
+
+
 # --------------------------------------------------------------- detection
 
 def _is_rule(mail):
     return rules_email._is_rule(mail)
+
+
+def is_forwarded(item):
+    """True when the email looks forwarded (Fwd:/FW: subject or forwarded body headers)."""
+    if router.extract_forwarded(item):
+        return True
+    return bool(re.match(r"^\s*(?:fwd?|tr)\s*:", str(item.get("subject") or ""), re.IGNORECASE))
 
 
 def matched_by_any(item, flows, pdoc):
@@ -235,7 +439,7 @@ def matched_by_any(item, flows, pdoc):
             for field in ("to", "cc"):
                 people.learn_named_addrs(str(msg.get(field) or ""), pdoc)
             people.learn_ics("%s\n%s" % (msg.get("body") or "",
-                                         msg.get("preview") or ""), pdoc)
+                                          msg.get("preview") or ""), pdoc)
             participants = people.participants(msg, pdoc)
         else:
             participants = None
@@ -247,8 +451,28 @@ def matched_by_any(item, flows, pdoc):
     return False
 
 
+def _qpdf_is_encrypted(data):
+    qpdf_bin = shutil.which("qpdf") or os.path.expanduser("~/bin/qpdf")
+    if not qpdf_bin or not os.path.exists(qpdf_bin):
+        return False
+    fd, tmp = tempfile.mkstemp(suffix=".pdf")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        r = subprocess.run([qpdf_bin, "--is-encrypted", tmp],
+                           capture_output=True, timeout=10)
+        return r.returncode == 0
+    except Exception:
+        return False
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
 def encrypted_names(atts):
-    """Attachment names whose bytes carry a /Encrypt dict (PDF password)."""
+    """Attachment names whose PDF bytes are password-encrypted (/Encrypt or qpdf)."""
     out = []
     for att in atts or []:
         if not str(att.get("name") or "").lower().endswith(".pdf"):
@@ -257,7 +481,7 @@ def encrypted_names(atts):
             data = attach.attachment_bytes(att)
         except Exception:
             continue
-        if b"/Encrypt" in data[:4096] or b"/Encrypt" in data[-4096:]:
+        if b"/Encrypt" in data or _qpdf_is_encrypted(data):
             out.append(att.get("name") or "attachment.pdf")
     return out
 
@@ -282,6 +506,25 @@ def _save_originals(mid, atts):
     return saved
 
 
+def _load_saved_originals(mid, enc_names=()):
+    """Fallback attachment loader from results/capture/<mid>/ if mail fetch fails."""
+    import base64
+    root = os.path.join(paths.RESULTS_DIR, "capture", str(mid))
+    if not os.path.isdir(root):
+        return []
+    atts = []
+    for fname in sorted(os.listdir(root)):
+        fpath = os.path.join(root, fname)
+        if not os.path.isfile(fpath):
+            continue
+        if enc_names and not fname.lower().endswith(".pdf"):
+            continue
+        with open(fpath, "rb") as f:
+            b64 = base64.b64encode(f.read()).decode("ascii")
+        atts.append({"name": fname, "b64": b64})
+    return atts
+
+
 def orig_view(item):
     """(from, subject) of the ORIGINAL mail behind a forward, else the
     message's own - the identity the draft rule is built from."""
@@ -296,7 +539,7 @@ def orig_view(item):
 
 def _park_and_offer(flow, orig_mid, sender, kind, unlocked, rules_pending,
                     rules_pending_path, dry_run, replies):
-    """Park the draft in rules_email's pending store + send the offer."""
+    """Park the draft in rules_email's pending store + send the offer + push."""
     if not dry_run:
         rules_pending["pending"][flow["id"]] = {
             "flow": flow,
@@ -307,7 +550,52 @@ def _park_and_offer(flow, orig_mid, sender, kind, unlocked, rules_pending,
         }
         rules_email.save_pending(rules_pending, rules_pending_path)
         rules_email.send_reply(orig_mid, offer_markdown(flow, kind, unlocked))
+        _notify_rule_suggested(flow, orig_mid, dry_run=dry_run)
     replies.append((str(orig_mid), "offer-%s" % kind))
+
+
+def record_flow_password_needed(item, flow, secret, atts, err="",
+                                pending_path=None, dry_run=False):
+    """Record a needs_password capture when an existing flow's unlock step fails.
+
+    Idempotent: if this message is already pending with a sent push, does nothing.
+    """
+    mid = str(item.get("id") or "")
+    if not mid:
+        return None
+    pending = load_pending(pending_path)
+    existing = pending["pending"].get(mid)
+    if existing and existing.get("push_sent_at"):
+        return existing
+    orig_from, orig_subject = orig_view(item)
+    enc = encrypted_names(atts) if atts else [
+        a.get("name") for a in (atts or [])
+        if str(a.get("name") or "").lower().endswith(".pdf")
+    ]
+    have = set() if dry_run else set(attach.secret_names())
+    reason = "wrong_password" if secret in have else "missing_secret"
+    if not dry_run and atts:
+        _save_originals(mid, atts)
+    entry = {
+        "id": mid,
+        "status": "needs_password",
+        "reason": reason,
+        "secret": secret,
+        "flow_id": flow.get("id"),
+        "orig_from": orig_from,
+        "orig_subject": orig_subject,
+        "subject": item.get("subject"),
+        "from": item.get("from"),
+        "enc_names": enc or ["attachment.pdf"],
+        "att_names": [a.get("name") for a in (atts or []) if a.get("name")],
+        "asked_at": now(),
+        "last_tried_secrets_mtime": _secrets_mtime() if reason == "wrong_password" else 0.0,
+    }
+    if not dry_run:
+        _notify_needs_password(mid, entry, dry_run=dry_run)
+        pending["pending"][mid] = entry
+        save_pending(pending, pending_path)
+    return entry
 
 
 def _manual_run(item, seen, seen_state, seen_path, pending, pending_path,
@@ -316,54 +604,70 @@ def _manual_run(item, seen, seen_state, seen_path, pending, pending_path,
     orig_from, orig_subject = orig_view(item)
     atts = []
     if item.get("attachments") and not dry_run:
-        atts = [a for a in companion.fetch_attachments(mid,
-                                                       item["attachments"])
+        atts = [a for a in companion.fetch_attachments(mid, item["attachments"])
                 if a.get("b64")]
     saved = [] if dry_run else _save_originals(mid, atts)
     enc_names = encrypted_names(atts) if atts else []
-    secret = secret_name(orig_from, orig_subject) if enc_names else None
     have = set() if dry_run else set(attach.secret_names())
+    secret = secret_name(orig_from, orig_subject, existing=have) if enc_names else None
 
     rec = {"id": mid, "from": item.get("from"), "subject": item.get("subject")}
+    need_pw_reason = None
+    unlocked = []
+
     if enc_names and secret not in have:
-        # missing secret: ask once, remember the pending round-trip
+        need_pw_reason = "missing_secret"
+    elif enc_names and not dry_run:
+        res = attach.unlock_payload(
+            {"message_id": mid, "rule": "capture", "attachments": atts},
+            secret_name_override=secret,
+        )
+        bad = [r for r in res["results"] if r.get("status") == "error"]
+        if bad:
+            need_pw_reason = "wrong_password"
+        else:
+            unlocked = [r["file"] for r in res["results"] if r.get("file")]
+
+    if need_pw_reason is not None:
+        entry = {
+            "id": mid,
+            "status": "needs_password",
+            "reason": need_pw_reason,
+            "secret": secret,
+            "flow_id": None,
+            "orig_from": orig_from,
+            "orig_subject": orig_subject,
+            "subject": item.get("subject"),
+            "from": item.get("from"),
+            "enc_names": enc_names,
+            "att_names": [a.get("name") for a in atts if a.get("name")],
+            "asked_at": now(),
+            "last_tried_secrets_mtime": _secrets_mtime() if need_pw_reason == "wrong_password" else 0.0,
+        }
         if not dry_run:
-            rules_email.send_reply(mid, ask_markdown(orig_subject, enc_names,
-                                                     secret))
-            pending["pending"][mid] = {
-                "secret": secret,
-                "orig_from": orig_from,
-                "orig_subject": orig_subject,
-                "subject": item.get("subject"),  # thread subject (Re: target)
-                "from": item.get("from"),
-                "enc_names": enc_names,
-                "asked_at": now(),
-            }
+            rules_email.send_reply(
+                mid,
+                ask_markdown(orig_subject, enc_names, secret,
+                             wrong_pw=(need_pw_reason == "wrong_password")),
+            )
+            _notify_needs_password(mid, entry, dry_run=dry_run)
+            pending["pending"][mid] = entry
             save_pending(pending, pending_path)
         replies.append((mid, "ask-password"))
         rec["action"] = "asked"
         rec["secret"] = secret
+        rec["reason"] = need_pw_reason
         stages = ("run", "ask")
     else:
-        unlocked = []
-        if enc_names and not dry_run:
-            res = attach.unlock_payload(
-                {"message_id": mid, "rule": "capture", "attachments": atts},
-                secret_name_override=secret)
-            bad = [r for r in res["results"] if r.get("status") == "error"]
-            if bad:
-                rec["action"] = "run-error"
-                rec["error"] = "; ".join(r.get("detail") or "unlock failed"
-                                         for r in bad)
-                records.append(rec)
-                return  # stay unseen: retried on the next pass
-            unlocked = [r["file"] for r in res["results"] if r.get("file")]
-        flow = draft_flow(orig_from, orig_subject,
-                          [a.get("name") for a in atts] or
-                          [a.get("name")
-                           for a in item.get("attachments") or []],
-                          bool(enc_names), secret, mid)
-        _park_and_offer(flow, mid, item.get("from"), "again", saved,
+        flow = draft_flow(
+            orig_from,
+            orig_subject,
+            [a.get("name") for a in atts] or [a.get("name") for a in item.get("attachments") or []],
+            bool(enc_names),
+            secret,
+            mid,
+        )
+        _park_and_offer(flow, mid, item.get("from"), "again", unlocked or saved,
                         rules_pending, rules_pending_path, dry_run, replies)
         rec["action"] = "offered"
         rec["flow"] = flow["id"]
@@ -375,6 +679,98 @@ def _manual_run(item, seen, seen_state, seen_path, pending, pending_path,
         for stage in stages:
             seen["%s:%s" % (stage, mid)] = stamp
         save_seen(seen_state, seen_path)
+
+
+def complete_pending(orig_mid, pending_path=None, rules_pending_path=None,
+                     seen_path=None, flows_path=None, dry_run=False,
+                     refresh_console=False):
+    """Attempt to unlock & finish a pending capture after its secret has been saved.
+
+    Works for both one-off captures (parks suggested rule) and flow-triggered
+    captures (saves unlocked PDF under results/<flow_id>/).
+    """
+    orig_mid = str(orig_mid)
+    pending = load_pending(pending_path)
+    entry = pending["pending"].get(orig_mid)
+    if not entry:
+        return {"ok": False, "id": orig_mid, "detail": "no pending capture %r" % orig_mid}
+
+    secret = entry["secret"]
+    have = set(attach.secret_names())
+    if secret not in have:
+        return {"ok": False, "id": orig_mid, "secret": secret,
+                "detail": "secret %r not stored yet" % secret}
+
+    atts = []
+    try:
+        manifest = companion.read_one(orig_mid).get("attachments")
+    except Exception:
+        manifest = None
+    if manifest and not dry_run:
+        try:
+            atts = [a for a in companion.fetch_attachments(orig_mid, manifest) if a.get("b64")]
+        except Exception:
+            atts = []
+    if not atts and not dry_run:
+        atts = _load_saved_originals(orig_mid, entry.get("enc_names") or ())
+
+    unlocked, bad = [], []
+    rule_dir = entry.get("flow_id") or "capture"
+    if atts and not dry_run:
+        res = attach.unlock_payload(
+            {"message_id": orig_mid, "rule": rule_dir, "attachments": atts},
+            secret_name_override=secret,
+        )
+        bad = [r for r in res["results"] if r.get("status") == "error"]
+        unlocked = [r["file"] for r in res["results"] if r.get("file")]
+
+    if bad:
+        if not dry_run:
+            entry["reason"] = "wrong_password"
+            entry["last_tried_secrets_mtime"] = _secrets_mtime()
+            pending["pending"][orig_mid] = entry
+            save_pending(pending, pending_path)
+        return {
+            "ok": False,
+            "id": orig_mid,
+            "secret": secret,
+            "detail": "; ".join(r.get("detail") or "unlock failed" for r in bad),
+        }
+
+    out = {"ok": True, "id": orig_mid, "secret": secret, "unlocked": unlocked}
+    if not dry_run:
+        pending["pending"].pop(orig_mid, None)
+        save_pending(pending, pending_path)
+
+    if not entry.get("flow_id"):
+        rules_pending = rules_email.load_pending(rules_pending_path)
+        flow = draft_flow(
+            entry.get("orig_from"),
+            entry.get("orig_subject"),
+            [a.get("name") for a in atts] or entry.get("att_names") or entry.get("enc_names") or [],
+            True,
+            secret,
+            orig_mid,
+        )
+        replies = []
+        _park_and_offer(flow, orig_mid, entry.get("from"), "rule", unlocked,
+                        rules_pending, rules_pending_path, dry_run, replies)
+        out["flow"] = flow["id"]
+        if not dry_run:
+            seen_state = load_seen(seen_path)
+            seen_state["seen"]["offer:%s" % orig_mid] = now()
+            save_seen(seen_state, seen_path)
+    else:
+        out["flow_id"] = entry["flow_id"]
+
+    if refresh_console and not dry_run:
+        try:
+            import console as _console
+            _console.snapshot(flows_path=flows_path, pending_path=rules_pending_path,
+                              capture_pending_path=pending_path)
+        except Exception:
+            pass
+    return out
 
 
 def _password_reply(item, seen, seen_state, seen_path, pending, pending_path,
@@ -406,15 +802,21 @@ def _password_reply(item, seen, seen_state, seen_path, pending, pending_path,
         if manifest and not dry_run:
             atts = [a for a in companion.fetch_attachments(orig_mid, manifest)
                     if a.get("b64")]
+        if not atts and not dry_run:
+            atts = _load_saved_originals(orig_mid, entry.get("enc_names") or ())
         unlocked, bad = [], []
         if atts and not dry_run:
             res = attach.unlock_payload(
-                {"message_id": str(orig_mid), "rule": "capture",
+                {"message_id": str(orig_mid), "rule": entry.get("flow_id") or "capture",
                  "attachments": atts}, secret_name_override=secret)
             bad = [r for r in res["results"] if r.get("status") == "error"]
             unlocked = [r["file"] for r in res["results"] if r.get("file")]
         if bad:
             if not dry_run:
+                entry["reason"] = "wrong_password"
+                entry["last_tried_secrets_mtime"] = _secrets_mtime()
+                pending["pending"][orig_mid] = entry
+                save_pending(pending, pending_path)
                 rules_email.send_reply(
                     mid, "Could not unlock with that password (%s) - "
                     "reply again with the correct one."
@@ -423,19 +825,20 @@ def _password_reply(item, seen, seen_state, seen_path, pending, pending_path,
             rec["action"] = "pw-retry"
             seen_key = "pw:%s" % mid  # consume; pending stays for the retry
         else:
-            flow = draft_flow(entry.get("orig_from"),
-                              entry.get("orig_subject"),
-                              [a.get("name") for a in atts] or
-                              entry.get("enc_names") or [],
-                              True, secret, orig_mid)
-            _park_and_offer(flow, orig_mid, entry.get("from"), "rule",
-                            unlocked, rules_pending, rules_pending_path,
-                            dry_run, replies)
+            if not entry.get("flow_id"):
+                flow = draft_flow(entry.get("orig_from"),
+                                  entry.get("orig_subject"),
+                                  [a.get("name") for a in atts] or
+                                  entry.get("enc_names") or [],
+                                  True, secret, orig_mid)
+                _park_and_offer(flow, orig_mid, entry.get("from"), "rule",
+                                unlocked, rules_pending, rules_pending_path,
+                                dry_run, replies)
+                rec["flow"] = flow["id"]
             if not dry_run:
                 pending["pending"].pop(orig_mid, None)
                 save_pending(pending, pending_path)
             rec["action"] = "pw-applied"
-            rec["flow"] = flow["id"]
             rec["orig"] = orig_mid
             seen_key = "offer:%s" % orig_mid
     records.append(rec)
@@ -446,44 +849,86 @@ def _password_reply(item, seen, seen_state, seen_path, pending, pending_path,
         save_seen(seen_state, seen_path)
 
 
-# ------------------------------------------------------------------- poll
+def _auto_resume_pending(pending, pending_path, rules_pending_path, seen_path,
+                         flows_path, dry_run, records):
+    """If a secret for a pending capture was saved via chat/CLI, unlock & finish it."""
+    if dry_run or not pending["pending"]:
+        return
+    have = set(attach.secret_names())
+    mtime = _secrets_mtime()
+    for omid, entry in list(pending["pending"].items()):
+        secret = entry.get("secret")
+        if not secret or secret not in have:
+            continue
+        # Don't re-try a wrong password until secrets.json was actually updated
+        if entry.get("reason") == "wrong_password" and mtime <= float(entry.get("last_tried_secrets_mtime") or 0):
+            continue
+        res = complete_pending(
+            omid,
+            pending_path=pending_path,
+            rules_pending_path=rules_pending_path,
+            seen_path=seen_path,
+            flows_path=flows_path,
+            dry_run=dry_run,
+            refresh_console=False,
+        )
+        records.append({
+            "id": omid,
+            "from": entry.get("from"),
+            "subject": entry.get("subject"),
+            "action": "pw-applied" if res["ok"] else "pw-retry",
+            "secret": secret,
+            **({"flow": res["flow"]} if "flow" in res else {}),
+            **({"error": res["detail"]} if not res["ok"] else {}),
+        })
+
+
+# -------------------------------------------------------------------- poll
 
 def poll(dry_run=False, flows_path=None, limit=25, seen_path=None,
          pending_path=None, rules_pending_path=None, people_path=None,
          log_path=None):
-    """One capture pass over the bot26 inbox. Returns the records.
-
-    Password replies are consumed first (they complete earlier asks), then
-    every remaining unseen message is a manual-run candidate or a skip.
-    dry_run sends and writes nothing.
-    """
-    flows_path = flows_path or author.DEFAULT_FLOWS
+    """One capture pass over recent bot26 inbox messages."""
     seen_state = load_seen(seen_path)
     seen = seen_state["seen"]
     pending = load_pending(pending_path)
     rules_pending = rules_email.load_pending(rules_pending_path)
-    flows = router.enabled_flows(flows_path)
+    flows = router.enabled_flows(flows_path or author.DEFAULT_FLOWS)
     pdoc = None
-    if people_path is None:
-        people_path = people.DEFAULT_STATE
+    people_path = people_path or people.DEFAULT_STATE
     if people_path != "none":
         pdoc = people.load_state(people_path)
+
+    records, replies = [], []
+
+    # phase 0: auto-resume any pending captures whose secret was saved via chat/CLI
+    _auto_resume_pending(pending, pending_path, rules_pending_path, seen_path,
+                         flows_path, dry_run, records)
+    pending = load_pending(pending_path)
+    rules_pending = rules_email.load_pending(rules_pending_path)
 
     items = {}
     for meta in companion.list_inbox(limit=limit):
         mid = str(meta.get("id") or "")
-        if mid:
-            items[mid] = companion.read_one(mid)
+        if not mid:
+            continue
+        if any("%s:%s" % (s, mid) in seen for s in (
+                "self", "sender", "rule-mail", "approval", "routed",
+                "pw", "skip")):
+            continue
+        item = companion.read_one(mid)
+        item["id"] = mid
+        items[mid] = item
 
-    records, replies, handled = [], [], set()
-
-    # phase 1: password replies for earlier asks
+    # phase 1: password replies to pending asks (consumed before manual runs)
+    handled = set()
     for mid, item in items.items():
-        if "pw:%s" % mid in seen or "offer:%s" % mid in seen:
+        if "pw:%s" % mid in seen or "pw-unmatched:%s" % mid in seen:
             continue
         sender = item.get("from")
-        if rules_email.from_self(sender) or \
-                not rules_email.allowlisted(sender):
+        if rules_email.from_self(sender) or not rules_email.allowlisted(sender):
+            continue
+        if not pending["pending"]:
             continue
         if extract_password(item.get("body")) is None:
             continue
@@ -494,8 +939,7 @@ def poll(dry_run=False, flows_path=None, limit=25, seen_path=None,
 
     # phase 2: manual-run candidacy for whatever is left
     for mid, item in items.items():
-        if mid in handled or \
-                "run:%s" % mid in seen or "pw-unmatched:%s" % mid in seen:
+        if mid in handled or "run:%s" % mid in seen or "pw-unmatched:%s" % mid in seen:
             continue
         sender = item.get("from")
         if rules_email.from_self(sender):
@@ -543,27 +987,50 @@ def poll(dry_run=False, flows_path=None, limit=25, seen_path=None,
 
 def main():
     ap = argparse.ArgumentParser(
-        description="intuitive capture loop (manual runs + rule offers)")
-    ap.add_argument("cmd", choices=["poll"], nargs="?", default="poll")
-    ap.add_argument("--dry-run", action="store_true",
-                    help="report would-be actions; write/send nothing")
-    ap.add_argument("--flows", default=None, help="flows.json override")
-    ap.add_argument("--limit", type=int, default=25)
-    ap.add_argument("--people", default=None,
-                    help="name->email cache; 'none' disables resolution")
-    ap.add_argument("--json", action="store_true")
-    a = ap.parse_args()
+        description="intuitive capture loop (manual runs + password chat + rule offers)")
+    sub = ap.add_subparsers(dest="cmd")
 
-    records = poll(dry_run=a.dry_run, flows_path=a.flows, limit=a.limit,
-                   people_path=a.people)
-    if a.json:
+    p_poll = sub.add_parser("poll", help="poll bot26 inbox for captures")
+    p_poll.add_argument("--dry-run", action="store_true",
+                        help="report would-be actions; write/send nothing")
+    p_poll.add_argument("--flows", default=None, help="flows.json override")
+    p_poll.add_argument("--limit", type=int, default=25)
+    p_poll.add_argument("--people", default=None,
+                        help="name->email cache; 'none' disables resolution")
+    p_poll.add_argument("--json", action="store_true")
+
+    p_comp = sub.add_parser("complete", help="unlock and finish a pending capture after secret is saved")
+    p_comp.add_argument("msg_id", help="pending capture message id")
+    p_comp.add_argument("--flows", default=None, help="flows.json override")
+    p_comp.add_argument("--dry-run", action="store_true")
+    p_comp.add_argument("--json", action="store_true")
+
+    a = ap.parse_args()
+    if a.cmd == "complete":
+        res = complete_pending(a.msg_id, flows_path=a.flows, dry_run=a.dry_run,
+                               refresh_console=True)
+        if a.json:
+            print(json.dumps(res, indent=1))
+        else:
+            print(("ok  " if res["ok"] else "FAIL") + " %s: %s" % (
+                res["id"], res.get("detail") or ", ".join(res.get("unlocked") or ["done"])))
+        return 0 if res["ok"] else 1
+
+    # default to poll
+    records = poll(
+        dry_run=getattr(a, "dry_run", False),
+        flows_path=getattr(a, "flows", None),
+        limit=getattr(a, "limit", 25),
+        people_path=getattr(a, "people", None),
+    )
+    if getattr(a, "json", False):
         print(json.dumps(records, indent=1))
     else:
-        tag = " (dry-run)" if a.dry_run else ""
+        tag = " (dry-run)" if getattr(a, "dry_run", False) else ""
         print("capture%s: %d message(s) considered" % (tag, len(records)))
         for r in records:
-            extra = " -> %s" % r["flow"] if "flow" in r else \
-                    (" (%s)" % r["error"] if "error" in r else "")
+            extra = " -> %s" % r["flow"] if "flow" in r else (
+                " (%s)" % r["error"] if "error" in r else "")
             print("  [%s] %s | %s%s" % (r["action"], r["id"],
                                         r.get("subject") or "", extra))
     return 0

@@ -198,7 +198,7 @@ struct ArtifactPane: View {
                 let latest = idx == nil
                 VStack(spacing: 0) {
                     if !fullScreen { header(art) }
-                    controls(art, idx: idx)
+                    if !(fullScreen && !book.isDirty(art.path)) { controls(art, idx: idx) }
                     Rectangle().fill(Theme.stroke).frame(height: 1)
                     content(art, idx: idx)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -222,6 +222,7 @@ struct ArtifactPane: View {
         }
         .modifier(FullScreenChrome(enabled: fullScreen, title: art?.name ?? "", artifacts: book.artifacts,
                                    dirty: art.map { book.isDirty($0.path) } ?? false,
+                                   trailing: { versionTrailing(art) },
                                    onDone: {
                                        if book.isSingle, let a = art, book.isDirty(a.path) { discardThenClose = true; confirmDiscard = true }
                                        else { onClose() }
@@ -299,7 +300,30 @@ struct ArtifactPane: View {
         .buttonStyle(.plain)
     }
 
-    // Row 2: version stepper, mode, Save / Discard.
+    @ViewBuilder
+    private func versionTrailing(_ art: Artifact?) -> some View {
+        if let art, art.versions.count > 1 {
+            let dirty = book.isDirty(art.path)
+            let n = art.versions.count
+            let idx = index(art)
+            let shown = idx ?? max(n - 1, 0)
+            HStack(spacing: 0) {
+                Button { step(art, to: shown - 1) } label: { Image(systemName: "chevron.left").frame(width: 24, height: 28) }
+                    .disabled(dirty || shown == 0)
+                Text(idx == nil ? "v\(n)" : "v\(shown + 1)/\(n)")
+                    .font(.caption.monospacedDigit()).foregroundStyle(Theme.textSecondary)
+                    .frame(minWidth: 30)
+                Button { step(art, to: shown + 1) } label: { Image(systemName: "chevron.right").frame(width: 24, height: 28) }
+                    .disabled(dirty || idx == nil)
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(Theme.textPrimary)
+            .padding(.horizontal, 2)
+            .background(Theme.surfaceRaised, in: Capsule())
+        }
+    }
+
+    // Row 2: version stepper, Save / Discard.
     private func controls(_ art: Artifact, idx: Int?) -> some View {
         let dirty = book.isDirty(art.path)
         let n = art.versions.count
@@ -319,7 +343,7 @@ struct ArtifactPane: View {
                 .foregroundStyle(Theme.textPrimary)
             }
             Spacer(minLength: 4)
-            // Always render the preview: the viewer never edits (desktop owns edits).
+
             if dirty {
                 Button { confirmDiscard = true } label: { Image(systemName: "arrow.uturn.backward").frame(width: 28, height: 28) }
                     .foregroundStyle(Theme.textSecondary)
@@ -377,7 +401,10 @@ struct ArtifactPane: View {
                             plan: plan,
                             onSetState: enabled ? { s in Task { await editPlan(art.path, expected: text, reason: "Set plan \(plan.slug) to \(s.rawValue)") { PlanParser.setState($0, to: s) } } } : nil,
                             onApprove: enabled && plan.state == .active ? { st in Task { await editPlan(art.path, expected: text, reason: "Approve \(plan.slug) step \(st.id): \(st.title.prefix(80))") { PlanParser.approve($0, step: st.id) } } } : nil,
-                            busy: planBusy)
+                            busy: planBusy,
+                            highlight: book.focusStep,
+                            autoApprove: book.approveStep,
+                            onAutoApproved: { book.approveStep = nil })
                     }
                     .refreshable { if idx == nil && !book.isDirty(art.path) { await load(art.path) } }
                 } else {
@@ -530,11 +557,12 @@ struct ArtifactPane: View {
 }
 
 /// Full-screen navigation bar: Done, the name (a switcher menu when there are several), nothing else.
-private struct FullScreenChrome: ViewModifier {
+private struct FullScreenChrome<Trailing: View>: ViewModifier {
     let enabled: Bool
     let title: String
     let artifacts: [Artifact]
     let dirty: Bool
+    @ViewBuilder var trailing: () -> Trailing
     let onDone: () -> Void
     let select: (String) -> Void
 
@@ -562,6 +590,7 @@ private struct FullScreenChrome: ViewModifier {
                             Text(title).font(.headline).lineLimit(1)
                         }
                     }
+                    ToolbarItem(placement: .topBarTrailing) { trailing() }
                 }
         } else {
             content

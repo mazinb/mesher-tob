@@ -35,8 +35,26 @@ final class FlowsModel {
         let name: String?
         let from: String?
         let proposedAt: String?
+        let via: String?
+        let matchFrom: [String]
+        let matchSubject: [String]
+        let secret: String?
         let steps: [String]
+        let prompt: String?
         var id: String { slug }
+    }
+
+    struct PendingCapture: Identifiable, Equatable {
+        let id: String
+        let status: String
+        let reason: String
+        let secret: String
+        let flowID: String?
+        let origFrom: String
+        let origSubject: String
+        let encNames: [String]
+        let askedAt: String?
+        let prompt: String
     }
 
     /// One line of `state/runs.jsonl`, filtered to one flow.
@@ -47,6 +65,26 @@ final class FlowsModel {
         let outcome: String
         let detail: String?
         var id: String { String(n) }
+    }
+
+    /// One step outcome in a stored execution trace (`console/traces/<id>.json`).
+    struct TraceStep: Equatable {
+        let step: String
+        let index: Int
+        let status: String
+        let note: String
+    }
+
+    /// One run in the engine's per-flow execution trace (flows-polish S2).
+    struct TraceRun: Identifiable, Equatable {
+        let run: Int?
+        let ts: String
+        let trigger: String
+        let sender: String
+        let subject: String
+        let status: String
+        let steps: [TraceStep]
+        var id: String { "\(run ?? -1)-\(ts)-\(subject)" }
     }
 
     /// One meeting draft from `state/meetings.json`, keyed by source message id.
@@ -111,6 +149,7 @@ final class FlowsModel {
     private(set) var storage: StorageInfo?
     private(set) var flows: [Flow] = []
     private(set) var pending: [PendingRule] = []
+    private(set) var captures: [PendingCapture] = []
     private(set) var meetings: [Meeting] = []
     /// meeting id -> last engine run that named it
     private(set) var meetingRuns: [String: MeetingRun] = [:]
@@ -133,6 +172,9 @@ final class FlowsModel {
     static func consoleDir(_ base: String) -> String { base + "/gmail-workflows-data/console" }
     static func snapshotPath(_ base: String) -> String { consoleDir(base) + "/flows.json" }
     static func runsPath(_ base: String) -> String { base + "/gmail-workflows-data/state/runs.jsonl" }
+    static func tracePath(_ base: String, flowID: String) -> String {
+        consoleDir(base) + "/traces/\(flowID).json"
+    }
     static func meetingsPath(_ base: String) -> String { base + "/gmail-workflows-data/state/meetings.json" }
     static func storagePath(_ base: String) -> String { consoleDir(base) + "/storage.json" }
     static func actionPath(_ base: String, slug: String) -> String { base + "/actions/\(slug).md" }
@@ -165,6 +207,7 @@ final class FlowsModel {
                 }
                 flows = parsed.flows
                 pending = parsed.pending
+                captures = parsed.captures
                 actions = parsed.actions
                 generated = parsed.generated
                 machine = m
@@ -184,6 +227,7 @@ final class FlowsModel {
         if !loadedOnce {
             flows = []
             pending = []
+            captures = []
             actions = []
             storage = nil
             meetings = []
@@ -390,8 +434,43 @@ final class FlowsModel {
         }
     }
 
+    /// The stored execution trace of one flow, newest first. nil when there is
+    /// no trace file (engine too old) so the caller falls back to the run log.
+    func loadTrace(flowID: String) async -> [TraceRun]? {
+        guard let m = machine else { return nil }
+        do {
+            let file = try await m.readText(path: Self.tracePath(baseDir, flowID: flowID),
+                                            profile: profile)
+            guard !file.binary else { return nil }
+            return Self.parseTrace(file.text)?.reversed()
+        } catch {
+            return nil
+        }
+    }
+
+    /// Parse `console/traces/<id>.json`; nil when the doc shape is unknown.
+    static func parseTrace(_ text: String) -> [TraceRun]? {
+        guard let doc = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+              let runs = doc["runs"] as? [[String: Any]] else { return nil }
+        return runs.compactMap { r in
+            let steps = ((r["steps"] as? [[String: Any]]) ?? []).map {
+                TraceStep(step: $0["step"] as? String ?? "?",
+                          index: $0["i"] as? Int ?? 0,
+                          status: $0["status"] as? String ?? "ok",
+                          note: $0["note"] as? String ?? "")
+            }
+            return TraceRun(run: r["run"] as? Int,
+                            ts: r["ts"] as? String ?? "",
+                            trigger: r["trigger"] as? String ?? "live",
+                            sender: r["sender"] as? String ?? "",
+                            subject: r["subject"] as? String ?? "",
+                            status: r["status"] as? String ?? "",
+                            steps: steps)
+        }
+    }
+
     /// Tolerant parse: `pending` is a list in today's snapshot, a dict in older ones.
-    static func parse(_ text: String) -> (flows: [Flow], pending: [PendingRule], actions: [ActionItem], generated: String?)? {
+    static func parse(_ text: String) -> (flows: [Flow], pending: [PendingRule], captures: [PendingCapture], actions: [ActionItem], generated: String?)? {
         guard let doc = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { return nil }
         let flows: [Flow] = ((doc["flows"] as? [[String: Any]]) ?? []).compactMap { f in
             guard let id = f["id"] as? String else { return nil }
@@ -424,6 +503,21 @@ final class FlowsModel {
         default:
             break
         }
+        let captures: [PendingCapture] = ((doc["captures"] as? [[String: Any]]) ?? []).compactMap { c in
+            guard let id = c["id"] as? String, !id.isEmpty else { return nil }
+            return PendingCapture(
+                id: id,
+                status: c["status"] as? String ?? "needs_password",
+                reason: c["reason"] as? String ?? "missing_secret",
+                secret: c["secret"] as? String ?? "",
+                flowID: c["flow_id"] as? String,
+                origFrom: c["orig_from"] as? String ?? "",
+                origSubject: c["orig_subject"] as? String ?? "Forwarded email",
+                encNames: (c["enc_names"] as? [Any])?.compactMap { $0 as? String } ?? [],
+                askedAt: c["asked_at"] as? String,
+                prompt: c["prompt"] as? String ?? ""
+            )
+        }
         let actions: [ActionItem] = ((doc["actions"] as? [[String: Any]]) ?? []).compactMap { a in
             guard let slug = a["slug"] as? String, !slug.isEmpty else { return nil }
             return ActionItem(slug: slug,
@@ -432,17 +526,23 @@ final class FlowsModel {
                               lastRun: a["last_run"] as? String,
                               confirmDelete: a["confirm_delete"] as? Bool ?? false)
         }
-        return (flows, pending, actions, doc["generated"] as? String)
+        return (flows, pending, captures, actions, doc["generated"] as? String)
     }
 
     private static func pendingRule(_ e: [String: Any], slug: String? = nil) -> PendingRule? {
         let s = slug ?? (e["slug"] as? String) ?? ""
         guard !s.isEmpty else { return nil }
+        let match = e["match"] as? [String: Any]
         return PendingRule(slug: s,
                            name: e["name"] as? String,
                            from: e["from"] as? String,
                            proposedAt: e["proposed_at"] as? String,
-                           steps: (e["steps"] as? [Any])?.compactMap { $0 as? String } ?? [])
+                           via: e["via"] as? String,
+                           matchFrom: (match?["from"] as? [Any])?.compactMap { $0 as? String } ?? [],
+                           matchSubject: (match?["subject"] as? [Any])?.compactMap { $0 as? String } ?? [],
+                           secret: e["secret"] as? String,
+                           steps: (e["steps"] as? [Any])?.compactMap { $0 as? String } ?? [],
+                           prompt: e["prompt"] as? String)
     }
 
     static func date(_ iso: String?) -> Date? {
@@ -465,9 +565,8 @@ func hideKeyboard() {
 /// The Flows tab: the mail automations that run on the agent's machine. Read the
 /// snapshot, toggle flows, approve or reject pending rules, describe a change.
 struct FlowsView: View {
-    let menu: () -> Void
-    /// Opens Settings (used by the empty state's mailbox onboarding).
-    var openSettings: (() -> Void)? = nil
+    @Binding var showSettings: Bool
+    var menu: (() -> Void)? = nil
     @Environment(AppStore.self) private var store
     @Environment(\.openChatRoute) private var openRoute
     @State private var model = FlowsModel()
@@ -483,8 +582,9 @@ struct FlowsView: View {
     var body: some View {
         List {
             if model.loadedOnce {
-                flowsSection
+                if !model.captures.isEmpty { capturesSection }
                 if !model.pending.isEmpty { pendingSection }
+                flowsSection
                 if !model.actions.isEmpty { actionsSection }
                 meetingsSection
                 if model.storage != nil { storageSection }
@@ -505,7 +605,24 @@ struct FlowsView: View {
         .navigationBarTitleDisplayMode(.large)
         .workspaceBar()
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) { MenuToggle(action:menu) }
+            ToolbarItem(placement: .topBarLeading) {
+                if let menu {
+                    MenuToggle(action: menu)
+                } else {
+                    Button { showSettings = true } label: {
+                        Image(systemName: "gearshape").foregroundStyle(Theme.textPrimary)
+                    }
+                    .accessibilityLabel("Settings")
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink {
+                    WorkflowOnboardingView()
+                } label: {
+                    Image(systemName: "checklist").foregroundStyle(Theme.textPrimary)
+                }
+                .accessibilityLabel("Setup checklist")
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button { newFlowWithHermes() } label: {
                     Image(systemName: "plus").foregroundStyle(Theme.textPrimary)
@@ -561,6 +678,56 @@ struct FlowsView: View {
         )
     }
 
+    private func openChat(prompt: String, autoSend: Bool) {
+        guard let bot = defaultBot, !prompt.isEmpty else { return }
+        Haptics.tap()
+        NotificationCenter.default.post(
+            name: .openHermesPrompt,
+            object: nil,
+            userInfo: ["bot": bot, "prompt": prompt, "autoSend": autoSend]
+        )
+    }
+
+    private var capturesSection: some View {
+        Section("Needs password") {
+            ForEach(model.captures) { c in
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        StatusDot(label: c.reason == "wrong_password" ? "Wrong password" : "Needs password",
+                                  color: Theme.warning, inline: true)
+                        Text(c.origSubject).font(.body.weight(.semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
+                    }
+                    Text(captureSubtitle(c))
+                        .font(.caption).foregroundStyle(Theme.textSecondary).lineLimit(2)
+                    HStack(spacing: 10) {
+                        Button {
+                            openChat(prompt: c.prompt, autoSend: true)
+                        } label: {
+                            Label("Enter password", systemImage: "lock.open")
+                                .font(.footnote.weight(.medium))
+                                .padding(.horizontal, 12).padding(.vertical, 7)
+                                .background(Color.accentColor.opacity(0.16), in: Capsule())
+                                .foregroundStyle(Color.accentColor)
+                        }
+                        .buttonStyle(.plain)
+                        requestButton("Dismiss", icon: "xmark", tint: Theme.textSecondary, key: "cap-" + c.id) {
+                            ["action": "dismiss-capture", "id": c.id]
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+    }
+
+    private func captureSubtitle(_ c: FlowsModel.PendingCapture) -> String {
+        var parts: [String] = []
+        if !c.encNames.isEmpty { parts.append(c.encNames.joined(separator: ", ")) }
+        if !c.secret.isEmpty { parts.append("secret: " + c.secret) }
+        if !c.origFrom.isEmpty { parts.append(c.origFrom) }
+        return parts.joined(separator: " · ")
+    }
+
     /// "+" hands flow creation to Hermes in chat - the same handoff the
     /// Edit button uses, with a creation brief instead of an edit one.
     private func newFlowWithHermes() {
@@ -582,29 +749,48 @@ struct FlowsView: View {
     }
 
     private var pendingSection: some View {
-        Section {
+        Section("Suggested rules") {
             ForEach(model.pending) { p in
                 VStack(alignment: .leading, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(p.name ?? p.slug).font(.body.weight(.semibold)).foregroundStyle(Theme.textPrimary)
-                        Text(pendingSubtitle(p)).font(.caption).foregroundStyle(Theme.textSecondary)
+                    HStack(spacing: 8) {
+                        StatusDot(label: "Suggested", color: Color.accentColor, inline: true)
+                        Text(p.name ?? p.slug).font(.body.weight(.semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
                     }
+                    Text(suggestedSubtitle(p)).font(.caption).foregroundStyle(Theme.textSecondary).lineLimit(2)
                     HStack(spacing: 10) {
                         requestButton("Approve", icon: "checkmark", tint: Theme.success, key: p.slug) {
                             ["action": "approve", "slug": p.slug]
                         }
-                        requestButton("Reject", icon: "xmark", tint: Theme.textSecondary, key: p.slug) {
+                        if let prompt = p.prompt, !prompt.isEmpty {
+                            Button {
+                                openChat(prompt: prompt, autoSend: true)
+                            } label: {
+                                Label("Chat", systemImage: "bubble.left")
+                                    .font(.footnote.weight(.medium))
+                                    .padding(.horizontal, 12).padding(.vertical, 7)
+                                    .background(Color.accentColor.opacity(0.14), in: Capsule())
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        requestButton("Dismiss", icon: "xmark", tint: Theme.textSecondary, key: p.slug) {
                             ["action": "reject", "slug": p.slug]
                         }
                     }
                 }
                 .padding(.vertical, 2)
             }
-        } header: {
-            Text("Pending rules")
-        } footer: {
-            Text("Rule proposals waiting to be armed. Approving adds the flow; rejecting discards it.")
         }
+    }
+
+    private func suggestedSubtitle(_ p: FlowsModel.PendingRule) -> String {
+        var parts: [String] = []
+        if !p.matchFrom.isEmpty { parts.append("from " + p.matchFrom.joined(separator: ", ")) }
+        else if let from = p.from, !from.isEmpty { parts.append(from) }
+        if !p.matchSubject.isEmpty { parts.append("subj: " + p.matchSubject.joined(separator: ", ")) }
+        if let sec = p.secret, !sec.isEmpty { parts.append("unlock: " + sec) }
+        else if !p.steps.isEmpty { parts.append(p.steps.joined(separator: " → ")) }
+        return parts.joined(separator: " · ")
     }
 
     /// Reusable prompt-actions (`~/.hermes/actions/<slug>.md`): open one to run
@@ -683,7 +869,7 @@ struct FlowsView: View {
     private var meetingsSection: some View {
         Section {
             if model.meetings.isEmpty {
-                Text("No meetings seen in the mail yet.")
+                Text("No meetings yet.")
                     .font(.footnote).foregroundStyle(Theme.textSecondary)
             } else {
                 let now = Date()
@@ -715,14 +901,14 @@ struct FlowsView: View {
         } header: {
             Text("Meetings")
         } footer: {
-            Text("Invitations and events the agent saw in the mailbox. Nothing is created until a meeting is approved.")
+            Text("Nothing is created until a meeting is approved.")
         }
     }
 
     private func meetingRow(_ m: FlowsModel.Meeting) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
-                Circle().fill(meetingTint(m.status)).frame(width: 7, height: 7)
+                StatusDot(label: m.status.isEmpty ? "draft" : m.status, color: meetingTint(m.status), size: 7, inline: true)
                 Text(m.title).font(.body).foregroundStyle(Theme.textPrimary).lineLimit(1)
             }
             Text(meetingSubtitle(m)).font(.caption).foregroundStyle(Theme.textSecondary)
@@ -808,7 +994,7 @@ struct FlowsView: View {
         } header: {
             Text("Describe a change")
         } footer: {
-            Text("Tell the agent what the flows should do differently. It lands as a proposal and waits for approval like any other change.")
+            Text("Lands as a suggested rule, approved like any other change.")
         }
     }
 
@@ -834,17 +1020,19 @@ struct FlowsView: View {
             VStack(spacing: 10) {
                 Image(systemName: "checklist").font(.system(size: 36, weight: .light)).foregroundStyle(Theme.textTertiary)
                 Text("No automations found").font(.headline).foregroundStyle(Theme.textPrimary)
-                Text("Connect a machine that runs the mail agent in Settings, then pull to refresh. To give the agent mail to act on, connect a companion Gmail in Settings > Mailboxes and forward mail to it.")
+                Text("Connect a machine in Settings, then pull to refresh.")
                     .font(.footnote).foregroundStyle(Theme.textSecondary).multilineTextAlignment(.center)
-                Button {
-                    openSettings?()
+                NavigationLink {
+                    WorkflowOnboardingView()
                 } label: {
-                    Text("Open Settings")
-                        .font(.footnote.weight(.semibold)).foregroundStyle(Theme.textPrimary)
-                        .padding(.horizontal, 14).padding(.vertical, 7)
-                        .background(Theme.textPrimary.opacity(0.13), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    Label("Setup checklist", systemImage: "checklist")
+                        .font(.footnote.weight(.semibold))
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(Color.accentColor.opacity(0.16), in: Capsule())
+                        .foregroundStyle(Color.accentColor)
                 }
                 .buttonStyle(.plain)
+                .padding(.top, 4)
             }
             .frame(maxWidth: .infinity).padding(.vertical, 48)
             .listRowBackground(Color.clear).listRowSeparator(.hidden)
@@ -875,26 +1063,37 @@ struct FlowsView: View {
 
 // MARK: - Detail
 
-    /// One flow: what it does, its last run, and the recent run log
-    /// (the last lines of `state/runs.jsonl` that belong to this flow).
-    /// Edit hands the flow to Hermes in chat: the button pre-fills a focused
-    /// brief and Hermes applies changes via console flow-update requests.
-    struct FlowDetailView: View {
-        let model: FlowsModel
-        let flowID: String
-        @Environment(AppStore.self) private var store
-        @Environment(\.openChatRoute) private var openRoute
-        @State private var log: [FlowsModel.RunLine] = []
-        @State private var logLoading = false
+/// One flow: what it does, its last run, and the recent run log
+/// (the last lines of state/runs.jsonl that belong to this flow).
+/// Edit hands the flow to Hermes in chat: the button pre-fills a focused
+/// brief and Hermes applies changes via console flow-update requests.
+struct FlowDetailView: View {
+    let model: FlowsModel
+    let flowID: String
+    @Environment(AppStore.self) private var store
+    @Environment(\.openChatRoute) private var openRoute
+    @State private var trace: [FlowsModel.TraceRun]?
+    @State private var expandedRun: String?
+    @State private var log: [FlowsModel.RunLine] = []
+    @State private var logLoading = false
+    @State private var busyAction: String?
+    @State private var timedOutAction: String?
+    @State private var actionNote: String?
 
         private var flow: FlowsModel.Flow? { model.flows.first(where: { $0.id == flowID }) }
 
     var body: some View {
         List {
             if let flow {
+                actionSection
                 Section("Last run") {
                     if let r = flow.lastRun {
-                        LabeledContent("Status", value: r.status ?? "unknown")
+                        HStack {
+                            Text("Status")
+                            Spacer()
+                            StatusDot(label: r.status?.isEmpty == false ? r.status! : "unknown",
+                                      color: runStatusColor(r.status))
+                        }
                         if let d = FlowsModel.date(r.updated) {
                             LabeledContent("When", value: d.formatted(.dateTime.day().month(.abbreviated).hour().minute()))
                         } else if let u = r.updated, !u.isEmpty {
@@ -902,7 +1101,7 @@ struct FlowsView: View {
                         }
                         LabeledContent("Steps done", value: "\(r.stepsDone)")
                     } else {
-                        Text("This flow has not run yet.").font(.footnote).foregroundStyle(Theme.textSecondary)
+                        Text("Not run yet.").font(.footnote).foregroundStyle(Theme.textSecondary)
                     }
                 }
 
@@ -918,18 +1117,30 @@ struct FlowsView: View {
                     Text("Edit hands this flow to Hermes in chat; it applies changes as flow-update requests.")
                 }
 
-                Section("Recent activity") {
-                    if log.isEmpty && !logLoading {
-                        Text("No runs recorded.").font(.footnote).foregroundStyle(Theme.textSecondary)
-                            .listRowBackground(Color.clear)
-                    }
-                    ForEach(log) { line in
-                        RunRow(line: line)
+                if let runs = trace, !runs.isEmpty {
+                    Section("Activity") {
+                        ForEach(runs) { run in
+                            TraceRunRow(run: run,
+                                        expanded: expandedRun == run.id) {
+                                expandedRun = expandedRun == run.id ? nil : run.id
+                            }
                             .listRowBackground(Theme.surface)
+                        }
+                    }
+                } else {
+                    Section("Recent activity") {
+                        if log.isEmpty && !logLoading {
+                            Text("No runs recorded.").font(.footnote).foregroundStyle(Theme.textSecondary)
+                                .listRowBackground(Color.clear)
+                        }
+                        ForEach(log) { line in
+                            RunRow(line: line)
+                                .listRowBackground(Theme.surface)
+                        }
                     }
                 }
             } else {
-                Text("This flow is gone from the snapshot. Pull to refresh.").font(.footnote).foregroundStyle(Theme.textSecondary)
+                Text("Gone from the snapshot. Pull to refresh.").font(.footnote).foregroundStyle(Theme.textSecondary)
             }
         }
         .listRowBackground(Theme.surface)
@@ -951,7 +1162,13 @@ struct FlowsView: View {
         }
         .refreshable { await load() }
         .task { await load() }
-        .overlay { if logLoading && log.isEmpty { ProgressView().tint(Theme.textSecondary) } }
+        .overlay { if logLoading && log.isEmpty && (trace?.isEmpty ?? true) { ProgressView().tint(Theme.textSecondary) } }
+    }
+
+    private func runStatusColor(_ s: String?) -> Color {
+        guard let s, !s.isEmpty else { return Theme.textTertiary }
+        if s.contains("error") { return Theme.danger }
+        return Theme.success
     }
 
     // MARK: Edit with Hermes
@@ -1006,7 +1223,187 @@ struct FlowsView: View {
     private func load() async {
         logLoading = true
         defer { logLoading = false }
-        log = await model.runLog(flowID: flowID, flowName: flow?.name)
+        trace = await model.loadTrace(flowID: flowID)
+        // no trace file (older engine) or nothing recorded yet: raw run log
+        if trace?.isEmpty ?? true {
+            log = await model.runLog(flowID: flowID, flowName: flow?.name)
+        }
+    }
+
+    // MARK: Test / Re-run (flows-polish S3)
+
+    /// Compact one-shot actions: Test = dry-run (nothing saved, nothing sent),
+    /// Re-run = execute for real. Both drop a request into `console/requests/`;
+    /// the spinner turns until the flow's trace shows the new run, with a
+    /// timeout dot when the engine hasn't picked the request up.
+    private var actionSection: some View {
+        Section {
+            HStack(spacing: 10) {
+                actionButton("Test", icon: "wand.and.stars", key: "test", tint: Color.accentColor) {
+                    ["action": "test", "flow": flowID]
+                }
+                actionButton("Re-run", icon: "arrow.clockwise", key: "rerun", tint: Theme.success) {
+                    ["action": "rerun", "flow": flowID, "force": true]
+                }
+            }
+            if timedOutAction != nil {
+                StatusDot(label: "Timed out waiting for the engine", color: Theme.danger, inline: true)
+            }
+            if let actionNote {
+                Text(actionNote).font(.caption).foregroundStyle(Theme.textSecondary)
+            }
+        } header: {
+            Text("Try it")
+        } footer: {
+            Text("Test = dry-run on the latest matching mail, nothing saved or sent. Re-run = execute for real.")
+        }
+    }
+
+    private func actionButton(_ title: String, icon: String, key: String, tint: Color,
+                              payload: @escaping () -> [String: Any]) -> some View {
+        Button {
+            guard busyAction == nil else { return }
+            Haptics.tap()
+            busyAction = key
+            timedOutAction = nil
+            actionNote = nil
+            Task { await runAction(key, payload()) }
+        } label: {
+            HStack(spacing: 5) {
+                if busyAction == key {
+                    ProgressView().tint(tint)
+                } else if timedOutAction == key {
+                    Image(systemName: "exclamationmark.circle")
+                } else {
+                    Image(systemName: icon)
+                }
+                Text(title)
+            }
+            .font(.footnote.weight(.semibold)).foregroundStyle(tint)
+            .frame(maxWidth: .infinity).padding(.vertical, 7)
+            .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(busyAction != nil)
+    }
+
+    private func runAction(_ key: String, _ payload: [String: Any]) async {
+        let before = trace?.first?.id
+        guard await model.send(payload) else {
+            busyAction = nil
+            return
+        }
+        // the engine applies requests on its next cycle: poll the stored trace
+        // until this run shows up, then refresh the whole view around it
+        for _ in 0..<30 {
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
+            let fresh = await model.loadTrace(flowID: flowID)
+            if let fresh, !fresh.isEmpty, fresh.first?.id != before {
+                trace = fresh
+                expandedRun = fresh.first?.id
+                busyAction = nil
+                return
+            }
+        }
+        busyAction = nil
+        timedOutAction = key
+        actionNote = "No new trace entry yet. Pull to refresh."
+    }
+}
+
+/// One row of the execution trace: collapsed = dot + when/who + a mini dot per
+/// step; tapped = the per-step outcome trail. No walls of text.
+private struct TraceRunRow: View {
+    let run: FlowsModel.TraceRun
+    let expanded: Bool
+    let onToggle: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button(action: onToggle) {
+                HStack(spacing: 10) {
+                    StatusDot(label: run.status.isEmpty ? "run" : run.status,
+                              color: statusColor(run.status), opensLeft: false)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(when).font(.footnote.weight(.semibold))
+                                .foregroundStyle(Theme.textPrimary)
+                            if run.trigger != "live" {
+                                Text(run.trigger).font(.caption2.weight(.semibold))
+                                    .foregroundStyle(Theme.textSecondary)
+                                    .padding(.horizontal, 5).padding(.vertical, 1)
+                                    .background(Theme.surfaceRaised, in: Capsule())
+                            }
+                        }
+                        if !headline.isEmpty {
+                            Text(headline).font(.caption).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 8)
+                    HStack(spacing: 3) {
+                        ForEach(Array(run.steps.enumerated()), id: \.offset) { _, s in
+                            Circle().fill(stepColor(s.status)).frame(width: 6, height: 6)
+                        }
+                        if run.steps.isEmpty {
+                            Circle().fill(Theme.textTertiary).frame(width: 6, height: 6)
+                        }
+                    }
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        .font(.caption2.weight(.semibold)).foregroundStyle(Theme.textTertiary)
+                }
+            }
+            .buttonStyle(.plain)
+            if expanded {
+                VStack(alignment: .leading, spacing: 7) {
+                    ForEach(Array(run.steps.enumerated()), id: \.offset) { _, s in
+                        HStack(alignment: .top, spacing: 8) {
+                            StatusDot(label: "\(s.step) · \(s.status)",
+                                      color: stepColor(s.status), opensLeft: false)
+                                .padding(.top, 1)
+                            if !s.note.isEmpty {
+                                Text(s.note).font(.caption).foregroundStyle(Theme.textSecondary)
+                            }
+                        }
+                    }
+                    if run.steps.isEmpty {
+                        Text("No step detail.")
+                            .font(.caption).foregroundStyle(Theme.textTertiary)
+                    }
+                }
+                .padding(.leading, 17)
+                .transition(.opacity)
+            }
+        }
+        .padding(.vertical, 1)
+    }
+
+    private var when: String {
+        if let d = FlowsModel.date(run.ts) {
+            return d.formatted(.dateTime.day().month(.abbreviated).hour().minute().second())
+        }
+        return run.ts.isEmpty ? "Run" : run.ts
+    }
+
+    private var headline: String {
+        var parts: [String] = []
+        if !run.sender.isEmpty { parts.append(run.sender) }
+        if !run.subject.isEmpty { parts.append(run.subject) }
+        return parts.joined(separator: " · ")
+    }
+
+    private func statusColor(_ s: String) -> Color {
+        if s.contains("error") { return Theme.danger }
+        if s.isEmpty || s == "matched" { return Color.accentColor }
+        return Theme.success
+    }
+
+    private func stepColor(_ s: String) -> Color {
+        switch s {
+        case "ok": return Theme.success
+        case "error": return Theme.danger
+        case "skipped": return Theme.warning
+        default: return Theme.textTertiary
+        }
     }
 }
 

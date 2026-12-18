@@ -77,7 +77,7 @@ struct PlanDoc: Hashable {
 
 enum PlanParser {
     static let marker = "<!-- hermes-plan v1 -->"
-    static let headerKeys: Set<String> = ["plan", "state", "goal", "owner", "created", "updated", "tick", "notify",
+    static let headerKeys: Set<String> = ["plan", "state", "goal", "owner", "chat", "created", "updated", "tick", "notify",
                                           "max-attempts", "pinged"]
     static let stepKeys: Set<String> = ["status", "owner", "after", "gate", "started", "finished", "lease", "attempts",
                                         "approved", "pinged", "accept", "verify", "note"]

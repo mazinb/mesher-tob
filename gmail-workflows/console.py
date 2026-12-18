@@ -26,13 +26,17 @@ Usage:
 """
 import argparse
 import copy
+import datetime
 import json
 import os
+import re
 import sys
 import tempfile
 
 import actions
 import author
+import capture
+import companion
 import engine
 import paths
 import rules_email
@@ -41,6 +45,8 @@ import storage
 
 CONSOLE_DIR = paths.CONSOLE_DIR
 SNAPSHOT_FILE = os.path.join(CONSOLE_DIR, "flows.json")
+MAILBOXES_FILE = os.path.join(CONSOLE_DIR, "mailboxes.json")
+TRACES_DIR = os.path.join(CONSOLE_DIR, "traces")
 STORAGE_FILE = os.path.join(CONSOLE_DIR, "storage.json")
 REQUESTS_DIR = os.path.join(CONSOLE_DIR, "requests")
 DONE_DIR = os.path.join(REQUESTS_DIR, "done")
@@ -69,8 +75,266 @@ def _last_run(runs, flow_id):
             "steps_done": len(best.get("steps_done") or [])}
 
 
+# ---- connected-mailboxes snapshot (plan: flows-polish S1) -----------------
+
+STALE_AFTER_S = 15 * 60
+
+
+def _parse_ts(text):
+    """Best-effort ISO parse; returns an aware datetime or None."""
+    if not text:
+        return None
+    try:
+        dt = datetime.datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    return dt
+
+
+def _health(ts_text, now=None):
+    """ok | stale | unknown from a last-contact timestamp."""
+    dt = _parse_ts(ts_text)
+    if dt is None:
+        return "unknown"
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    return "ok" if (now - dt).total_seconds() <= STALE_AFTER_S else "stale"
+
+
+def _latest_account_snapshot():
+    """Newest snapshots/accounts-*.json path, or None."""
+    try:
+        names = [n for n in os.listdir(paths.SNAPSHOTS_DIR)
+                 if n.startswith("accounts-") and n.endswith(".json")]
+    except FileNotFoundError:
+        return None
+    if not names:
+        return None
+    return os.path.join(paths.SNAPSHOTS_DIR, sorted(names)[-1])
+
+
+def _last_workflow_run(workflow, runs_path=None):
+    """(ts, outcome) of the newest runs.jsonl entry for one workflow."""
+    path = runs_path or runlog.LOG_FILE
+    try:
+        with open(path) as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return None, None
+    best = None
+    for line in lines:
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if rec.get("workflow") == workflow:
+            best = rec
+    if not best:
+        return None, None
+    return best.get("ts"), best.get("outcome")
+
+
+def mailboxes_snapshot(accounts_path=None, runs_path=None, flows_path=None,
+                       out_path=None, now=None):
+    """Write console/mailboxes.json: every connected mailbox, no secrets.
+
+    Sources, in order:
+      - the operator-refreshed accounts snapshot (snapshots/accounts-*.json):
+        one row per linked connector account + the agent (bot26) mailbox;
+      - runs.jsonl: last companion poll time -> bot26 health;
+      - flows.json: any literal watch_mailbox/reply_mailbox value not already
+        listed (e.g. a label a flow pins) shows up as an unknown row so the
+        app can see the mailbox is referenced but unverified.
+    Health: ok if last contact <= 15 min, stale if older, unknown if never.
+    """
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    boxes = {}
+    snap_path = accounts_path or _latest_account_snapshot()
+    snap = {}
+    if snap_path:
+        try:
+            with open(snap_path) as f:
+                snap = json.load(f)
+        except (OSError, ValueError):
+            snap = {}
+    captured = snap.get("captured")
+    for acc in snap.get("accounts") or []:
+        label = acc.get("label") or acc.get("address") or "unknown"
+        boxes.setdefault(label, {
+            "id": "conn:%s" % label,
+            "label": label,
+            "address": acc.get("address") or "",
+            "kind": "connector",
+            "health": _health(captured, now),
+            "last_sync": captured or "",
+            "last_error": "",
+        })
+    agent = snap.get("agent_mailbox") or {}
+    agent_addr = agent.get("address") or "bot26"
+    ts, outcome = _last_workflow_run("companion-inbound", runs_path)
+    err = ""
+    if outcome and "error" in str(outcome).lower():
+        err = str(outcome)
+    boxes.setdefault(agent_addr, {
+        "id": "agent:bot26",
+        "label": "bot26",
+        "address": agent_addr,
+        "kind": "agent",
+        "health": "error" if err else _health(ts, now),
+        "last_poll": ts or "",
+        "last_error": err,
+    })
+    if err:
+        boxes[agent_addr]["health"] = "error"
+    # any literal mailbox a flow pins that is not listed above
+    try:
+        flows = engine.load_flows(flows_path or author.DEFAULT_FLOWS)
+    except Exception:
+        flows = []
+    known = {b["label"].lower() for b in boxes.values()}
+    known |= {b["address"].lower() for b in boxes.values() if b["address"]}
+    for fl in flows:
+        for key in ("watch_mailbox", "reply_mailbox"):
+            val = str(fl.get(key) or "").strip()
+            if not val or val in ("active", "agent") or val.lower() in known:
+                continue
+            known.add(val.lower())
+            boxes[val] = {
+                "id": "flow:%s" % val,
+                "label": val,
+                "address": "",
+                "kind": "flow-ref",
+                "health": "unknown",
+                "last_sync": "",
+                "last_error": "referenced by flow %s, no snapshot entry" % fl["id"],
+            }
+    doc = {"generated": runlog.now(), "mailboxes": list(boxes.values())}
+    _atomic_write(out_path or MAILBOXES_FILE, doc)
+    return doc
+
+
+# ---- per-rule execution traces (plan: flows-polish S2) ---------------------
+
+TRACE_LIMIT = 20
+_LEGACY_STEP = re.compile(r"^step(\d+) ([a-z_]+): (\S+)(?: (.*))?$")
+_LEGACY_RUN = re.compile(r"^flow=(.*?) msg=\S+ (\S+)$")
+
+
+def _safe_trace_name(flow_id):
+    """Filesystem-safe trace file name for a flow id."""
+    name = re.sub(r"[^A-Za-z0-9._-]+", "_", str(flow_id or "flow")).strip("._")
+    return name or "flow"
+
+
+def _legacy_steps(actions):
+    """Best-effort per-step records from pre-trace runlog action strings."""
+    out = []
+    for a in actions or []:
+        m = _LEGACY_STEP.match(str(a))
+        if not m:
+            continue
+        status = m.group(3)
+        if status not in ("ok", "skipped", "error"):
+            continue
+        out.append({"step": m.group(2), "i": int(m.group(1)),
+                    "status": status, "note": (m.group(4) or "")[:120]})
+    return out
+
+
+def _trace_run(rec):
+    """[(flow id or name, trace entry)] from one runs.jsonl record."""
+    detail = rec.get("detail") if isinstance(rec.get("detail"), dict) else {}
+    runs = detail.get("runs") if isinstance(detail.get("runs"), list) else None
+    if runs is None:
+        # legacy record: attribute the action-string steps via flow= markers
+        by_flow, order = {}, []
+        cur = None
+        for a in rec.get("actions") or []:
+            m = _LEGACY_RUN.match(str(a))
+            if m:
+                cur = m.group(1)
+                if cur not in by_flow:
+                    by_flow[cur] = {"status": m.group(2), "steps": []}
+                    order.append(cur)
+            elif cur is not None:
+                by_flow[cur]["steps"].append(a)
+        return [(k, {"run": rec.get("run"), "ts": rec.get("ts", ""),
+                     "trigger": "live", "sender": "", "subject": "",
+                     "status": by_flow[k]["status"],
+                     "steps": _legacy_steps(by_flow[k]["steps"])})
+                for k in order]
+    out = []
+    for r in runs:
+        if not isinstance(r, dict) or not r.get("flow_id"):
+            continue
+        out.append((r["flow_id"], {
+            "run": rec.get("run"),
+            "ts": rec.get("ts", ""),
+            "trigger": detail.get("mode") if detail.get("mode") in (
+                "dry-run", "rerun", "live") else "live",
+            "message_id": str(r.get("message_id") or ""),
+            "sender": str(r.get("sender") or ""),
+            "subject": str(r.get("subject") or ""),
+            "status": str(r.get("status") or ""),
+            "steps": [{"step": s.get("step"), "i": s.get("i"),
+                       "status": s.get("status"), "note": str(s.get("note") or "")}
+                      for s in r.get("steps") or [] if isinstance(s, dict)],
+        }))
+    return out
+
+
+def traces(runs_path=None, flows_path=None, out_dir=None):
+    """Write console/traces/<flow-id>.json: the last ~20 runs of every flow.
+
+    Built read-only from state/runs.jsonl (per-run trail in detail, with a
+    best-effort legacy fallback that parses the old action strings; legacy
+    entries carry the flow name, resolved through flows.json). One file per
+    flow in flows.json -- also when nothing ran yet -- so the app can tell
+    'no trace file' (old engine) from 'no runs yet'. No secrets, no
+    attachment contents: step notes are statuses and short reasons only.
+    """
+    flows = []
+    try:
+        flows = engine.load_flows(flows_path or author.DEFAULT_FLOWS)
+    except Exception:
+        pass
+    runs_by_flow = {f["id"]: [] for f in flows}
+    name_to_id = {f["name"]: f["id"] for f in flows}
+    for rec in runlog.entries(runs_path):
+        if rec.get("workflow") not in ("trigger", "router", "console"):
+            continue
+        for key, tr in _trace_run(rec):
+            fid = key if key in runs_by_flow else name_to_id.get(key)
+            if fid is not None:
+                runs_by_flow[fid].append(tr)
+    out = {}
+    out_dir = out_dir or TRACES_DIR
+    os.makedirs(out_dir, exist_ok=True)
+    for fid, runs in runs_by_flow.items():
+        def _order(t):
+            try:
+                return (0, int(t.get("run")), str(t.get("ts") or ""))
+            except (TypeError, ValueError):
+                return (1, 0, str(t.get("run") or ""))
+        runs.sort(key=_order)
+        doc = {"flow": fid, "generated": runlog.now(),
+               "runs": runs[-TRACE_LIMIT:]}
+        _atomic_write(os.path.join(out_dir, "%s.json" % _safe_trace_name(fid)),
+                      doc)
+        out[fid] = doc
+    return out
+
+
+def _unlock_secret(flow):
+    for s in (flow or {}).get("steps", []):
+        if s.get("type") == "unlock" and s.get("secret"):
+            return s["secret"]
+    return None
+
+
 def snapshot(flows_path=None, engine_state_path=None, pending_path=None,
-             out_path=None):
+             out_path=None, capture_pending_path=None):
     """Write the app-facing console snapshot. Returns the document."""
     flows = engine.load_flows(flows_path or author.DEFAULT_FLOWS)
     state = engine.load_engine_state(engine_state_path
@@ -78,6 +342,7 @@ def snapshot(flows_path=None, engine_state_path=None, pending_path=None,
                                      else engine.ENGINE_STATE)
     runs = state.get("runs", {})
     pending = rules_email.load_pending(pending_path)["pending"]
+    captures = capture.load_pending(capture_pending_path)["pending"]
     doc = {
         "generated": runlog.now(),
         "flows": [{
@@ -95,12 +360,44 @@ def snapshot(flows_path=None, engine_state_path=None, pending_path=None,
             "name": (e.get("flow") or {}).get("name"),
             "from": e.get("from"),
             "proposed_at": e.get("proposed_at"),
+            "via": e.get("via") or "email",
+            "match": (e.get("flow") or {}).get("match"),
+            "secret": _unlock_secret(e.get("flow")),
             "steps": [s["type"] for s in (e.get("flow") or {}).get(
                 "steps", [])],
+            "prompt": capture.build_rule_chat_prompt(e.get("flow") or {"id": slug}),
         } for slug, e in sorted(pending.items())],
+        "captures": [{
+            "id": str(mid),
+            "status": e.get("status") or "needs_password",
+            "reason": e.get("reason") or "missing_secret",
+            "secret": e.get("secret") or "",
+            "flow_id": e.get("flow_id"),
+            "orig_from": e.get("orig_from") or e.get("from") or "",
+            "orig_subject": e.get("orig_subject") or e.get("subject") or "",
+            "enc_names": e.get("enc_names") or [],
+            "asked_at": e.get("asked_at") or "",
+            "prompt": capture.build_password_chat_prompt({**e, "id": str(mid)}),
+        } for mid, e in sorted(captures.items(), key=lambda kv: str(kv[1].get("asked_at") or ""), reverse=True)],
         "actions": actions.list_actions(),
     }
     _atomic_write(out_path or SNAPSHOT_FILE, doc)
+    try:
+        mailboxes_snapshot(flows_path=flows_path)
+    except Exception as e:  # never let the mailbox side-car break flows
+        try:
+            runlog.log("console-mailboxes", [], [],
+                       "mailbox snapshot FAILED: %s" % e)
+        except Exception:
+            pass
+    try:
+        traces(flows_path=flows_path)
+    except Exception as e:  # never let the trace side-car break flows
+        try:
+            runlog.log("console-traces", [], [],
+                       "trace snapshot FAILED: %s" % e)
+        except Exception:
+            pass
     # best effort: the storage breakdown must never break the flows snapshot
     try:
         storage.snapshot(out_path=os.path.join(
@@ -153,6 +450,14 @@ def apply_request(req, flows_path=None, pending_path=None):
         hit.update(patch)
         _save_flows_doc(doc, flows_path)
         return True, "flow %s updated: %s" % (fid, ", ".join(sorted(patch)))
+    if action == "dismiss-capture":
+        cid = str(req.get("id") or "")
+        cap = capture.load_pending()
+        if cid not in cap["pending"]:
+            return False, "dismiss-capture: no pending capture %r" % cid
+        cap["pending"].pop(cid, None)
+        capture.save_pending(cap)
+        return True, "capture %s dismissed" % cid
     if action in ("approve", "reject"):
         slug = str(req.get("slug") or "")
         pending = rules_email.load_pending(pending_path)
@@ -181,6 +486,8 @@ def apply_request(req, flows_path=None, pending_path=None):
                       {"requested": runlog.now(), "text": text,
                        "status": "proposed"})
         return True, "change proposal stored: %s" % text[:80]
+    if action in ("test", "rerun"):
+        return run_rule(req, flows_path)
     if action == "run-action":
         slug = str(req.get("slug") or "")
         try:
@@ -201,6 +508,117 @@ def apply_request(req, flows_path=None, pending_path=None):
             return False, "answer-action: all answers empty"
         return True, "answers saved for %s: %s" % (slug, ", ".join(saved))
     return False, "unknown action %r" % (action,)
+
+
+def _history_message(fid, runs_path=None):
+    """Most recent runs.jsonl run of flow fid -> minimal msg dict, or None.
+
+    Reads the per-run trail (detail.runs carries message_id, sender, subject);
+    legacy records fall back to their first trigger_message_ids. The minimal
+    message has no body/attachments: match and notify still work, attachment
+    steps report what they can.
+    """
+    for rec in reversed(runlog.entries(runs_path)):
+        if rec.get("workflow") not in ("trigger", "router", "console"):
+            continue
+        detail = rec.get("detail") if isinstance(rec.get("detail"), dict) else {}
+        for r in reversed(detail.get("runs") or []):
+            if isinstance(r, dict) and r.get("flow_id") == fid and r.get("message_id"):
+                return {"id": str(r["message_id"]), "from": r.get("sender"),
+                        "subject": r.get("subject")}
+        ids = rec.get("trigger_message_ids") or []
+        actions = " ".join(str(a) for a in rec.get("actions") or [])
+        name = (engine._slug(fid), str(fid))
+        if ids and (fid in actions or any(n in actions for n in name)):
+            return {"id": str(ids[0])}
+    return None
+
+
+def run_rule(req, flows_path=None):
+    """console test/rerun: run exactly one flow on one message.
+
+    test    = dry-run: engine.run_flow(dry_run=True) -- nothing written to
+              results/, no notification record, no bot queue file, no
+              engine/seen state change; the outcome lands in the rule's trace
+              marked trigger=dry-run.
+    rerun   = real execution through the normal engine path (dedupe state
+              reused: a done (rule, message) pair is a no-op; force=true
+              resets the run key first -- the deterministic save paths make
+              that a redo, not a duplicate).
+    The message is the requested id, else the newest INBOX mail the flow
+    matches, else the flow's most recent run-history message. Unknown flow or
+    unresolvable message is a clean, logged error.
+    """
+    action = req.get("action")
+    dry = action == "test"
+    fid = str(req.get("flow") or "")
+    try:
+        flows = engine.load_flows(flows_path or author.DEFAULT_FLOWS)
+    except Exception as e:
+        return False, "%s: flows unreadable: %s" % (action, e)
+    flow = next((f for f in flows if f.get("id") == fid), None)
+    if flow is None:
+        return False, "%s: no flow %r" % (action, fid)
+
+    mid = str(req.get("message") or "")
+    msg, atts, src = None, [], ""
+    if mid:
+        try:
+            msg = companion.read_one(mid)
+            msg["id"] = mid
+            src = "requested message"
+        except Exception as e:
+            return False, "%s: message %r unreadable: %s" % (action, mid, e)
+    else:
+        # newest-first live INBOX scan for a message the flow matches
+        try:
+            candidates = companion.list_inbox(limit=25)
+        except Exception:
+            candidates = []
+        for meta in candidates:
+            cmid = str(meta.get("id") or "")
+            if not cmid:
+                continue
+            try:
+                cand = companion.read_one(cmid)
+            except Exception:
+                continue
+            cand["id"] = cmid
+            if engine.matches(flow, cand):
+                msg, src = cand, "newest matching INBOX mail"
+                break
+        if msg is None:
+            hist = _history_message(fid)
+            if hist is not None:
+                msg, src = hist, "run history"
+    if msg is None:
+        return False, ("%s: no message for flow %r (no INBOX match, no "
+                       "history); pass \"message\": \"<id>\"" % (action, fid))
+
+    # attachment bytes are a read-only fetch (mail MCP, mailbox untouched):
+    # both dry-run and real runs see the real pipeline inputs
+    atts = companion.fetch_attachments(msg["id"], msg.get("attachments")) \
+        if msg.get("attachments") else []
+
+    engine_state = engine.load_engine_state()
+    key = engine.run_key(fid, str(msg.get("id")))
+    if not dry and req.get("force"):
+        engine_state["runs"].pop(key, None)  # forced redo, same save paths
+    actions, status, steps = engine.run_flow(flow, msg, atts, engine_state,
+                                             dry_run=dry)
+    if not dry:
+        engine.save_engine_state(engine_state)
+
+    run = {"flow": flow["name"], "flow_id": fid, "message_id": str(msg.get("id")),
+           "sender": msg.get("from"), "subject": msg.get("subject"),
+           "status": "ok" if status != "error" else "error", "steps": steps}
+    runlog.log("console", [str(msg.get("id"))],
+               ["flow=%s msg=%s %s (%s)" % (fid, msg.get("id"), run["status"], src)]
+               + list(actions),
+               "%s %s: %s" % (action, fid, status),
+               detail={"mode": "dry-run" if dry else "rerun", "runs": [run]})
+    return True, "%s %s on %s (%s): %s, %d step(s)" % (
+        action, fid, msg.get("id"), src, status, len(steps))
 
 
 def apply(dry_run=False, flows_path=None, pending_path=None,
@@ -228,8 +646,10 @@ def apply(dry_run=False, flows_path=None, pending_path=None,
         try:
             if dry_run:
                 ok = req.get("action") in ("toggle", "approve", "reject",
-                                           "describe", "run-action",
-                                           "answer-action") and isinstance(req, dict)
+                                           "describe", "test", "rerun",
+                                           "update", "dismiss-capture",
+                                           "run-action", "answer-action") \
+                    and isinstance(req, dict)
                 detail = "dry-run: request looks %s" % \
                     ("valid" if ok else "INVALID")
             else:

@@ -178,12 +178,12 @@ def test_console_run_and_answer_requests(wenv):
     assert recs[0]["ok"], recs[0]
     assert actions.get("summarize-transcripts")["meta"]["status"] == "queued"
     # unknown slug fails cleanly
-    with open(req.replace("1", "2"), "w") as f:
+    with open(os.path.join(os.path.dirname(req), "2.json"), "w") as f:
         json.dump({"action": "run-action", "slug": "nope"}, f)
     recs = console.apply(flows_path=flows, requests_dir=wenv["requests"])
     assert not recs[0]["ok"]
     # answers round-trip through a console request too
-    with open(req.replace("1", "3"), "w") as f:
+    with open(os.path.join(os.path.dirname(req), "3.json"), "w") as f:
         json.dump({"action": "answer-action",
                    "slug": "summarize-transcripts",
                    "answers": {"q1": "keep 90 days"}}, f)
@@ -192,7 +192,7 @@ def test_console_run_and_answer_requests(wenv):
     assert "keep 90 days" in "\n".join(
         actions.get("summarize-transcripts")["sections"]["Answers"])
     # empty answers rejected
-    with open(req.replace("1", "4"), "w") as f:
+    with open(os.path.join(os.path.dirname(req), "4.json"), "w") as f:
         json.dump({"action": "answer-action",
                    "slug": "summarize-transcripts", "answers": {}}, f)
     recs = console.apply(flows_path=flows, requests_dir=wenv["requests"])

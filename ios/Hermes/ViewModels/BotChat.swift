@@ -38,6 +38,9 @@ final class BotChat: Identifiable {
     let browser: BrowserAgent
     /// The browser protocol note rides on the first message this screen sends.
     @ObservationIgnored private var browserProtocolSent = false
+    /// Set while CarPlay drives this chat: messages carry the car note, browser control is off.
+    @ObservationIgnored var carMode = false
+    @ObservationIgnored var onReplyComplete: ((String, String?) -> Void)?
 
     var draft = ""
     /// Bumped on every send, so a dictation result that arrives late can't refill the box.
@@ -277,7 +280,8 @@ final class BotChat: Identifiable {
     @ObservationIgnored private var lastPlanCheck: Date?
     private func syncPlans(_ session: String) {
         guard let m = machine, m.isConnected, m.cacheID == cacheID else { return }
-        if let t = lastPlanCheck, Date().timeIntervalSince(t) < 30 { return }
+        let focusing = PushService.shared.pendingFocus != nil
+        if !focusing, let t = lastPlanCheck, Date().timeIntervalSince(t) < 30 { return }
         lastPlanCheck = Date()
         let epoch = m.planEpoch
         Task { [weak self] in
@@ -294,7 +298,25 @@ final class BotChat: Identifiable {
                 artifacts.pin(path)
                 artifacts.recordRead(path, text: f.text, truncated: false)
             }
+            if !paths.isEmpty { PushService.shared.askIfUndetermined() }
+            consumePushFocus()
         }
+    }
+
+    func applyPushFocus() {
+        guard PushService.shared.pendingFocus != nil else { return }
+        if !consumePushFocus(), let key = transcriptID ?? runtimeID { lastPlanCheck = nil; syncPlans(key) }
+    }
+
+    @discardableResult
+    private func consumePushFocus() -> Bool {
+        guard let f = PushService.shared.pendingFocus, f.machineID == nil || f.machineID == machine?.id,
+              let art = artifacts.artifacts.first(where: { f.matches($0.path) }) else { return false }
+        PushService.shared.pendingFocus = nil
+        artifacts.focusStep = f.step.isEmpty ? nil : f.step
+        artifacts.approveStep = f.approve ? f.step : nil
+        artifacts.select(art.path, expand: true)
+        return true
     }
 
     private func adopt(snapshot snap: JSONValue, keepMessages: Bool = false) {
@@ -456,8 +478,9 @@ final class BotChat: Identifiable {
             // Files ride in the prompt as `@file:` references, ahead of what you typed.
             let body = [fileRefs.joined(separator: "\n"), text].filter { !$0.isEmpty }.joined(separator: "\n\n")
             var promptText = body.isEmpty ? "What do you see in this image?" : body
-            let addsProtocol = browser.enabled && !browserProtocolSent
+            let addsProtocol = browser.enabled && !browserProtocolSent && !carMode
             if addsProtocol { promptText += BrowserProtocol.preamble }
+            if carMode { promptText += CarProtocol.note }
             var params: [String: Any] = ["session_id": sid, "text": promptText,
                                          "profile": bot.name]
             if canonical {
@@ -681,8 +704,9 @@ final class BotChat: Identifiable {
                 m.isStreaming = false
             }
             let reply = messages.last(where: { $0.role == .assistant })?.text ?? finalText
-            let browserActions = p["status"]?.string == "interrupted" || p["error"]?.string?.isEmpty == false
+            let browserActions = carMode || p["status"]?.string == "interrupted" || p["error"]?.string?.isEmpty == false
                 ? nil : BrowserProtocol.actions(in: reply)
+            onReplyComplete?(reply, p["error"]?.string)
             if p["status"]?.string != "interrupted", p["error"]?.string?.isEmpty != false, p["response_reused"]?.bool != true {
                 saveSpaceReply(reply)
             }
@@ -775,7 +799,7 @@ final class BotChat: Identifiable {
 
     private func speakReplyIfNeeded() {
         let v = Voice.shared
-        guard v.conversationMode || v.readAloud, let reply = messages.last(where: { $0.role == .assistant })?.text else { return }
+        guard !carMode, v.conversationMode || v.readAloud, let reply = messages.last(where: { $0.role == .assistant })?.text else { return }
         v.speak(reply) { [weak self] in
             guard v.conversationMode else { return }
             Task { await self?.listenAndSend() }
@@ -802,6 +826,7 @@ final class BotChat: Identifiable {
         isStreaming = false
         statusLine = nil
         Haptics.warning()
+        onReplyComplete?("", message)
         if let q = submittingQueued {
             // A queued message that couldn't be sent goes back to the front of the queue
             // instead of being lost, and its optimistic bubbles are removed. It waits for

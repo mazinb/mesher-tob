@@ -13,61 +13,29 @@ struct SettingsView: View {
     @State private var voice = Voice.shared
     @State private var confirmClearBrowser = false
     @State private var browserCleared = false
-    @State private var recon = ReconConnection.shared
     @AppStorage("flowsEnabled") private var flowsEnabled = true
     @AppStorage("appearance") private var appearance: AppearanceMode = .system
 
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    HStack(spacing: 14) {
-                        HermesMark(size: 44)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Your Hermes machines").font(.headline)
-                            Text("Each machine is a Hermes gateway serving the Webapp. Their bots all appear on the home screen.")
-                                .font(.footnote).foregroundStyle(Theme.textSecondary)
-                        }
-                    }
-                    .padding(.vertical, 6)
-                }
-
-                Section("Machines") {
+                Section("Accounts") {
                     ForEach(store.machines) { m in
                         NavigationLink { MachineDetailView(machine: m) } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "desktopcomputer").foregroundStyle(Theme.textSecondary)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(m.label)
-                                    Text(m.url.absoluteString).font(.caption).foregroundStyle(Theme.textTertiary).lineLimit(1)
-                                }
-                                Spacer()
-                                Text("\(m.bots.count) bots").font(.caption).foregroundStyle(Theme.textTertiary)
-                                MachineStatusDot(status: m.shownStatus)
-                            }
+                            AccountRow(icon: "desktopcomputer", title: m.label,
+                                       status: m.isShownConnected ? "Connected" : (m.isSignedIn ? "Offline" : "Sign in"),
+                                       statusColor: m.isShownConnected ? Theme.success : Theme.textTertiary)
                         }
                     }
-                    Button { showAdd = true } label: { Label("Add a machine", systemImage: "plus") }
+                    Button { showAdd = true } label: { AddRow(title: "Add machine") }
                 }
 
-                Section("Mailboxes") {
-                    // The mailbox the agent sends from; reachable whenever a machine is.
-                    AccountRow(icon: "paperplane.fill", title: "Agent mailbox",
-                               status: store.machines.contains(where: \.isShownConnected) ? "Connected" : "Not connected",
-                               statusColor: store.machines.contains(where: \.isShownConnected) ? Theme.success : Theme.textTertiary)
-                    // The user's own mailbox the agent watches on their behalf.
-                    AccountRow(icon: "envelope", title: "Linked Gmail",
-                               status: recon.connected ? "Connected" : "Not connected",
-                               statusColor: recon.connected ? Theme.success : Theme.textTertiary)
-                }
+                MailboxesSection()
+                NotificationsSection()
 
-                Section {
+                Section("Workflows") {
                     Toggle("Flows", isOn: $flowsEnabled)
                         .tint(Theme.success)
-                } header: {
-                    Text("Workflows")
-                } footer: {
-                    Text("The Flows tab shows the mail automations the agent runs on this machine - rules, approvals, and editing flows in chat.")
                 }
 
                 Section("Daily briefing") {
@@ -107,21 +75,18 @@ struct SettingsView: View {
                         }
                     })).disabled(checkingLock)
                         .onDisappear { lockRequest = UUID(); checkingLock = false }
-                    Text("Require device authentication when opening the app or returning from the background.")
-                        .font(.footnote).foregroundStyle(.secondary)
+
                     if lockFailed { Text("Check your device passcode settings and try again.").foregroundStyle(.red) }
                 }
                 Section("Voice") {
                     Toggle("Read replies aloud", isOn: $voice.readAloud).tint(Theme.success)
-                    Text("Tap the waveform in any chat for a hands-free conversation. Dictation and speech run on this phone.")
-                        .font(.caption).foregroundStyle(Theme.textSecondary)
+
                 }
 
                 Section("Browser") {
                     Button(browserCleared ? "Browsing data cleared" : "Clear browsing data", role: .destructive) { confirmClearBrowser = true }
                         .disabled(browserCleared)
-                    Text("Links from chats and artifacts open in the in-app browser. Its cookies and logins stay on this phone until you clear them.")
-                        .font(.caption).foregroundStyle(Theme.textSecondary)
+
                 }
                 .confirmationDialog("Clear browsing data?", isPresented: $confirmClearBrowser, titleVisibility: .visible) {
                     Button("Clear cookies, logins and site data", role: .destructive) {
@@ -171,7 +136,6 @@ struct AddMachineSheet: View {
                         .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                     if let endpoint = ServerSettings.normalize(urlText) {
                         Text("Connecting to " + endpoint.absoluteString).font(.caption)
-                        Text("HTTPS tunnels normally use port 443. For a direct Webapp connection, check port 9120.").font(.footnote)
                     }
                     TextField("Name (e.g. Mac Studio, VPS)", text: $label)
                     if useToken { SecureField("Access token", text: $token) }
@@ -179,7 +143,7 @@ struct AddMachineSheet: View {
                     Text("Webapp address")
                 } footer: {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Use HTTPS or Tailscale. Bare addresses use HTTPS. For an unencrypted LAN server, enter its full http:// address and port.")
+                        Text("Bare addresses use HTTPS; add http:// and the port for an unencrypted LAN server.")
                         Button { showGuide = true } label: {
                             Label("How do I get the address and sign-in?", systemImage: "questionmark.circle")
                                 .font(.footnote.weight(.semibold))
@@ -193,7 +157,7 @@ struct AddMachineSheet: View {
                 }
                 Section {
                     if ServerSettings.normalize(urlText)?.scheme == "http" {
-                        Toggle("Allow unencrypted HTTP. Others on the network could read my token and control this machine.", isOn: $allowHTTP)
+                        Toggle("Allow unencrypted HTTP", isOn: $allowHTTP)
                     }
                     Button { Task { await add() } } label: {
                         HStack {
@@ -204,7 +168,7 @@ struct AddMachineSheet: View {
                     }
                     .disabled((ServerSettings.normalize(urlText)?.scheme == "http" && !allowHTTP) || busy || urlText.isEmpty || (useToken && token.isEmpty))
                 } footer: {
-                    if !useToken { Text("A browser sheet opens: sign in with your Nous account, or the username and password set with `hermes dashboard password`.") }
+                    if !useToken { Text("Sign in with your Nous account, or the username and password from `hermes dashboard password`.") }
                 }
                 if let error { Text(error).font(.footnote).foregroundStyle(Theme.danger) }
             }
@@ -280,11 +244,11 @@ struct MachineDetailView: View {
                         Label("Vault", systemImage: "lock.shield")
                     }
                 } footer: {
-                    Text("Logins, cards and addresses your bots can fill without the model seeing them. Opens with \(DeviceAuth.biometryName).")
+                    Text("Logins and cards your bots can fill. Opens with \(DeviceAuth.biometryName).")
                 }
             }
             if !ServerSettings.permits(machine.saved) {
-                Toggle("Allow unencrypted HTTP to this machine. Others on the network could read my token and control it.", isOn: $acceptHTTP)
+                Toggle("Allow unencrypted HTTP", isOn: $acceptHTTP)
             }
             Section {
                 Button {
@@ -305,7 +269,7 @@ struct MachineDetailView: View {
                         .confirmationDialog("Sign out of this machine?", isPresented: $confirmSignOut, titleVisibility: .visible) {
                             Button("Sign out", role: .destructive) { token = ""; machine.signOut() }
                         } message: {
-                            Text("This clears local bot details, chat previews and cached artifacts. Files and chats on the machine stay intact.")
+                            Text("Clears local bot details and caches. Nothing is deleted on the machine.")
                         }
                 }
             }

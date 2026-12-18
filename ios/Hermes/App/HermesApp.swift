@@ -106,10 +106,26 @@ struct RootView: View {
 
     @Environment(AppStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
-    @State private var tab: Tab = .bots
+    @State private var tab: Tab = RootView.startupTab
     @State private var botsPath: [ChatRoute] = []
     @State private var chatsPath: [ChatRoute] = []
-    @State private var showSettings = false
+    @State private var showSettings = RootView.startupSettings
+
+    /// Screenshot harness: `simctl launch ... -StartScreen flows|settings|mailboxes`
+    /// opens the app directly on that screen (DEBUG builds only).
+    #if DEBUG
+    private static let startupTab: Tab = {
+        switch UserDefaults.standard.string(forKey: "StartScreen") {
+        case "flows": return .flows
+        default: return .bots
+        }
+    }()
+    private static let startupSettings = UserDefaults.standard.string(forKey: "StartScreen") == "settings"
+        || UserDefaults.standard.string(forKey: "StartScreen") == "mailboxes"
+    #else
+    private static let startupTab: Tab = .bots
+    private static let startupSettings = false
+    #endif
     @State private var drawer = false
     @State private var device: Machine?
     @State private var adding = false
@@ -132,6 +148,7 @@ struct RootView: View {
     }
     @State private var showCapabilities = false
     @State private var router = PushRouter.shared
+    @State private var push = PushService.shared
     @State private var notificationInbox = false
 
     private var routedTabs: some View {
@@ -225,8 +242,16 @@ struct RootView: View {
             .onChange(of: botsPath) { old, new in pathChanged(old, new, visible: tab == .bots) }
             .onChange(of: chatsPath) { old, new in pathChanged(old, new, visible: tab == .chats) }
             .onChange(of: tab) { _, newTab in tabChanged(newTab) }
+            .task(id: push.pendingFocus?.id) { await openPushFocus() }
+            .task(id: push.pendingPrompt?.id) { await openPushPrompt() }
+            .onReceive(NotificationCenter.default.publisher(for: .openHermesPrompt)) { note in
+                guard let bot = note.userInfo?["bot"] as? Bot,
+                      let prompt = note.userInfo?["prompt"] as? String else { return }
+                let autoSend = (note.userInfo?["autoSend"] as? Bool) ?? false
+                Task { await launchChatPrompt(bot: bot, prompt: prompt, autoSend: autoSend) }
+            }
             .onChange(of: scenePhase) { _, phase in
-                if phase == .active { Task { await store.wakeAll() } }
+                if phase == .active { Task { await store.wakeAll(); await PushService.shared.refresh() } }
                 if phase == .background {
                     Voice.shared.cancelListening()
                     Voice.shared.stopSpeaking()
@@ -240,6 +265,64 @@ struct RootView: View {
         case .bots: botsTab
         case .chats: chatsTab
         case .flows: flowsTab
+        }
+    }
+
+    private var flowsTab: some View {
+        NavigationStack {
+            FlowsView(showSettings: $showSettings, menu: menu)
+        }
+    }
+
+    private func openPushFocus() async {
+        guard let focus = push.pendingFocus else { return }
+        var route = focus.route(in: store)
+        for _ in 0..<40 where route == nil || !(store.machines.contains { $0.isConnected }) {
+            try? await Task.sleep(for: .milliseconds(500))
+            guard push.pendingFocus?.id == focus.id else { return }
+            route = focus.route(in: store)
+        }
+        guard let route else { return }
+        drawer = false; device = nil; adding = false; hub = nil
+        showSettings = false; showCapabilities = false; notificationInbox = false
+        tab = .bots
+        if botsPath != [route] { botsPath = [route] }
+        reopen(route)
+        try? await Task.sleep(for: .milliseconds(300))
+        store.chat?.applyPushFocus()
+    }
+
+    private func openPushPrompt() async {
+        guard let focus = push.pendingPrompt else { return }
+        var bot = focus.targetBot(in: store)
+        for _ in 0..<40 where bot == nil || !(store.machines.contains { $0.isConnected }) {
+            try? await Task.sleep(for: .milliseconds(500))
+            guard push.pendingPrompt?.id == focus.id else { return }
+            bot = focus.targetBot(in: store)
+        }
+        guard let bot else { return }
+        push.pendingPrompt = nil
+        await launchChatPrompt(bot: bot, prompt: focus.prompt, autoSend: focus.autoSend)
+    }
+
+    private func launchChatPrompt(bot: Bot, prompt: String, autoSend: Bool) async {
+        drawer = false; device = nil; adding = false; hub = nil
+        showSettings = false; showCapabilities = false; notificationInbox = false
+        tab = .bots
+        let route: ChatRoute = .bot(bot)
+        if botsPath != [route] { botsPath = [route] }
+        store.openBotChat(bot)
+        if autoSend {
+            for _ in 0..<15 {
+                if let c = store.chat, c.bot.id == bot.id, store.machine(bot.machineID)?.isConnected == true {
+                    await c.send(prompt)
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+        }
+        if let c = store.chat, c.bot.id == bot.id {
+            c.draft = prompt
         }
     }
 
@@ -259,28 +342,13 @@ struct RootView: View {
         .environment(\.openChatRoute, { route in chatsPath.append(route) })
     }
 
-    /// The mail automations ("flows") that run on the agent's machine.
-    @State private var flowsPath = NavigationPath()
-    /// The mail automations ("flows") tab. Chat handoffs from here push the
-    /// bots tab (the only stack with chat destinations).
-    private var flowsTab: some View {
-        NavigationStack(path: $flowsPath) {
-            FlowsView(menu: menu, openSettings: { showSettings = true })
-                .navigationDestination(for: ChatRoute.self, destination: destination)
-        }
-        .environment(\.openChatRoute, { route in
-            tab = .bots
-            botsPath = [route]
-        })
-    }
-
     private func selectHomeTab(_ selected: Tab) {
         choose(selected == .bots ? .bots : .chats)
     }
 
     /// Re-attach the chat on top of the tab you switch to (only one chat is live at a time).
     private func tabChanged(_ newTab: Tab) {
-        guard newTab != .flows else { return }   // Flows has no live chat to re-attach
+        guard newTab != .flows else { return }
         let top: ChatRoute? = (newTab == .bots ? botsPath : chatsPath).last
         reopen(top)
     }

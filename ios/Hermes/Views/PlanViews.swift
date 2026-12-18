@@ -78,16 +78,19 @@ struct PlanChecklistView: View {
     var onSetState: ((PlanState) -> Void)? = nil
     var onApprove: ((PlanStep) -> Void)? = nil
     var busy = false
+    var highlight: String? = nil
+    var autoApprove: String? = nil
+    var onAutoApproved: (() -> Void)? = nil
 
     @State private var expanded: Set<String> = []
     @State private var confirmStop = false
     @State private var showLog = false
+    @State private var goalOpen = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             header
             if onSetState != nil { controls }
-            else { Text("Read only. Controls require a current pinned v1 plan and an enabled plan-mode skill.").font(.caption).foregroundStyle(Theme.textSecondary) }
             VStack(spacing: 0) {
                 ForEach(Array(plan.steps.enumerated()), id: \.element.id) { i, step in
                     row(step)
@@ -102,6 +105,14 @@ struct PlanChecklistView: View {
         .padding(16)
         .frame(maxWidth: Theme.maxContentWidth, alignment: .leading)
         .frame(maxWidth: .infinity)
+        .onAppear {
+            if let h = highlight { expanded.insert(h) }
+            if let a = autoApprove, let st = plan.steps.first(where: { $0.id == a }), st.status == .needsApproval, let onApprove {
+                onAutoApproved?()
+                onApprove(st)
+            }
+        }
+        .onChange(of: highlight) { _, h in if let h { expanded.insert(h) } }
         .confirmationDialog("Stop this plan?", isPresented: $confirmStop, titleVisibility: .visible) {
             Button("Stop plan", role: .destructive) { onSetState?(.stopped) }
             Button("Cancel", role: .cancel) {}
@@ -118,17 +129,17 @@ struct PlanChecklistView: View {
                 statePill
             }
             if let goal = plan.goal {
-                Text(goal).font(.subheadline).foregroundStyle(Theme.textSecondary).lineLimit(3)
+                Text(goal).font(.subheadline).foregroundStyle(Theme.textSecondary)
+                    .lineLimit(goalOpen ? nil : 1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture { withAnimation(.snappy) { goalOpen.toggle() } }
             }
             HStack(spacing: 10) {
                 ProgressView(value: plan.progress)
                     .tint(plan.state == .done ? Theme.success : Theme.textPrimary)
-                Text("\(plan.doneCount) of \(plan.steps.count)")
+                Text("\(plan.doneCount)/\(plan.steps.count)")
                     .font(.caption.monospacedDigit()).foregroundStyle(Theme.textSecondary)
-            }
-            if let u = plan.updated {
-                Text("Updated " + u.formatted(date: .omitted, time: .shortened))
-                    .font(.caption2).foregroundStyle(Theme.textTertiary)
             }
         }
     }

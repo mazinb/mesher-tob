@@ -269,10 +269,12 @@ final class PushRouter: NSObject, UNUserNotificationCenterDelegate {
     var target: AlertEntry?
     func restore() {
         let review = UNNotificationAction(identifier:"REVIEW", title:"Review", options:[.authenticationRequired,.foreground])
+        let approve = UNNotificationAction(identifier: PushService.approveAction, title: "Approve", options: [.authenticationRequired, .foreground])
         UNUserNotificationCenter.current().setNotificationCategories([
-            UNNotificationCategory(identifier:"REVIEW", actions:[review], intentIdentifiers:[],options:[])
+            UNNotificationCategory(identifier:"REVIEW", actions:[review], intentIdentifiers:[],options:[]),
+            UNNotificationCategory(identifier: PushService.approveCategory, actions: [approve], intentIdentifiers: [], options: [])
         ])
-        if store?.machines.contains(where: { $0.isSignedIn && $0.alerts.connected && $0.alerts.enabled }) == true {
+        if PushService.shared.isOn || store?.machines.contains(where: { $0.isSignedIn && $0.alerts.connected && $0.alerts.enabled }) == true {
             UIApplication.shared.registerForRemoteNotifications()
         }
     }
@@ -283,18 +285,39 @@ final class PushRouter: NSObject, UNUserNotificationCenterDelegate {
     }
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                             withCompletionHandler completionHandler: @escaping () -> Void) {
-        let event = AlertEntry(response.notification.request.content.userInfo)
-        Task { @MainActor in
-            if let event { _ = self.accept(event); self.target = event }
+        let info = response.notification.request.content.userInfo
+        let focus = PlanFocus(userInfo: info, approve: response.actionIdentifier == PushService.approveAction)
+        let chatPrompt = ChatPromptFocus(userInfo: info)
+        let event = AlertEntry(info)
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                if let focus {
+                    PushService.shared.pendingFocus = focus
+                } else if let chatPrompt {
+                    PushService.shared.pendingPrompt = chatPrompt
+                } else if let event {
+                    _ = self.accept(event); self.target = event
+                }
+            }
             completionHandler()
         }
     }
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                             withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        let event = AlertEntry(notification.request.content.userInfo)
-        Task { @MainActor in
-            if let event, let m = self.accept(event), m.alerts.allows(event.kind) { completionHandler([.banner,.sound]) }
-            else { completionHandler([]) }
+        let info = notification.request.content.userInfo
+        let isPlan = PlanFocus(userInfo: info, approve: false) != nil
+        let isChatPrompt = ChatPromptFocus(userInfo: info) != nil
+        let event = AlertEntry(info)
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                if isPlan || isChatPrompt {
+                    completionHandler([.banner, .list, .sound])
+                } else if let event, let m = self.accept(event), m.alerts.allows(event.kind) {
+                    completionHandler([.banner, .sound])
+                } else {
+                    completionHandler([])
+                }
+            }
         }
     }
 }
@@ -303,11 +326,13 @@ final class PushRouter: NSObject, UNUserNotificationCenterDelegate {
 final class PushDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
         PushRouter.shared.token = deviceToken.map { String(format:"%02x",$0) }.joined()
+        PushService.shared.didRegister(deviceToken)
         for m in PushRouter.shared.store?.machines ?? [] where m.alerts.connected {
             Task { await m.alerts.sync(m) }
         }
     }
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        PushService.shared.didFail(error)
         for m in PushRouter.shared.store?.machines ?? [] where m.alerts.connected {
             m.alerts.status = "APNs registration failed. Check push entitlement and network."
         }

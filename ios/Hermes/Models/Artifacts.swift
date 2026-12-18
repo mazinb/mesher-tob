@@ -329,6 +329,10 @@ final class ArtifactBook {
     // Session-only. Never restore permission to control a plan from disk.
     var controlledPlans: Set<String> = []
     private(set) var state = ArtifactState()
+    /// The plan step a tapped push points at (highlighted in the checklist); not saved.
+    var focusStep: String?
+    /// Set by the push's "Approve" action: approve this step once the plan is on screen.
+    var approveStep: String?
     /// Unsaved editor text per path (`base` is what editing started from, for the conflict check).
     var drafts: [String: ArtifactDraft] = [:]
     /// Version being viewed per path (nil = latest).
