@@ -25,6 +25,8 @@ final class FlowsModel {
         let reply: String?
         let steps: [String]
         var bot: String?
+        /// The raw `steps` JSON from the snapshot (kept for the edit-mode JSON editor).
+        let stepsJSON: String
         var lastRun: LastRun?
     }
 
@@ -276,6 +278,8 @@ final class FlowsModel {
                         reply: f["reply_mailbox"] as? String,
                         steps: (f["steps"] as? [Any])?.compactMap { $0 as? String } ?? [],
                         bot: f["bot"] as? String,
+                        stepsJSON: (f["steps"] as? [Any])
+                            .flatMap { try? String(data: JSONSerialization.data(withJSONObject: $0), encoding: .utf8) } ?? "[]",
                         lastRun: lr.map {
                             LastRun(status: $0["status"] as? String,
                                     updated: $0["updated"] as? String,
