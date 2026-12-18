@@ -12,7 +12,7 @@ No transitions, no branching: every match runs the same steps, in order.
        "name": "SBI statement",         # user-facing display name
        "watch_mailbox": "active",       # account to watch (gate: mailboxes.py)
        "reply_mailbox": "agent",        # reply identity: account or 'agent'
-       "match": {                       # OR across keys, AND within a key,
+       "match": {                       # AND across non-empty keys, AND within a key,
          "subject": ["statement"],      # case-insensitive substring tokens
          "from": ["sbi"],
          "participant": []              # resolved via people.py at scan time
@@ -190,18 +190,26 @@ def _participant_hit(want, have):
 
 
 def matches(flow, msg, atts=None, participants=None):
-    """Pure deterministic match: OR across keys (AND within), no side effects."""
+    """Pure deterministic match: AND across the non-empty match keys (AND
+    within a key), no side effects.
+
+    Every non-empty dimension the flow specifies (subject, from, participant)
+    must match. A flow with from ["mazin.biviji1"] and subject ["gmailer"]
+    therefore does not match every mail from mazin.biviji1. Empty or missing
+    keys are ignored.
+    """
     m = flow["match"]
     frm = (msg.get("from") or "").lower()
     subj = (msg.get("subject") or "").lower()
-    keyed = (
-        (m.get("subject") and _hit_all(m["subject"], subj))
-        or (m.get("from") and _hit_all(m["from"], frm))
-        or (m.get("participant") and _participant_hit(m["participant"],
-                                                      participants or
-                                                      msg.get("participants")))
-    )
-    return bool(keyed)
+    checks = []
+    if m.get("subject"):
+        checks.append(_hit_all(m["subject"], subj))
+    if m.get("from"):
+        checks.append(_hit_all(m["from"], frm))
+    if m.get("participant"):
+        checks.append(_participant_hit(m["participant"],
+                                       participants or msg.get("participants")))
+    return bool(checks) and all(checks)
 
 
 # --------------------------------------------------------------- run state

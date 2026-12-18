@@ -132,12 +132,68 @@ def fetch_attachments(msg_id, manifest):
                     "arguments": {"id": str(msg_id), "index": index,
                                   "format": "file"}},
                    req_id=5)
-        b64 = attachment_b64(_result(obj))
+        result = _result(obj)
+        b64 = attachment_b64(result)
+        name = attachment_name(att.get("name"), result, b64, index)
         if not b64:
-            out.append({"name": att.get("name"), "error": "no content"})
+            out.append({"name": name, "error": "no content"})
             continue
-        out.append({"name": att.get("name"), "b64": b64})
+        out.append({"name": name, "b64": b64})
     return out
+
+
+def _resource_meta(result):
+    """(uri, mimeType) of the first embedded resource block, or (None, None)."""
+    content = result.get("content") if isinstance(result, dict) else None
+    if isinstance(content, dict):
+        content = [content]
+    for block in content or []:
+        if isinstance(block, dict):
+            res = block.get("resource")
+            if isinstance(res, dict):
+                return res.get("uri"), res.get("mimeType")
+            if block.get("mimeType"):
+                return None, block.get("mimeType")
+    return None, None
+
+
+def _is_pdf_b64(b64):
+    if not isinstance(b64, str) or not b64:
+        return False
+    try:
+        import base64
+        return base64.b64decode(b64[:16] + "==").startswith(b"%PDF-")
+    except Exception:
+        return False
+
+
+def attachment_name(name, result, b64=None, index=0):
+    """Best filename for an attachment.
+
+    bot26 can return name: null in the read_message manifest. Recover it from
+    the get_attachment resource uri (basename, percent-decoded); otherwise,
+    when the MIME type or the %PDF- magic says PDF, use "attachment.pdf" so
+    unlock/encryption detection treat it as a PDF. Falls back to the given
+    name (possibly None) when nothing indicates a PDF.
+    """
+    if isinstance(name, str) and name.strip():
+        return name
+    from urllib.parse import unquote, urlparse
+    uri, mime = _resource_meta(result)
+    if isinstance(uri, str) and uri:
+        base = unquote(urlparse(uri).path.rsplit("/", 1)[-1]).strip()
+        base = os.path.basename(base.replace("\\", "/"))
+        if base and "." in base:
+            return base
+    is_pdf = (isinstance(mime, str) and mime.lower() == "application/pdf") \
+        or _is_pdf_b64(b64)
+    if is_pdf:
+        return "attachment.pdf"
+    if isinstance(uri, str) and uri:
+        base = unquote(urlparse(uri).path.rsplit("/", 1)[-1]).strip()
+        if base:
+            return base
+    return name
 
 
 _B64_KEYS = ("b64", "content_b64", "content_base64", "blob", "data", "content")

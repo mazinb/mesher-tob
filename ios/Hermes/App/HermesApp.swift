@@ -106,10 +106,26 @@ struct RootView: View {
 
     @Environment(AppStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
-    @State private var tab: Tab = .bots
+    @State private var tab: Tab = RootView.startupTab
     @State private var botsPath: [ChatRoute] = []
     @State private var chatsPath: [ChatRoute] = []
-    @State private var showSettings = false
+    @State private var showSettings = RootView.startupSettings
+
+    /// Screenshot harness: `simctl launch ... -StartScreen flows|settings|mailboxes`
+    /// opens the app directly on that screen (DEBUG builds only).
+    #if DEBUG
+    private static let startupTab: Tab = {
+        switch UserDefaults.standard.string(forKey: "StartScreen") {
+        case "flows": return .flows
+        default: return .bots
+        }
+    }()
+    private static let startupSettings = UserDefaults.standard.string(forKey: "StartScreen") == "settings"
+        || UserDefaults.standard.string(forKey: "StartScreen") == "mailboxes"
+    #else
+    private static let startupTab: Tab = .bots
+    private static let startupSettings = false
+    #endif
     @State private var drawer = false
     @State private var device: Machine?
     @State private var adding = false
