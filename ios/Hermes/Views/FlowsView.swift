@@ -696,6 +696,10 @@ struct FlowsView: View {
     @State private var vaultBusyID: String?
     /// Trail row currently expanded (meeting history).
     @State private var expandedMeetingTrail: String?
+    /// Meeting recorder (Vexa): connection + one session per meeting.
+    @StateObject private var recorder = RecorderStore()
+    /// Recorder row currently expanded (live lines / transcript).
+    @State private var expandedRecorder: String?
     /// Screenshot harness (DEBUG): `-StartScreen flowDetail -FlowID <slug>` covers the list
     /// with that flow's detail screen once the snapshot loads, so headless simulator runs can
     /// capture rule detail + execution traces without UI automation.
@@ -764,10 +768,12 @@ struct FlowsView: View {
             }
         }
         .refreshable {
+            recorder.restore()
             await model.load(machines: store.machines)
             settleOnboarding()
         }
         .onAppear {
+            recorder.restore()
             Task {
                 await model.load(machines: store.machines)
                 settleOnboarding()
@@ -1177,6 +1183,7 @@ struct FlowsView: View {
     /// engine run that touched it.
     private var meetingsSection: some View {
         Section {
+            if !recorder.connected { recorderConnect }
             let now = Date()
                 let upcoming = model.meetings.filter { m in
                     guard let d = FlowsModel.date(m.start) else { return false }
@@ -1246,6 +1253,7 @@ struct FlowsView: View {
                     }
                 }
             }
+            recorderRow(m)
         }
         .padding(.vertical, 2)
     }
@@ -1279,6 +1287,236 @@ struct FlowsView: View {
         }
         if !r.outcome.isEmpty { parts.append(r.outcome) }
         return parts.isEmpty ? "—" : parts.joined(separator: " · ")
+    }
+
+    // MARK: Meeting recorder (Vexa)
+
+    /// Not connected: one row that asks Hermes for the gateway URL + token, and
+    /// two fields + Save that probe `GET /bots` for 200 before connecting.
+    private var recorderConnect: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "record.circle").font(.footnote).foregroundStyle(Theme.textSecondary)
+                Text("Connect recorder").font(.footnote.weight(.semibold)).foregroundStyle(Theme.textPrimary)
+                Spacer(minLength: 8)
+                Button {
+                    connectRecorderWithHermes()
+                } label: {
+                    Label("Ask Hermes", systemImage: "plus.bubble")
+                        .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.plain)
+            }
+            TextField("Gateway URL  (https://host:port)", text: $recorder.urlDraft)
+                .font(.caption)
+                .keyboardType(.URL)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            TextField("API token", text: $recorder.keyDraft)
+                .font(.caption)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            HStack(spacing: 10) {
+                Button {
+                    Task { await recorder.saveAndVerify() }
+                } label: {
+                    Label("Save", systemImage: "checkmark")
+                        .font(.footnote.weight(.medium))
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(recorder.verifying || recorder.urlDraft.isEmpty || recorder.keyDraft.isEmpty)
+                if recorder.verifying {
+                    ProgressView().controlSize(.small)
+                }
+                if let n = recorder.notice {
+                    Text(n).font(.caption2).foregroundStyle(Theme.textSecondary).lineLimit(2)
+                }
+            }
+            Text("A meeting bot joins your Google Meet calls and streams the transcript back here.")
+                .font(.caption2).foregroundStyle(Theme.textTertiary)
+        }
+        .padding(.vertical, 2)
+    }
+
+    /// Per-meeting recorder controls, once connected: a Record toggle for
+    /// meetings with a Meet link, the live phase chip, live caption rows and
+    /// the ended transcript trail.
+    @ViewBuilder
+    private func recorderRow(_ m: FlowsModel.Meeting) -> some View {
+        if recorder.connected {
+            if let link = RecorderStore.meetLink(from: m.location) {
+                recorderSession(link, meeting: m)
+            } else {
+                recorderNoLink
+            }
+        }
+    }
+
+    /// Controls + live trail for one meeting with a Meet link.
+    private func recorderSession(_ link: (url: String, id: String), meeting m: FlowsModel.Meeting) -> some View {
+        let key = "google_meet/\(link.id)"
+        let session = recorder.sessions[key]
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                let recording = recorder.isRecording(platform: "google_meet", nativeID: link.id)
+                Button {
+                    recorder.toggleRecord(platform: "google_meet", nativeID: link.id, title: m.title)
+                } label: {
+                    Label(recording ? "Stop recorder" : "Record",
+                          systemImage: recording ? "stop.circle" : "record.circle")
+                        .font(.footnote.weight(.medium))
+                }
+                .buttonStyle(.plain)
+                if let s = session {
+                    StatusDot(label: s.phase == .failed ? "failed" : s.phase.rawValue,
+                              color: recorderTint(s.phase), size: 7, inline: true)
+                }
+            }
+            if let s = session {
+                if s.phase == .live {
+                    ForEach(Array(s.suggestions.suffix(4).enumerated().reversed()), id: \.offset) { _, line in
+                        recorderLineRow(icon: "waveform", text: line)
+                    }
+                    if s.suggestions.count > 4 {
+                        Text("+\(s.suggestions.count - 4) earlier lines").font(.caption2)
+                            .foregroundStyle(Theme.textTertiary).padding(.leading, 13)
+                    }
+                }
+                if s.phase == .ended || s.phase == .failed {
+                    recorderEndedRows(key: key, session: s)
+                }
+                if let e = s.error, !e.isEmpty {
+                    Text(e).font(.caption2).foregroundStyle(Theme.danger)
+                        .fixedSize(horizontal: false, vertical: true).padding(.leading, 13)
+                }
+            }
+            recorderFollowUpRow(m)
+        }
+        .padding(.top, 1)
+    }
+
+    /// A meeting without a Meet link: disabled toggle + hint.
+    private var recorderNoLink: some View {
+        HStack(spacing: 6) {
+            Label("Record", systemImage: "record.circle")
+                .font(.footnote.weight(.medium)).foregroundStyle(Theme.textTertiary)
+            Text("no Meet link on this invite").font(.caption2).foregroundStyle(Theme.textTertiary)
+        }
+        .padding(.top, 1)
+    }
+
+    /// Ended: the transcript as an expandable trail row (line-capped), plus
+    /// summary/action items when the document carries them.
+    @ViewBuilder
+    private func recorderEndedRows(key: String, session: RecorderSession) -> some View {
+        if let transcript = session.transcript, !transcript.isEmpty {
+            let lines = transcript.map { RecorderStore.render($0) }
+            Button {
+                expandedRecorder = expandedRecorder == key ? nil : key
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "text.quote").font(.caption2).foregroundStyle(Theme.textTertiary)
+                        .frame(width: 14)
+                    Text("Transcript · \(lines.count) lines").font(.caption2)
+                        .foregroundStyle(Theme.textSecondary).lineLimit(1)
+                }
+                .padding(.leading, 13)
+            }
+            .buttonStyle(.plain)
+            if expandedRecorder == key {
+                let shown = lines.prefix(24)
+                ForEach(Array(shown.enumerated()), id: \.offset) { _, line in
+                    Text(line).font(.caption2).foregroundStyle(Theme.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, 33)
+                }
+                if lines.count > shown.count {
+                    Text("…\(lines.count - shown.count) more lines").font(.caption2)
+                        .foregroundStyle(Theme.textTertiary).padding(.leading, 33)
+                }
+                recorderExtras(trailer: lines)
+            }
+        } else if session.phase == .ended {
+            Text("No transcript yet — the bot may still be wrapping up.").font(.caption2)
+                .foregroundStyle(Theme.textTertiary).padding(.leading, 13)
+        }
+    }
+
+    /// Summary / action items, only when the trail carries them (upstream
+    /// reserves the fields; S2 wires the real producer).
+    @ViewBuilder
+    private func recorderExtras(trailer lines: [String]) -> some View {
+        let extras = lines.filter {
+            $0.localizedCaseInsensitiveContains("action item") || $0.localizedCaseInsensitiveContains("summary:")
+        }
+        if !extras.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Summary / actions").font(.caption2.weight(.semibold)).foregroundStyle(Theme.textSecondary)
+                ForEach(Array(extras.prefix(6).enumerated()), id: \.offset) { _, line in
+                    Text(line).font(.caption2).foregroundStyle(Theme.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.leading, 33)
+        }
+    }
+
+    /// Follow-up row, rendered only once the engine emits follow-up data on the
+    /// meeting's trail (S2).
+    @ViewBuilder
+    private func recorderFollowUpRow(_ m: FlowsModel.Meeting) -> some View {
+        let followUps = (model.meetingTrail[m.id] ?? []).filter {
+            $0.label.localizedCaseInsensitiveContains("follow-up")
+                || $0.detail.localizedCaseInsensitiveContains("follow-up")
+        }
+        if !followUps.isEmpty {
+            let id = m.id + "-followup"
+            Button {
+                expandedRecorder = expandedRecorder == id ? nil : id
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.turn.up.right").font(.caption2).foregroundStyle(Theme.textTertiary)
+                        .frame(width: 14)
+                    Text("Follow-up").font(.caption2).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                }
+                .padding(.leading, 13)
+            }
+            .buttonStyle(.plain)
+            if expandedRecorder == id {
+                Text(followUps.map(\.detail).joined(separator: "\n")).font(.caption2)
+                    .foregroundStyle(Theme.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 33)
+            }
+        }
+    }
+
+    /// Trail-styled single line (live suggestion).
+    private func recorderLineRow(icon: String, text: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon).font(.caption2).foregroundStyle(Theme.textTertiary).frame(width: 14)
+            Text(text).font(.caption2).foregroundStyle(Theme.textSecondary).lineLimit(2)
+        }
+        .padding(.leading, 13)
+    }
+
+    private func recorderTint(_ phase: RecorderSession.Phase) -> Color {
+        switch phase {
+        case .joining: return Theme.warning
+        case .live: return Theme.success
+        case .ended, .failed: return Theme.textTertiary
+        }
+    }
+
+    /// The connect handoff: a dedicated Hermes chat that asks for this
+    /// deployment's gateway URL + API token (same pattern as the vault handoff);
+    /// the answer is pasted into the two fields above.
+    private func connectRecorderWithHermes() {
+        guard let bot = defaultBot else { return }
+        let prompt = """
+        Recorder setup: I want meeting transcripts in the app. Find the self-hosted Vexa gateway base URL and its API token on my machine (the deployment notes or `make token` output in the vexa checkout). Reply with just the URL and the token on two lines, so I can paste them into the recorder fields in Tasks > Meetings.
+        """
+        openChat(prompt, bot: bot)
     }
 
     private func requestButton(_ title: String, icon: String, tint: Color, key: String,
