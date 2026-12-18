@@ -930,15 +930,16 @@ struct FlowsView: View {
     @State private var query = ""
     @State private var describeText = ""
     @State private var busySlug: String?
-    /// Bot picker for the New task handoff (standing rule: default bot
-    /// suggested, user-changeable) and its in-flight guard.
-    @State private var showTaskTarget = false
-    @State private var creatingTask = false
-    /// Capture id while its vault handoff is in flight: the button's loading
-    /// state, and the double-tap guard (one tap = one message).
-    @State private var vaultBusyID: String?
+    /// Bot picker for every chat handoff (standing rule: best-fit bot
+    /// suggested, user-changeable, NEW session every time).
+    @State private var handoff: FlowsHandoff?
     /// Trail row currently expanded (meeting history).
     @State private var expandedMeetingTrail: String?
+    /// Feed cards already handled this session (run / keep) -- they leave the
+    /// surface instead of piling up.
+    @State private var handledFeedIDs: Set<String> = []
+    /// Feed card currently expanded to its facets (sender, when).
+    @State private var expandedFeedID: String?
     /// Meeting recorder (Vexa): connection + one session per meeting.
     @StateObject private var recorder = RecorderStore()
     /// Recorder row currently expanded (live lines / transcript).
@@ -1004,11 +1005,24 @@ struct FlowsView: View {
                  sourceAgent: nil, routineLink: nil)
     }
 
+    private func taskItem(feed c: FlowsModel.FeedCard) -> TaskItem {
+        TaskItem(id: "feed-" + c.id, title: c.title, subtitle: c.evidence,
+                 kind: TaskTypeRegistry.infer(title: c.kind + " " + c.title, default: .email),
+                 sourceAgent: c.bot, routineLink: nil)
+    }
+
     private var visibleFlows: [FlowsModel.Flow] { model.flows.filter { matches(taskItem(flow: $0)) } }
     private var visibleCaptures: [FlowsModel.PendingCapture] { model.captures.filter { matches(taskItem(capture: $0)) } }
     private var visiblePending: [FlowsModel.PendingRule] { model.pending.filter { matches(taskItem(pending: $0)) } }
     private var visibleSuggestions: [FlowsModel.InboxSuggestion] { model.suggestions.filter { matches(taskItem(suggestion: $0)) } }
     private var visibleActions: [FlowsModel.ActionItem] { model.actions.filter { matches(taskItem(action: $0)) } }
+    /// Live feed cards, engine-ranked; ones handled this session leave the
+    /// surface (kept nothing-visible-after-action, like onboarding).
+    private var visibleFeed: [FlowsModel.FeedCard] {
+        model.feed.filter { handledFeedIDs.contains($0.id) == false }
+            .filter { term.isEmpty || matches(taskItem(feed: $0)) }
+    }
+    private var showsFeedSection: Bool { !visibleFeed.isEmpty }
     private var showsSomethingElse: Bool {
         guard let prompt = model.inboxSomethingElse else { return false }
         return term.isEmpty || "something else".localizedCaseInsensitiveContains(term) || matches(TaskItem(id: "else", title: "Something else", subtitle: prompt, kind: .custom, sourceAgent: nil, routineLink: nil))
@@ -1020,6 +1034,7 @@ struct FlowsView: View {
         guard !term.isEmpty else { return false }
         return visibleFlows.isEmpty && visibleCaptures.isEmpty && visiblePending.isEmpty
             && visibleSuggestions.isEmpty && !showsSomethingElse && visibleActions.isEmpty
+            && !showsFeedSection
     }
 
     var body: some View {
@@ -1030,6 +1045,8 @@ struct FlowsView: View {
                         .listRowBackground(Color.clear).listRowSeparator(.hidden)
                 }
                 if !onboardingDone && term.isEmpty { onboardingSection }
+                if term.isEmpty { weekSection }
+                if showsFeedSection { suggestedFeedSection }
                 trackingSection
                 if showsSuggestions { suggestedInboxSection }
                 if !visibleActions.isEmpty { actionsSection }
@@ -1072,10 +1089,10 @@ struct FlowsView: View {
                 // picker per the standing rule); the rest are the tab's
                 // existing actions.
                 Menu {
-                    Button { showTaskTarget = true } label: {
+                    Button { presentHandoff(newTaskPlan) } label: {
                         Label("New task", systemImage: "plus.bubble")
                     }
-                    .disabled(store.allBots.isEmpty || creatingTask)
+                    .disabled(store.allBots.isEmpty)
                     Button { Task { await model.load(machines: store.machines) } } label: {
                         Label("Refresh", systemImage: "arrow.clockwise")
                     }
@@ -1089,9 +1106,12 @@ struct FlowsView: View {
                 Button("Done") { hideKeyboard() }
             }
         }
-        .sheet(isPresented: $showTaskTarget) {
-            TaskTargetPicker(defaultBot: defaultBot) { bot in
-                newTaskHandoff(to: bot)
+        .sheet(item: $handoff) { plan in
+            // The bot picker AT the prefilled first message: best-fit bot
+            // preselected, one tap changes it, Send starts the new session.
+            TaskTargetPicker(defaultBot: handoffDefaultBot(plan),
+                             context: plan.line, title: plan.pickerTitle) { bot in
+                performHandoff(plan, bot: bot)
             }
         }
         .refreshable {
@@ -1180,8 +1200,94 @@ struct FlowsView: View {
         }
     }
 
+    /// The week at a glance: one ring for volume, the digest as three written
+    /// bullets the run log earns -- a number and sentences, never a table.
+    private var weekSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 14) {
+                    WeekRing(count: model.weekRuns)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(model.weekRuns) matched this week")
+                            .font(.footnote.weight(.semibold)).foregroundStyle(Theme.textPrimary)
+                        Text(trendLine).font(.caption).foregroundStyle(Theme.textSecondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                ForEach(digestBullets, id: \.self) { line in
+                    HStack(alignment: .top, spacing: 8) {
+                        Circle().fill(Color.accentColor.opacity(0.7)).frame(width: 4, height: 4).padding(.top, 5)
+                        Text(line).font(.footnote).foregroundStyle(Theme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .padding(.vertical, 4)
+        } header: {
+            Text("Digest")
+        }
+    }
+
+    private var trendLine: String {
+        guard model.weekRuns > 0 else { return "history builds as tasks run" }
+        let d = model.weekRuns - model.priorWeekRuns
+        if d == 0 { return "same volume as last week" }
+        return d > 0 ? "up \(d) on last week" : "down \(-d) from last week"
+    }
+
+    /// Three bullets, written: volume, cleanliness, what needs the user.
+    private var digestBullets: [String] {
+        let active = model.flows.filter { model.effectiveEnabled($0) }
+        if model.weekRuns == 0 {
+            return [
+                active.isEmpty
+                    ? "No tasks are armed yet -- suggest or create one below."
+                    : "\(active.count) task\(active.count == 1 ? "" : "s") armed, waiting for matching mail.",
+                "Runs land as beads on each task's strip.",
+                "The engine speaks up only when a run needs you.",
+            ]
+        }
+        let weekAgo = Calendar.current.date(byAdding: .day, value: -7, to: Date()) ?? Date()
+        var busiest: (String, Int)?
+        for f in model.flows {
+            let n = model.runs(for: f).filter { r in FlowsModel.date(r.ts).map { $0 >= weekAgo } ?? false }.count
+            if n > 0, n > (busiest?.1 ?? 0) { busiest = (f.name, n) }
+        }
+        var bullets: [String] = []
+        bullets.append(model.weekErrors == 0
+            ? "Every run finished clean."
+            : "\(model.weekErrors) run\(model.weekErrors == 1 ? "" : "s") needed a look -- amber dots mark them.")
+        if let b = busiest {
+            bullets.append("“\(b.0)” ran most (\(b.1) time\(b.1 == 1 ? "" : "s")).")
+        }
+        let waiting = model.pending.count + model.captures.count
+        bullets.append(waiting == 0
+            ? "Nothing is waiting on you."
+            : "\(waiting) item\(waiting == 1 ? "" : "s") waiting on you below.")
+        return bullets
+    }
+
+    /// The learned feed as stacked cards: icon, verb title, one-line evidence;
+    /// tap for the facets (sender, when), never raw JSON. Run now hands the
+    /// moment to a bot; Keep turns the pattern into a task.
+    private var suggestedFeedSection: some View {
+        Section {
+            ForEach(visibleFeed) { c in
+                FeedCardRow(card: c,
+                            expanded: expandedFeedID == c.id,
+                            onToggle: { expandedFeedID = expandedFeedID == c.id ? nil : c.id },
+                            onRun: { runFeedCard(c) },
+                            onKeep: { keepFeedCard(c) })
+            }
+        } header: {
+            Text("Suggested now")
+        } footer: {
+            Text("One tap runs it in a new chat; handled cards leave the surface.")
+        }
+    }
+
     /// Muse layout: everything the engine is watching, one section -- tracked
-    /// flows with a last-run status dot, then Needs-password captures and
+    /// flows with a state dot and run beads, then Needs-password captures and
     /// suggested rules (Approve / Chat / Dismiss) when the engine raised any.
     private var trackingSection: some View {
         Section {
@@ -1196,18 +1302,22 @@ struct FlowsView: View {
                     HStack(spacing: 12) {
                         ZStack(alignment: .topTrailing) {
                             TaskTypeGlyph(descriptor: TaskTypeRegistry.descriptor(for: taskItem(flow: flow).kind))
-                            Circle().fill(flowDotColor(flow)).frame(width: 8, height: 8)
+                            FlowStateDot(state: flowState(flow))
                                 .offset(x: 4, y: -2)
                         }
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel("\(flowStatusLabel(flow)), type \(taskItem(flow: flow).kind.rawValue)")
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(flow.name).font(.body.weight(.semibold)).foregroundStyle(Theme.textPrimary)
+                        VStack(alignment: .leading, spacing: 5) {
                             HStack(spacing: 6) {
-                                Text(lastRunLine(flow)).font(.caption).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                                Text(flow.name).font(.body.weight(.semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
                                 if let agent = taskItem(flow: flow).sourceAgent {
                                     TaskAgentChip(name: agent)
                                 }
+                            }
+                            // The run trail as beads, not log lines.
+                            FlowBeads(runs: model.runs(for: flow))
+                            if let snippet = memorySnippet(flow) {
+                                Text(snippet).font(.caption).foregroundStyle(Color.accentColor).lineLimit(1)
                             }
                         }
                     }
@@ -1226,24 +1336,9 @@ struct FlowsView: View {
                     Text(captureSubtitle(c))
                         .font(.caption).foregroundStyle(Theme.textSecondary).lineLimit(2)
                     HStack(spacing: 10) {
-                        Button {
+                        handoffCapsule("Enter password", icon: "lock.open", prominent: true) {
                             enterPasswordWithHermes(c)
-                        } label: {
-                            HStack(spacing: 5) {
-                                if vaultBusyID == c.id {
-                                    ProgressView().tint(Color.accentColor).scaleEffect(0.7)
-                                } else {
-                                    Image(systemName: "lock.open")
-                                }
-                                Text("Enter password")
-                            }
-                            .font(.footnote.weight(.medium))
-                            .padding(.horizontal, 12).padding(.vertical, 7)
-                            .background(Color.accentColor.opacity(0.16), in: Capsule())
-                            .foregroundStyle(Color.accentColor)
                         }
-                        .buttonStyle(.plain)
-                        .disabled(vaultBusyID != nil)
                         requestButton("Dismiss", icon: "xmark", tint: Theme.textSecondary, key: "cap-" + c.id) {
                             ["action": "dismiss-capture", "id": c.id]
                         }
@@ -1266,16 +1361,9 @@ struct FlowsView: View {
                             ["action": "approve", "slug": p.slug]
                         }
                         if let prompt = p.prompt, !prompt.isEmpty {
-                            Button {
-                                openChat(prompt: prompt, autoSend: true)
-                            } label: {
-                                Label("Chat", systemImage: "bubble.left")
-                                    .font(.footnote.weight(.medium))
-                                    .padding(.horizontal, 12).padding(.vertical, 7)
-                                    .background(Color.accentColor.opacity(0.14), in: Capsule())
-                                    .foregroundStyle(Color.accentColor)
+                            handoffCapsule("Chat", icon: "bubble.left", prominent: true) {
+                                tuneHandoff(p)
                             }
-                            .buttonStyle(.plain)
                         }
                         requestButton("Dismiss", icon: "xmark", tint: Theme.textSecondary, key: p.slug) {
                             ["action": "reject", "slug": p.slug]
@@ -1290,17 +1378,29 @@ struct FlowsView: View {
         }
     }
 
-    /// Last-run truth, one dot: never run = quiet gray, error = red, a run
-    /// that matched but stalled = accent, a clean run = green.
-    private func flowDotColor(_ flow: FlowsModel.Flow) -> Color {
-        guard let s = flow.lastRun?.status, !s.isEmpty else { return Theme.textTertiary }
-        if s.contains("error") { return Theme.danger }
-        if s == "matched" { return Color.accentColor }
-        return Theme.success
+    /// State, one dot: quiet gray when off, breathing accent while listening,
+    /// green ran clean, amber needs-you (a run errored or stalled on a match).
+    private func flowState(_ flow: FlowsModel.Flow) -> FlowRunState {
+        if !model.effectiveEnabled(flow) { return .idle }
+        guard let s = flow.lastRun?.status, !s.isEmpty else { return .listening }
+        if s.contains("error") || s == "matched" { return .needsYou }
+        return .ran
     }
 
     private func flowStatusLabel(_ flow: FlowsModel.Flow) -> String {
-        flow.lastRun?.status?.isEmpty == false ? "Last run: \(flow.lastRun!.status!)" : "Never run"
+        switch flowState(flow) {
+        case .idle: return "Idle"
+        case .listening: return "Listening"
+        case .ran: return "Ran clean"
+        case .needsYou: return "Needs you"
+        }
+    }
+
+    /// Memory snippet: when the user's own history says this task ate repeated
+    /// edits, say so -- evidence, not a guess (hidden history, edit/approve).
+    private func memorySnippet(_ flow: FlowsModel.Flow) -> String? {
+        guard flowState(flow) != .idle, let n = model.tuneCounts[flow.id], n >= 2 else { return nil }
+        return "You tuned this \(n)× this month — refine it in chat?"
     }
 
     /// "Suggested from your inbox": what the engine actually saw in the
@@ -1314,7 +1414,7 @@ struct FlowsView: View {
         Section {
             ForEach(visibleSuggestions) { s in
                 Button {
-                    openChat(prompt: s.prompt, autoSend: false)
+                    trackSuggestion(s)
                 } label: {
                     HStack(spacing: 12) {
                         TaskTypeGlyph(descriptor: TaskTypeRegistry.descriptor(for: taskItem(suggestion: s).kind))
@@ -1333,7 +1433,16 @@ struct FlowsView: View {
             }
             if showsSomethingElse {
                 Button {
-                    openChat(prompt: model.inboxSomethingElse ?? "", autoSend: false)
+                    // Free-form ask: staged draft in a NEW side chat, the user
+                    // finishes the sentence -- no auto-send, no learning event.
+                    presentHandoff(FlowsHandoff(
+                        title: "Something else",
+                        pickerTitle: "New chat",
+                        line: model.inboxSomethingElse ?? "",
+                        card: nil,
+                        kind: "compose",
+                        suggestBot: nil,
+                        autoSend: false))
                 } label: {
                     HStack(spacing: 12) {
                         TaskTypeGlyph(descriptor: TaskTypeRegistry.descriptor(for: .custom))
@@ -1349,16 +1458,6 @@ struct FlowsView: View {
         }
     }
 
-    private func openChat(prompt: String, autoSend: Bool) {
-        guard let bot = defaultBot, !prompt.isEmpty else { return }
-        Haptics.tap()
-        NotificationCenter.default.post(
-            name: .openHermesPrompt,
-            object: nil,
-            userInfo: ["bot": bot, "prompt": prompt, "autoSend": autoSend]
-        )
-    }
-
     private func captureSubtitle(_ c: FlowsModel.PendingCapture) -> String {
         var parts: [String] = []
         if !c.encNames.isEmpty { parts.append(c.encNames.joined(separator: ", ")) }
@@ -1367,69 +1466,149 @@ struct FlowsView: View {
         return parts.joined(separator: " · ")
     }
 
-    /// "+" hands flow creation to Hermes in chat - the same handoff the
-    /// Edit button uses, with a creation brief instead of an edit one.
+    /// "+" / onboarding creation: the same handoff as every other action,
+    /// via the bot picker; the creation brief rides the card's hidden payload.
     private func newFlowWithHermes() {
-        guard let bot = defaultBot else { return }
-        let prompt = """
-        Create a new mail flow for me. A flow watches a mailbox, matches messages, and runs steps - ask what this one should watch and do, one question at a time; keep replies under 3 lines. Confirm the watch and reply mailboxes with me before writing anything. Apply the finished flow with a console flow-update request, confirm it in one line, and end with a line "Done editing" followed by the flow's final config as one line of JSON.
-        """
-        openChat(prompt, bot: bot)
+        presentHandoff(newTaskPlan)
     }
 
-    /// The action-menu New task: chat handoff, NEW session, one visible line;
-    /// the creation brief travels as the handoff card's hidden payload (same
-    /// transport as the vault / flow-editor briefs). The bot comes from the
-    /// picker - default suggested, user-changeable, per the standing rule.
-    private func newTaskHandoff(to bot: Bot) {
-        guard !creatingTask else { return }
-        creatingTask = true
-        Haptics.tap()
-        let line = "Set up a new task with me."
-        let brief = """
-        Create a new mail flow for me. A flow watches a mailbox, matches messages, and runs steps - ask what this one should watch and do, one question at a time; keep replies under 3 lines. Confirm the watch and reply mailboxes with me before writing anything. Apply the finished flow with a console flow-update request, confirm it in one line, and end with a line "Done editing" followed by the flow's final config as one line of JSON.
-        """
-        let card = FlowContextCard(briefTitle: "New task", payload: ["task": brief])
+    // MARK: Chat handoff (the one path)
 
+    /// Stage a handoff: the picker sheet is the next thing the user sees.
+    private func presentHandoff(_ plan: FlowsHandoff) {
+        Haptics.tap()
+        handoff = plan
+    }
+
+    /// Best-fit bot for this handoff: the engine's hint (feed card `bot`)
+    /// wins, else the machine's default.
+    private func handoffDefaultBot(_ plan: FlowsHandoff) -> Bot? {
+        if let name = plan.suggestBot?.lowercased(),
+           let hit = store.allBots.first(where: { $0.name.lowercased() == name }) {
+            return hit
+        }
+        return defaultBot
+    }
+
+    /// The ONE handoff path, per the standing rule: NEW session (never a
+    /// resume), context card staged, ONE visible line auto-sent, and the bot
+    /// choice logged as a `bot_choice` history event for the engine's
+    /// per-kind learning. Machine still connecting: line + card stay staged,
+    /// one tap on Send finishes the handoff. `autoSend == false` stages the
+    /// draft for the user to finish (free-form asks) and logs nothing.
+    private func performHandoff(_ plan: FlowsHandoff, bot: Bot) {
+        store.openBotChat(bot, sessionID: nil, side: true, fresh: true)
+        openRoute(.side(bot, sessionID: nil, title: "New chat"))
+        let card = plan.card
+        let line = plan.line
+        let autoSend = plan.autoSend
+        let kind = plan.kind
         Task {
-            // New session - never a resume of an older thread.
-            store.openBotChat(bot, sessionID: nil, side: true, fresh: true)
-            openRoute(.side(bot, sessionID: nil, title: "New chat"))
             var sent = false
-            for _ in 0..<20 {
-                if let chat = store.chat, chat.bot.id == bot.id, chat.isSideChat,
-                   store.machine(bot.machineID)?.isConnected == true {
-                    chat.flowContext = card
-                    await chat.send(line)
-                    sent = true
-                    break
+            if autoSend {
+                for _ in 0..<20 {
+                    if let chat = store.chat, chat.bot.id == bot.id, chat.isSideChat,
+                       store.machine(bot.machineID)?.isConnected == true {
+                        chat.flowContext = card
+                        await chat.send(line)
+                        sent = true
+                        break
+                    }
+                    try? await Task.sleep(for: .milliseconds(250))
                 }
-                try? await Task.sleep(for: .milliseconds(250))
             }
             if !sent, let chat = store.chat, chat.bot.id == bot.id {
-                // Machine still connecting: leave the one-liner + card staged,
-                // one tap on Send finishes the handoff.
                 chat.flowContext = card
                 chat.draft = line
             }
-            creatingTask = false
+            if sent {
+                model.logBotChoice(kind: kind, botName: bot.name)
+            }
         }
     }
 
-    /// Password entry is a dedicated Hermes chat - the chat IS the editor. The
-    /// vault (`pdf-passwords` section) is Hermes's to read and write; if it is
-    /// unreachable it says so in chat, so the app keeps no error state here.
-    /// The handoff always starts a NEW session with the default bot and
-    /// auto-sends ONE visible line; the full instructions + context (flow,
-    /// document, sender, encrypted names, suggested name) travel as the handoff
-    /// card's hidden JSON - the same mechanism as the flow-editor brief - so the
-    /// user never sees the wall of text. `vaultBusyID` is the loading state and
-    /// the double-tap guard: one tap, one message.
+    /// The creation handoff: one visible line; the full brief (etiquette,
+    /// confirm-before-write, flow-update request, "Done editing" contract)
+    /// travels in the card's hidden payload.
+    private var newTaskPlan: FlowsHandoff {
+        FlowsHandoff(
+            title: "New task",
+            pickerTitle: "New task",
+            line: "Set up a new task with me.",
+            card: FlowContextCard(briefTitle: "New task", payload: ["task": creationBrief]),
+            kind: "compose",
+            suggestBot: nil)
+    }
+
+    private var creationBrief: String {
+        """
+        Create a new mail flow for me. A flow watches a mailbox, matches messages, and runs steps - ask what this one should watch and do, one question at a time; keep replies under 3 lines. Confirm the watch and reply mailboxes with me before writing anything. Apply the finished flow with a console flow-update request, confirm it in one line, and end with a line "Done editing" followed by the flow's final config as one line of JSON.
+        """
+    }
+
+    /// Feed card "Run now": hand the live moment to a bot in a NEW session.
+    /// One visible line; kind/sender/when ride hidden. Handled cards leave the
+    /// surface (the engine re-ranks the feed anyway).
+    private func runFeedCard(_ c: FlowsModel.FeedCard) {
+        handledFeedIDs.insert(c.id)
+        presentHandoff(FlowsHandoff(
+            title: c.title,
+            pickerTitle: "New chat",
+            line: "Handle this now: \(c.title) — ask one question only if the right action isn't obvious.",
+            card: FlowContextCard(briefTitle: c.title, payload: feedPayload(c)),
+            kind: c.kind,
+            suggestBot: c.bot))
+    }
+
+    /// Feed card "Keep": turn the repeated moment into a tracked task.
+    private func keepFeedCard(_ c: FlowsModel.FeedCard) {
+        handledFeedIDs.insert(c.id)
+        var payload = feedPayload(c)
+        payload["task"] = "Create a task that watches mail like the context below - propose the match and steps, one question at a time, then apply with a console flow-update request."
+        presentHandoff(FlowsHandoff(
+            title: "Keep: \(c.title)",
+            pickerTitle: "New chat",
+            line: "Keep this: make it a task that watches mail like \(c.title).",
+            card: FlowContextCard(briefTitle: "Keep · \(c.title)", payload: payload),
+            kind: "mail",
+            suggestBot: c.bot))
+    }
+
+    private func feedPayload(_ c: FlowsModel.FeedCard) -> [String: String] {
+        ["kind": c.kind, "sender": c.sender, "ts": c.ts ?? "", "source": "feed"]
+    }
+
+    /// Inbox suggestion -> tracked task, via the picker like every handoff.
+    private func trackSuggestion(_ s: FlowsModel.InboxSuggestion) {
+        presentHandoff(FlowsHandoff(
+            title: s.title,
+            pickerTitle: "New chat",
+            line: "Track this: \(s.title).",
+            card: FlowContextCard(briefTitle: "Track · \(s.title)", payload: ["task": s.prompt]),
+            kind: "mail",
+            suggestBot: nil))
+    }
+
+    /// Pending rule "Chat": tune the proposed task in a NEW session; the
+    /// engine's ready prompt rides hidden, the visible line stays human.
+    private func tuneHandoff(_ p: FlowsModel.PendingRule) {
+        presentHandoff(FlowsHandoff(
+            title: "Tune: \(p.name ?? p.slug)",
+            pickerTitle: "New chat",
+            line: "Tune the suggested task \"\(p.name ?? p.slug)\" with me.",
+            card: FlowContextCard(briefTitle: "Tune · \(p.name ?? p.slug)",
+                                  payload: ["task": p.prompt ?? "", "match": suggestedSubtitle(p)]),
+            kind: "edit",
+            suggestBot: nil))
+    }
+
+    /// Password entry: the chat IS the editor. The vault (`pdf-passwords`
+    /// section) is Hermes's to read and write; if it is unreachable it says so
+    /// in chat, so the app keeps no error state here. Same handoff path as
+    /// every action -- bot picker, NEW session, one visible line; the full
+    /// instructions + context (flow, document, sender, encrypted names,
+    /// suggested name) travel in the card's hidden JSON.
     private func enterPasswordWithHermes(_ c: FlowsModel.PendingCapture) {
-        guard let bot = defaultBot, vaultBusyID == nil else { return }
-        vaultBusyID = c.id
-        Haptics.tap()
-        let line = "Add a password for \(c.origSubject)."
         var payload: [String: String] = [
             "task": "Add a password to the vault (section pdf-passwords) for the document below; the password may already be in suggested_name. Otherwise ask me for it (one question at a time), save the entry, and confirm in one line. I may also ask about existing entries - answer from the vault, masked. If the vault is unreachable, say so in one line.",
             "document": c.origSubject,
@@ -1440,41 +1619,13 @@ struct FlowsView: View {
         if !c.origFrom.isEmpty { payload["from"] = c.origFrom }
         if !c.encNames.isEmpty { payload["encrypted"] = c.encNames.joined(separator: ", ") }
         if !c.secret.isEmpty { payload["suggested_name"] = c.secret }
-        let card = FlowContextCard(vaultTitle: "Password · \(c.origSubject)", payload: payload)
-
-        Task {
-            // New session, default bot - never a resume of an older thread.
-            store.openBotChat(bot, sessionID: nil, side: true, fresh: true)
-            openRoute(.side(bot, sessionID: nil, title: "New chat"))
-            var sent = false
-            for _ in 0..<20 {
-                if let chat = store.chat, chat.bot.id == bot.id, chat.isSideChat,
-                   store.machine(bot.machineID)?.isConnected == true {
-                    chat.flowContext = card
-                    await chat.send(line)
-                    sent = true
-                    break
-                }
-                try? await Task.sleep(for: .milliseconds(250))
-            }
-            if !sent, let chat = store.chat, chat.bot.id == bot.id {
-                // Machine still connecting: leave the one-liner + card staged,
-                // one tap on Send finishes the handoff.
-                chat.flowContext = card
-                chat.draft = line
-            }
-            vaultBusyID = nil
-        }
-    }
-
-    /// Shared chat handoff: open the bot's chat with `prompt` pre-filled in the
-    /// composer (same pattern as the Pulse hub handoff) - the user just sends it.
-    private func openChat(_ prompt: String, bot: Bot) {
-        store.openBotChat(bot)
-        if let c = store.chat, c.bot.id == bot.id {
-            c.draft += (c.draft.isEmpty ? "" : "\n") + prompt
-        }
-        openRoute(.bot(bot))
+        presentHandoff(FlowsHandoff(
+            title: "Password · \(c.origSubject)",
+            pickerTitle: "New chat",
+            line: "Add a password for \(c.origSubject).",
+            card: FlowContextCard(vaultTitle: "Password · \(c.origSubject)", payload: payload),
+            kind: "vault",
+            suggestBot: nil))
     }
 
     private func suggestedSubtitle(_ p: FlowsModel.PendingRule) -> String {
@@ -1889,14 +2040,19 @@ struct FlowsView: View {
     }
 
     /// The connect handoff: a dedicated Hermes chat that asks for this
-    /// deployment's gateway URL + API token (same pattern as the vault handoff);
-    /// the answer is pasted into the two fields above.
+    /// deployment's gateway URL + API token; the answer is pasted into the
+    /// fields above. Same handoff path -- bot picker, NEW session, the hunt
+    /// instructions ride the card's hidden payload.
     private func connectRecorderWithHermes() {
-        guard let bot = defaultBot else { return }
-        let prompt = """
-        Recorder setup: I want meeting transcripts in the app. Find the self-hosted Vexa gateway base URL and its API token on my machine (the deployment notes or `make token` output in the vexa checkout). Reply with just the URL and the token on two lines, so I can paste them into the recorder fields in Tasks > Meetings.
-        """
-        openChat(prompt, bot: bot)
+        presentHandoff(FlowsHandoff(
+            title: "Connect recorder",
+            pickerTitle: "New chat",
+            line: "Find my meeting-recorder gateway URL and token.",
+            card: FlowContextCard(briefTitle: "Recorder setup", payload: [
+                "task": "Recorder setup: I want meeting transcripts in the app. Find the self-hosted Vexa gateway base URL and its API token on my machine (the deployment notes or `make token` output in the vexa checkout). Reply with just the URL and the token on two lines, so I can paste them into the recorder fields in Tasks > Meetings.",
+            ]),
+            kind: "record",
+            suggestBot: nil))
     }
 
     private func requestButton(_ title: String, icon: String, tint: Color, key: String,
@@ -2109,6 +2265,12 @@ struct FlowDetailView: View {
         }
         .refreshable { await load() }
         .task { await load() }
+        .sheet(item: $handoff) { plan in
+            TaskTargetPicker(defaultBot: handoffDefaultBot(plan),
+                             context: plan.line, title: plan.pickerTitle) { bot in
+                performHandoff(plan, bot: bot)
+            }
+        }
         .overlay { if logLoading && log.isEmpty && (trace?.isEmpty ?? true) { ProgressView().tint(Theme.textSecondary) } }
     }
 
@@ -2127,30 +2289,82 @@ struct FlowDetailView: View {
     /// context card (name, step chips, mailboxes, state); the config JSON rides
     /// with the sent message, never in the visible prefill. Hermes applies the
     /// accepted changes itself by writing console flow-update requests.
+    /// Editing: same handoff path as creation -- bot picker, NEW session, one
+    /// visible line; the flow's live config rides the context card and the
+    /// editing etiquette rides its hidden `task` note.
+    @State private var handoff: FlowsHandoff?
+
+    private func presentHandoff(_ plan: FlowsHandoff) {
+        Haptics.tap()
+        handoff = plan
+    }
+
     private func editWithHermes() {
         guard let flow else { return }
-        let named = store.machines.compactMap { $0.bot(named: flow.bot ?? "") }.first
-        let signedIn = store.machines.first(where: { $0.isSignedIn })
-        guard let bot = named ?? model.machine?.pulseDefault ?? signedIn?.pulseDefault
-                          ?? signedIn?.bots.first ?? model.machine?.bots.first else { return }
-        var prompt = ""
+        let brief = """
+        Editing flow \(flow.name) (`\(flow.id)`) - tell me what to change. Its current config is in the flow config JSON below. Keep replies under 3 lines, focused only on editing this flow; propose the exact config change; ask me a follow-up only when truly ambiguous; confirm each applied change in one line. If the watch or reply mailbox is missing or unclear, confirm it with me before applying. Apply accepted changes with a console flow-update request (action "update", flow `\(flow.id)`). When finished, end with a line "Done editing" followed by the full final config as one line of JSON.
+        """
         if flow.lastRun == nil {
-            // First contact with a brand-new flow: two lines of what a flow is.
-            prompt += "Quick context: a task watches a mailbox, matches messages, and runs steps in order - this one is new, so we are shaping it together.\n"
+            presentHandoff(FlowsHandoff(
+                title: "Edit \(flow.name)",
+                pickerTitle: "Edit task",
+                line: "Tune \(flow.name) with me — it's new, so we shape it together.",
+                card: FlowContextCard(slug: flow.id, name: flow.name, steps: flow.steps,
+                                      stepsRaw: flow.stepsJSON, watch: flow.watch, reply: flow.reply,
+                                      enabled: model.effectiveEnabled(flow),
+                                      taskNote: "Quick context: a task watches a mailbox, matches messages, and runs steps in order - this one is new, so we are shaping it together.\n" + brief),
+                kind: "edit",
+                suggestBot: flow.bot))
+        } else {
+            presentHandoff(FlowsHandoff(
+                title: "Edit \(flow.name)",
+                pickerTitle: "Edit task",
+                line: "Tune \(flow.name) with me — tell me what to change.",
+                card: FlowContextCard(slug: flow.id, name: flow.name, steps: flow.steps,
+                                      stepsRaw: flow.stepsJSON, watch: flow.watch, reply: flow.reply,
+                                      enabled: model.effectiveEnabled(flow),
+                                      taskNote: brief),
+                kind: "edit",
+                suggestBot: flow.bot))
         }
-        prompt += "Editing flow \(flow.name) (`\(flow.id)`) - tell me what to change. Its current config is in the flow config JSON below. Keep replies under 3 lines, focused only on editing this flow; propose the exact config change; ask me a follow-up only when truly ambiguous; confirm each applied change in one line. If the watch or reply mailbox is missing or unclear, confirm it with me before applying. Apply accepted changes with a console flow-update request (action \"update\", flow `\(flow.id)`). When finished, end with a line \"Done editing\" followed by the full final config as one line of JSON."
-        store.openBotChat(bot)
-        if let c = store.chat, c.bot.id == bot.id {
-            c.draft += (c.draft.isEmpty ? "" : "\n") + prompt
-            c.flowContext = FlowContextCard(slug: flow.id,
-                                            name: flow.name,
-                                            steps: flow.steps,
-                                            stepsRaw: flow.stepsJSON,
-                                            watch: flow.watch,
-                                            reply: flow.reply,
-                                            enabled: model.effectiveEnabled(flow))
+    }
+
+    /// Best-fit bot for the edit: the flow's own bot, then the defaults.
+    private func handoffDefaultBot(_ plan: FlowsHandoff) -> Bot? {
+        if let name = plan.suggestBot?.lowercased() {
+            let named = store.machines.compactMap { $0.bot(named: name) }.first
+            if let named { return named }
         }
-        openRoute(.bot(bot))
+        let signedIn = store.machines.first(where: { $0.isSignedIn })
+        return model.machine?.pulseDefault ?? signedIn?.pulseDefault
+            ?? signedIn?.bots.first ?? model.machine?.bots.first
+    }
+
+    private func performHandoff(_ plan: FlowsHandoff, bot: Bot) {
+        store.openBotChat(bot, sessionID: nil, side: true, fresh: true)
+        openRoute(.side(bot, sessionID: nil, title: "New chat"))
+        let card = plan.card
+        let line = plan.line
+        Task {
+            var sent = false
+            for _ in 0..<20 {
+                if let chat = store.chat, chat.bot.id == bot.id, chat.isSideChat,
+                   store.machine(bot.machineID)?.isConnected == true {
+                    chat.flowContext = card
+                    await chat.send(line)
+                    sent = true
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            if !sent, let chat = store.chat, chat.bot.id == bot.id {
+                chat.flowContext = card
+                chat.draft = line
+            }
+            if sent {
+                model.logBotChoice(kind: "edit", botName: bot.name)
+            }
+        }
     }
 
     private func enabledBinding(_ flow: FlowsModel.Flow) -> Binding<Bool> {
@@ -2569,20 +2783,257 @@ private struct ActionDetailView: View {
     }
 }
 
-/// Pick which bot runs a new task (the New task handoff's bot choice). The
-/// machine's default bot is marked suggested; the handoff itself starts a new
-/// session with the picked bot, per the standing rule.
+/// A staged chat handoff (Tasks -> Hermes): the ONE visible line, the hidden
+/// context card, the action kind used for the `bot_choice` learning event, and
+/// the engine's bot hint. The picker sheet is the last gate; sending always
+/// starts a NEW chat session.
+struct FlowsHandoff: Identifiable {
+    let id = UUID()
+    var title: String
+    /// The picker sheet's navigation title ("New task" / "New chat").
+    var pickerTitle: String
+    var line: String
+    var card: FlowContextCard?
+    var kind: String
+    var suggestBot: String?
+    var autoSend: Bool = true
+}
+
+/// Task state, one dot: quiet gray when off, breathing accent while listening,
+/// green ran clean, amber needs-you.
+enum FlowRunState {
+    case idle, listening, ran, needsYou
+}
+
+/// The state dot with a breathing halo while the task is listening.
+private struct FlowStateDot: View {
+    let state: FlowRunState
+    @State private var breath = false
+
+    var body: some View {
+        Circle().fill(color).frame(width: 8, height: 8)
+            .overlay(
+                Circle().stroke(color, lineWidth: 1.5)
+                    .scaleEffect(breath ? 2.1 : 1.3)
+                    .opacity(state == .listening ? (breath ? 0.05 : 0.55) : 0)
+            )
+            .onAppear {
+                guard state == .listening else { return }
+                withAnimation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true)) { breath = true }
+            }
+    }
+
+    private var color: Color {
+        switch state {
+        case .idle: return Theme.textTertiary.opacity(0.55)
+        case .listening: return Color.accentColor
+        case .ran: return Theme.success
+        case .needsYou: return Theme.warning
+        }
+    }
+}
+
+/// Seven days of runs as beads, one column per day; tap a day with runs and
+/// the newest one-line result expands under the strip. Shapes, not log lines.
+private struct FlowBeads: View {
+    let runs: [FlowsModel.RunLine] // newest first
+    @State private var picked: Date?
+    private let cal = Calendar.current
+
+    private var days: [Date] {
+        let today = cal.startOfDay(for: Date())
+        return (0..<7).reversed().compactMap { cal.date(byAdding: .day, value: -$0, to: today) }
+    }
+
+    private func runsOn(_ day: Date) -> [FlowsModel.RunLine] {
+        runs.filter { r in
+            guard let t = FlowsModel.date(r.ts) else { return false }
+            return cal.isDate(t, inSameDayAs: day)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 0) {
+                ForEach(days, id: \.self) { day in
+                    let dayRuns = runsOn(day)
+                    VStack(spacing: 2) {
+                        Text(day, format: .dateTime.weekday(.narrow))
+                            .font(.system(size: 8))
+                            .foregroundStyle(cal.isDateInToday(day) ? Theme.textSecondary : Theme.textTertiary.opacity(0.7))
+                        HStack(spacing: 2) {
+                            ForEach(dayRuns.prefix(3)) { r in
+                                Circle()
+                                    .fill(r.outcome.contains("error") ? Theme.warning : Theme.success)
+                                    .frame(width: 5, height: 5)
+                            }
+                            if dayRuns.count > 3 {
+                                Text("+\(dayRuns.count - 3)")
+                                    .font(.system(size: 7)).foregroundStyle(Theme.textTertiary)
+                            }
+                        }
+                        .frame(height: 7)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        guard !dayRuns.isEmpty else { return }
+                        picked = picked == day ? nil : day
+                    }
+                }
+            }
+            if let day = picked, let newest = runsOn(day).first {
+                Text(beadLine(newest))
+                    .font(.caption2).foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(runs.isEmpty ? "No runs yet" : "\(runs.count) runs in the last weeks")
+    }
+
+    private func beadLine(_ r: FlowsModel.RunLine) -> String {
+        var parts: [String] = []
+        if let d = FlowsModel.date(r.ts) {
+            parts.append(d.formatted(.dateTime.weekday(.abbreviated).hour().minute()))
+        }
+        if !r.outcome.isEmpty { parts.append(r.outcome) }
+        if let det = r.detail, !det.isEmpty {
+            parts.append(det)
+        } else if let first = r.actions.first, !first.isEmpty {
+            parts.append(first)
+        }
+        return parts.isEmpty ? "ran" : parts.joined(separator: " · ")
+    }
+}
+
+/// The week volume as a ring + number: "47 matched this week" is a number
+/// with a ring, not rows.
+private struct WeekRing: View {
+    let count: Int
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(Theme.textTertiary.opacity(0.25), style: StrokeStyle(lineWidth: 5))
+            Circle()
+                .trim(from: 0, to: count == 0 ? 0 : min(1, Double(count) / 40))
+                .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            Text("\(count)")
+                .font(.footnote.weight(.semibold)).monospacedDigit()
+                .foregroundStyle(Theme.textPrimary)
+        }
+        .frame(width: 44, height: 44)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(count) runs this week")
+    }
+}
+
+/// One learned-feed card. Title <= a line, evidence <= a line; the facets
+/// (sender, when) expand in place on tap. Run now / Keep, then it's gone.
+private struct FeedCardRow: View {
+    let card: FlowsModel.FeedCard
+    let expanded: Bool
+    let onToggle: () -> Void
+    let onRun: () -> Void
+    let onKeep: () -> Void
+
+    private var icon: String {
+        switch card.kind {
+        case "meeting": return "calendar"
+        case "record": return "mic"
+        case "reminder": return "bell"
+        default: return "envelope"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button(action: onToggle) {
+                HStack(spacing: 12) {
+                    Image(systemName: icon)
+                        .font(.body).foregroundStyle(Color.accentColor)
+                        .frame(width: 28, height: 28)
+                        .background(Color.accentColor.opacity(0.13),
+                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(card.title)
+                            .font(.body.weight(.semibold)).foregroundStyle(Theme.textPrimary)
+                            .lineLimit(2)
+                        if !card.evidence.isEmpty {
+                            Text(card.evidence)
+                                .font(.caption).foregroundStyle(Theme.textSecondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 8)
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        .font(.caption2).foregroundStyle(Theme.textTertiary)
+                }
+            }
+            .buttonStyle(.plain)
+            if expanded {
+                VStack(alignment: .leading, spacing: 3) {
+                    if !card.sender.isEmpty {
+                        Label("from \(card.sender)", systemImage: "person.crop.circle")
+                            .font(.caption2).foregroundStyle(Theme.textTertiary)
+                    }
+                    if let d = FlowsModel.date(card.ts) {
+                        Label(d.formatted(.dateTime.day().month(.abbreviated).hour().minute()),
+                              systemImage: "clock")
+                            .font(.caption2).foregroundStyle(Theme.textTertiary)
+                    }
+                }
+            }
+            HStack(spacing: 10) {
+                handoffCapsule("Run now", icon: "paper.plane.fill", prominent: true, action: onRun)
+                handoffCapsule("Keep", icon: "folder.badge.plus", prominent: false, action: onKeep)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+/// The shared handoff capsule (Run now / Keep / Chat / Enter password):
+/// one voice for every chat-handoff affordance on the Tasks tab.
+func handoffCapsule(_ title: String, icon: String, prominent: Bool,
+                    action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+        Label(title, systemImage: icon)
+            .font(.footnote.weight(.medium))
+            .padding(.horizontal, 12).padding(.vertical, 7)
+            .background(prominent ? Color.accentColor.opacity(0.16) : Theme.textTertiary.opacity(0.13),
+                        in: Capsule())
+            .foregroundStyle(prominent ? Color.accentColor : Theme.textSecondary)
+    }
+    .buttonStyle(.plain)
+}
+
+/// Pick which bot runs a handoff (the standing rule: best-fit bot suggested,
+/// user-changeable, and the handoff itself always starts a new session).
 private struct TaskTargetPicker: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let defaultBot: Bot?
+    /// The prefilled first message, shown above the list so the choice is
+    /// made with the message in view.
+    var context: String? = nil
+    var title: String = "New task"
     let onPick: (Bot) -> Void
 
     var body: some View {
         NavigationStack {
             List {
+                if let context, !context.isEmpty {
+                    Section {
+                        Text(context).font(.footnote).foregroundStyle(Theme.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } header: {
+                        Text("First message")
+                    }
+                }
                 ForEach(store.machines.filter(\.isShownConnected)) { m in
-                    Section(store.machines.count > 1 ? m.label : "New task with") {
+                    Section(store.machines.count > 1 ? m.label : title) {
                         ForEach(m.bots) { b in
                             Button {
                                 dismiss()
@@ -2613,7 +3064,7 @@ private struct TaskTargetPicker: View {
             }
             .scrollContentBackground(.hidden)
             .background(Theme.background)
-            .navigationTitle("New task")
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .workspaceBar()
             .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() } } }

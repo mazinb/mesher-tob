@@ -616,9 +616,11 @@ struct FlowContextCard: Hashable {
     /// Vault brief (kind == .vault): instructions + flow/document/sender/
     /// encrypted-filename/suggested-name. Never rendered - it rides the message.
     var vault: [String: String] = [:]
+    /// Free-text note riding a flow card (the editing brief) -- hidden payload.
+    var taskNote: String? = nil
 
     init(slug: String, name: String, steps: [String], stepsRaw: String = "[]",
-         watch: String?, reply: String?, enabled: Bool) {
+         watch: String?, reply: String?, enabled: Bool, taskNote: String? = nil) {
         kind = .flow
         self.slug = slug
         self.name = name
@@ -627,6 +629,7 @@ struct FlowContextCard: Hashable {
         self.watch = watch
         self.reply = reply
         self.enabled = enabled
+        self.taskNote = taskNote
     }
 
     /// The vault handoff card: `title` is the one human line the chip shows;
@@ -668,6 +671,7 @@ struct FlowContextCard: Hashable {
         case .flow:
             var d: [String: Any] = ["watch_mailbox": watch ?? "", "reply_mailbox": reply ?? ""]
             if let raw = try? JSONSerialization.jsonObject(with: Data(stepsRaw.utf8)) { d["steps"] = raw }
+            if let taskNote, !taskNote.isEmpty { d["task"] = taskNote }
             doc = d
         case .vault, .brief:
             doc = Dictionary(uniqueKeysWithValues: vault.map { ($0.key, $0.value) })
