@@ -809,12 +809,16 @@ struct FlowDetailView: View {
     @State private var expandedRun: String?
     @State private var log: [FlowsModel.RunLine] = []
     @State private var logLoading = false
+    @State private var busyAction: String?
+    @State private var timedOutAction: String?
+    @State private var actionNote: String?
 
     private var flow: FlowsModel.Flow? { model.flows.first(where: { $0.id == flowID }) }
 
     var body: some View {
         List {
             if let flow {
+                actionSection
                 Section("Last run") {
                     if let r = flow.lastRun {
                         LabeledContent("Status", value: r.status ?? "unknown")
@@ -881,6 +885,86 @@ struct FlowDetailView: View {
         if trace?.isEmpty ?? true {
             log = await model.runLog(flowID: flowID, flowName: flow?.name)
         }
+    }
+
+    // MARK: Test / Re-run (flows-polish S3)
+
+    /// Compact one-shot actions: Test = dry-run (nothing saved, nothing sent),
+    /// Re-run = execute for real. Both drop a request into `console/requests/`;
+    /// the spinner turns until the flow's trace shows the new run, with a
+    /// timeout dot when the engine hasn't picked the request up.
+    private var actionSection: some View {
+        Section {
+            HStack(spacing: 10) {
+                actionButton("Test", icon: "wand.and.stars", key: "test", tint: Color.accentColor) {
+                    ["action": "test", "flow": flowID]
+                }
+                actionButton("Re-run", icon: "arrow.clockwise", key: "rerun", tint: Theme.success) {
+                    ["action": "rerun", "flow": flowID, "force": true]
+                }
+            }
+            if timedOutAction != nil {
+                StatusDot(label: "Timed out waiting for the engine", color: Theme.danger, inline: true)
+            }
+            if let actionNote {
+                Text(actionNote).font(.caption).foregroundStyle(Theme.textSecondary)
+            }
+        } header: {
+            Text("Try it")
+        } footer: {
+            Text("Test dry-runs this rule on its most recent matching mail: nothing is saved or sent. Re-run executes it for real on that mail.")
+        }
+    }
+
+    private func actionButton(_ title: String, icon: String, key: String, tint: Color,
+                              payload: @escaping () -> [String: Any]) -> some View {
+        Button {
+            guard busyAction == nil else { return }
+            Haptics.tap()
+            busyAction = key
+            timedOutAction = nil
+            actionNote = nil
+            Task { await runAction(key, payload()) }
+        } label: {
+            HStack(spacing: 5) {
+                if busyAction == key {
+                    ProgressView().tint(tint)
+                } else if timedOutAction == key {
+                    Image(systemName: "exclamationmark.circle")
+                } else {
+                    Image(systemName: icon)
+                }
+                Text(title)
+            }
+            .font(.footnote.weight(.semibold)).foregroundStyle(tint)
+            .frame(maxWidth: .infinity).padding(.vertical, 7)
+            .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(busyAction != nil)
+    }
+
+    private func runAction(_ key: String, _ payload: [String: Any]) async {
+        let before = trace?.first?.id
+        guard await model.send(payload) else {
+            busyAction = nil
+            return
+        }
+        // the engine applies requests on its next cycle: poll the stored trace
+        // until this run shows up, then refresh the whole view around it
+        for _ in 0..<30 {
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
+            let fresh = await model.loadTrace(flowID: flowID)
+            if let fresh, !fresh.isEmpty, fresh.first?.id != before {
+                trace = fresh
+                expandedRun = fresh.first?.id
+                busyAction = nil
+                return
+            }
+        }
+        busyAction = nil
+        timedOutAction = key
+        actionNote = "No new trace entry yet - the engine applies requests on its next cycle. Pull to refresh."
     }
 }
 
