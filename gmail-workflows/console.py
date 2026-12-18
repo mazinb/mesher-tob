@@ -127,6 +127,22 @@ def apply_request(req, flows_path=None, pending_path=None):
         hit["enabled"] = bool(req.get("enabled", True))
         _save_flows_doc(doc, flows_path)
         return True, "flow %s set enabled=%s" % (fid, hit["enabled"])
+    if action == "update":
+        fid = str(req.get("flow") or "")
+        patch = req.get("patch")
+        if not isinstance(patch, dict) or not patch:
+            return False, "update: missing patch dict"
+        doc = _load_flows_doc(flows_path)
+        hit = None
+        for fl in doc.get("flows", []):
+            if fl.get("id") == fid:
+                hit = fl
+                break
+        if hit is None:
+            return False, "update: no flow %r" % fid
+        hit.update(patch)
+        _save_flows_doc(doc, flows_path)
+        return True, "flow %s updated: %s" % (fid, ", ".join(sorted(patch)))
     if action in ("approve", "reject"):
         slug = str(req.get("slug") or "")
         pending = rules_email.load_pending(pending_path)
