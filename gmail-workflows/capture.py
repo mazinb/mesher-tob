@@ -43,6 +43,7 @@ import tempfile
 from datetime import datetime, timezone
 
 import attach
+import settings
 import author
 import companion
 import engine
@@ -123,7 +124,12 @@ def load_pending(path=None):
             doc = json.load(f)
     except FileNotFoundError:
         doc = {}
-    return {"pending": doc.setdefault("pending", {})}
+    state = {"pending": doc.setdefault("pending", {})}
+    # non-pending bookkeeping (resume_scan stamp) survives the round-trip
+    for key, value in doc.items():
+        if key != "pending":
+            state[key] = value
+    return state
 
 
 def save_pending(state, path=None):
@@ -136,10 +142,8 @@ def save_pending(state, path=None):
 
 
 def _secrets_mtime():
-    try:
-        return os.path.getmtime(attach.SECRETS_FILE)
-    except OSError:
-        return 0.0
+    """Newest change across vault + legacy secret stores (see attach.secrets_mtime)."""
+    return attach.secrets_mtime()
 
 
 # ------------------------------------------------------------------ naming
@@ -863,10 +867,46 @@ def _password_reply(item, seen, seen_state, seen_path, pending, pending_path,
         save_seen(seen_state, seen_path)
 
 
+def _resume_scan_state(pending):
+    return pending.setdefault("resume_scan", {"last_at": "", "last_mtime": 0.0})
+
+
+def _resume_scan_due(pending):
+    """True when the resume sweep may run: interval elapsed, first run, or a
+    secret store changed since the last scan (new password -> apply now, the
+    interval only bounds idle re-checks)."""
+    state = _resume_scan_state(pending)
+    mtime = _secrets_mtime()
+    if not state.get("last_at") or mtime > float(state.get("last_mtime") or 0):
+        return True
+    interval = settings.resume_scan_seconds()
+    try:
+        last = datetime.fromisoformat(str(state["last_at"]))
+        age = datetime.now(timezone.utc) - last
+    except ValueError:
+        return True
+    return age.total_seconds() >= interval
+
+
+def _resume_scan_stamp(pending, pending_path):
+    state = _resume_scan_state(pending)
+    state["last_at"] = now()
+    state["last_mtime"] = _secrets_mtime()
+    save_pending(pending, pending_path)
+
+
 def _auto_resume_pending(pending, pending_path, rules_pending_path, seen_path,
                          flows_path, dry_run, records):
-    """If a secret for a pending capture was saved via chat/CLI, unlock & finish it."""
+    """If a secret for a pending capture was saved via chat/CLI/vault, unlock
+    and finish it -- silently, no reply, no second push (Mazin's rule: a saved
+    password applies itself to every waiting mail).
+
+    Throttled by settings resume_scan_seconds (default 1h) except when a
+    secret store changed since the last scan, which triggers an immediate pass.
+    """
     if dry_run or not pending["pending"]:
+        return
+    if not _resume_scan_due(pending):
         return
     have = set(attach.secret_names())
     mtime = _secrets_mtime()
@@ -874,7 +914,7 @@ def _auto_resume_pending(pending, pending_path, rules_pending_path, seen_path,
         secret = entry.get("secret")
         if not secret or secret not in have:
             continue
-        # Don't re-try a wrong password until secrets.json was actually updated
+        # Don't re-try a wrong password until a secret store was actually updated
         if entry.get("reason") == "wrong_password" and mtime <= float(entry.get("last_tried_secrets_mtime") or 0):
             continue
         res = complete_pending(
@@ -895,6 +935,10 @@ def _auto_resume_pending(pending, pending_path, rules_pending_path, seen_path,
             **({"flow": res["flow"]} if "flow" in res else {}),
             **({"error": res["detail"]} if not res["ok"] else {}),
         })
+    # every due pass stamps, candidate or not: a store change with no match is
+    # consumed here, and idle scans stay bounded by the interval
+    pending = load_pending(pending_path)  # complete_pending rewrote the doc
+    _resume_scan_stamp(pending, pending_path)
 
 
 # -------------------------------------------------------------------- poll

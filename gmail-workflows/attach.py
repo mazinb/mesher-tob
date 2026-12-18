@@ -128,6 +128,23 @@ def secret_value(name):
     return dec_value(load_key(), row)
 
 
+def secrets_mtime():
+    """Newest change across both secret stores (vault enc file, legacy json).
+
+    0.0 when neither exists. The resume sweep compares this against a pending
+    entry's last-tried stamp, so a vault-only save (the normal chat path)
+    registers exactly like a legacy secrets.json write.
+    """
+    newest = 0.0
+    for path in (SECRETS_FILE,
+                 os.path.join(vault_store.vault_dir(), "vault.json.enc")):
+        try:
+            newest = max(newest, os.path.getmtime(path))
+        except OSError:
+            pass
+    return newest
+
+
 def secret_names(store_path=None):
     """Names only, never values (vault section + legacy store union)."""
     names = set()

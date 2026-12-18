@@ -392,3 +392,101 @@ def test_dry_run_sends_and_writes_nothing(env, monkeypatch):
     assert rules_email.load_pending(env["rules_pending"])["pending"] == {}
     # a real pass afterwards still does the full cycle
     assert [r["action"] for r in cap_poll(env)] == ["offered"]
+
+
+# ------------------------- auto-resume sweep: silent apply + scan interval
+
+def _pending_entry(mid, secret, reason="missing_secret", mtime=0.0):
+    return {
+        "id": mid, "status": "needs_password", "reason": reason,
+        "secret": secret, "flow_id": None,
+        "orig_from": "SBI <noreply@sbi.co.in>",
+        "orig_subject": "January statement",
+        "subject": "Fwd: January statement",
+        "from": SENDER, "enc_names": [], "att_names": [],
+        "asked_at": capture.now(), "last_tried_secrets_mtime": mtime,
+    }
+
+
+def _seed_pending(env, entries):
+    # keep any resume_scan stamp already on disk (production: same file)
+    doc = capture.load_pending(env["capture_pending"])
+    doc["pending"] = entries
+    with open(env["capture_pending"], "w") as f:
+        json.dump(doc, f)
+    return doc
+
+
+def _no_attachments(monkeypatch):
+    monkeypatch.setattr(companion, "read_one", lambda mid: {"id": mid,
+                                                            "attachments": []})
+
+
+def test_saved_secret_applies_silently_then_interval_throttles(env, monkeypatch):
+    attach.secret_set("sbi", "pw123")
+    _seed_pending(env, {"m1": _pending_entry("m1", "sbi")})
+    _no_attachments(monkeypatch)
+    records = []
+    capture._auto_resume_pending(capture.load_pending(env["capture_pending"]),
+                                 env["capture_pending"], env["rules_pending"],
+                                 env["capture_seen"], None, False, records)
+    # unlocked & finished with zero password-asks: silent by design (the only
+    # reply is the mandatory make-this-a-rule offer, per the capture loop rule)
+    assert [r["action"] for r in records] == ["pw-applied"]
+    assert capture.load_pending(env["capture_pending"])["pending"] == {}
+    assert len(env["replies"]) == 1 and "Make this a rule?" in env["replies"][0][1]
+    doc = capture.load_pending(env["capture_pending"])
+    stamp = doc["resume_scan"]
+    assert stamp["last_at"] and stamp["last_mtime"] >= attach.secrets_mtime() - 1
+
+    # inside the interval, unchanged stores -> no second pass
+    _seed_pending(env, {"m2": _pending_entry("m2", "sbi")})
+    records2 = []
+    capture._auto_resume_pending(capture.load_pending(env["capture_pending"]),
+                                 env["capture_pending"], env["rules_pending"],
+                                 env["capture_seen"], None, False, records2)
+    assert records2 == []
+
+    # interval elapsed (set to 0) -> scan runs again
+    monkeypatch.setattr(capture.settings, "resume_scan_seconds",
+                        lambda path=None: 0.0)
+    records3 = []
+    capture._auto_resume_pending(capture.load_pending(env["capture_pending"]),
+                                 env["capture_pending"], env["rules_pending"],
+                                 env["capture_seen"], None, False, records3)
+    assert [r["action"] for r in records3] == ["pw-applied"]
+
+
+def test_vault_only_save_wakes_a_wrong_password_entry(env, monkeypatch):
+    # legacy store stamped at ask time; the fix lands in the VAULT only
+    attach.secret_set("sbi", "old")
+    stale = attach.secrets_mtime()  # legacy json only so far
+    entry = _pending_entry("m1", "sbi", reason="wrong_password", mtime=stale)
+    _seed_pending(env, {"m1": entry})
+    _no_attachments(monkeypatch)
+
+    import vault_store
+    vault_store.PdfVault().put("sbi", "new")  # vault mtime > legacy stamp
+
+    records = []
+    capture._auto_resume_pending(capture.load_pending(env["capture_pending"]),
+                                 env["capture_pending"], env["rules_pending"],
+                                 env["capture_seen"], None, False, records)
+    assert [r["action"] for r in records] == ["pw-applied"]
+    assert attach.secret_value("sbi") == "new"  # vault wins over legacy
+
+
+def test_wrong_password_not_retried_without_store_change(env, monkeypatch):
+    attach.secret_set("sbi", "pw")
+    mtime = attach.secrets_mtime()
+    _seed_pending(env, {"m1": _pending_entry("m1", "sbi",
+                                             reason="wrong_password",
+                                             mtime=mtime + 60)})
+    _no_attachments(monkeypatch)
+    records = []
+    capture._auto_resume_pending(capture.load_pending(env["capture_pending"]),
+                                 env["capture_pending"], env["rules_pending"],
+                                 env["capture_seen"], None, False, records)
+    assert records == []  # nothing changed since the last failed try
+    # ...but the idle scan is stamped so the interval still bounds it
+    assert capture.load_pending(env["capture_pending"])["resume_scan"]["last_at"]
