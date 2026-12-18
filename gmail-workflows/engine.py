@@ -245,7 +245,7 @@ def step_unlock(flow, step, ctx):
     res = attach.unlock_payload(
         {"message_id": ctx["msg_id"], "rule": flow["name"],
          "attachments": ctx["attachments"]},
-        secret_name_override=step["secret"])
+        secret_name_override=step["secret"], dry=ctx.get("dry"))
     bad = [r for r in res["results"] if r.get("status") == "error"]
     return {"status": "error" if bad else "ok", "detail": res["results"]}
 
@@ -270,6 +270,16 @@ def step_save(flow, step, ctx):
     if not os.path.realpath(out_dir).startswith(root + os.sep) \
             and os.path.realpath(out_dir) != root:
         return {"status": "error", "detail": "save dir escapes results/"}
+    if ctx.get("dry"):
+        # dry-run: resolve the exact target paths, touch nothing
+        would = []
+        for att in ctx["attachments"]:
+            name = att.get("name") or "attachment"
+            would.append(os.path.join(
+                rel, "%s-%s" % (_safe_slug(ctx["msg_id"]), _safe_slug(name))))
+        if not would:
+            return {"status": "skipped", "detail": "no attachments (dry-run)"}
+        return {"status": "ok", "files": would, "note": "dry-run: not written"}
     os.makedirs(out_dir, exist_ok=True)
     saved = []
     for att in ctx["attachments"]:
@@ -286,6 +296,9 @@ def step_notify(flow, step, ctx):
     text = str(step["text"]).format(
         name=flow["name"], id=flow["id"], subject=ctx["msg"].get("subject") or "",
         **{"from": ctx["msg"].get("from") or ""})
+    if ctx.get("dry"):
+        return {"status": "ok", "notified": text,
+                "detail": "dry-run: notification not recorded"}
     rec = {"ts": now(), "run": _safe_slug(ctx["key"]), "flow": flow["id"], "text": text}
     os.makedirs(os.path.dirname(NOTIFY_LOG), exist_ok=True)
     with open(NOTIFY_LOG, "a") as f:
@@ -294,7 +307,6 @@ def step_notify(flow, step, ctx):
 
 
 def step_bot(flow, step, ctx):
-    os.makedirs(BOT_QUEUE_DIR, exist_ok=True)
     payload = {
         "run": ctx["key"],
         "flow": flow["id"],
@@ -306,6 +318,10 @@ def step_bot(flow, step, ctx):
     }
     # deterministic path keyed by run: a redo overwrites, never duplicates
     path = os.path.join(BOT_QUEUE_DIR, _safe_slug(ctx["key"]) + ".json")
+    if ctx.get("dry"):
+        return {"status": "ok", "payload": os.path.relpath(path, DATA_DIR),
+                "detail": "dry-run: not enqueued"}
+    os.makedirs(BOT_QUEUE_DIR, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=BOT_QUEUE_DIR, suffix=".tmp")
     with os.fdopen(fd, "w") as f:
         json.dump(payload, f, indent=1, sort_keys=True)
@@ -319,7 +335,8 @@ HANDLERS = {"attachment": step_attachment, "unlock": step_unlock, "save": step_s
 
 # ------------------------------------------------------------------- runner
 
-def run_flow(flow, msg, atts, engine_state, state_path=ENGINE_STATE):
+def run_flow(flow, msg, atts, engine_state, state_path=ENGINE_STATE,
+             dry_run=False):
     """Run the flow's steps for one message, resuming past completed steps.
 
     Returns (actions, status, steps): actions is one human string per step
@@ -327,10 +344,14 @@ def run_flow(flow, msg, atts, engine_state, state_path=ENGINE_STATE):
     the structured per-step outcome trail for console traces -- one record per
     step attempt: {step, i, status: ok|skipped|error, note} with no secrets
     and no attachment contents (names/counts only).
+
+    dry_run=True executes every step in memory only (clean-room: prior run
+    state is ignored, no engine-state/seen write, no results/ save, no
+    notification record, no bot queue file) for console per-rule Test.
     """
     key = run_key(flow["id"], str(msg.get("id") or ""))
     run = engine_state["runs"].get(key)
-    if run and run.get("status") == "done":
+    if not dry_run and run and run.get("status") == "done":
         return [], "already-done", []
 
     def _note(res):
@@ -341,8 +362,8 @@ def run_flow(flow, msg, atts, engine_state, state_path=ENGINE_STATE):
         return str(d)[:120]
 
     ctx = {"key": key, "msg_id": str(msg.get("id")), "msg": msg,
-           "attachments": atts or [], "saved": []}
-    done = set((run or {}).get("steps_done", []))
+           "attachments": atts or [], "saved": [], "dry": dry_run}
+    done = set() if dry_run else set((run or {}).get("steps_done", []))
     actions, step_recs, error = [], [], None
     for i, step in enumerate(flow["steps"]):
         if i in done:
@@ -366,20 +387,24 @@ def run_flow(flow, msg, atts, engine_state, state_path=ENGINE_STATE):
                           "status": res.get("status", "ok"), "note": _note(res)})
         if step["type"] == "save":
             ctx["saved"] = res.get("files") or []
-        # record BEFORE the next step: crash-safe resume point
-        run = engine_state["runs"].setdefault(key, {"steps_done": [], "flow": flow["id"]})
-        run.setdefault("steps_done", []).append(i)
-        run["updated"] = now()
-        save_engine_state(engine_state, state_path)
+        # record BEFORE the next step: crash-safe resume point (never in dry-run)
+        if not dry_run:
+            run = engine_state["runs"].setdefault(
+                key, {"steps_done": [], "flow": flow["id"]})
+            run.setdefault("steps_done", []).append(i)
+            run["updated"] = now()
+            save_engine_state(engine_state, state_path)
         if res.get("status") == "error":
             error = "step%d %s" % (i, step["type"])
             break
 
     if error is None:
-        run = engine_state["runs"].setdefault(key, {"steps_done": [], "flow": flow["id"]})
-        run["status"] = "done"
-        run["updated"] = now()
-        save_engine_state(engine_state, state_path)
+        if not dry_run:
+            run = engine_state["runs"].setdefault(
+                key, {"steps_done": [], "flow": flow["id"]})
+            run["status"] = "done"
+            run["updated"] = now()
+            save_engine_state(engine_state, state_path)
         return actions, "done", step_recs
     return actions, "error", step_recs
 

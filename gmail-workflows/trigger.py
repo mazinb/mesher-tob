@@ -132,9 +132,9 @@ def scan(snapshot, reads, flows, state, engine_state, pdoc=None, run=True,
 
 def _trace_runs(runs):
     """Per-run trail for the runlog detail (console traces read this back)."""
-    return [{"flow_id": r.get("flow_id"), "sender": r.get("sender"),
-             "subject": r.get("subject"), "status": r.get("status"),
-             "steps": r.get("steps") or []} for r in runs]
+    return [{"flow_id": r.get("flow_id"), "message_id": r.get("message_id"),
+             "sender": r.get("sender"), "subject": r.get("subject"),
+             "status": r.get("status"), "steps": r.get("steps") or []} for r in runs]
 
 
 def main():

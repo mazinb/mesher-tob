@@ -138,7 +138,9 @@ def qpdf_decrypt(src, dst, password):
         raise RuntimeError(msg[:200])
 
 
-def unlock_payload(payload, secret_name_override=None):
+def unlock_payload(payload, secret_name_override=None, dry=False):
+    """Unlock payload attachments; dry=True decrypts to a temp dir and
+    persists nothing (no results/<mid>/ files, no derived.json update)."""
     mid = str(payload.get("message_id") or "")
     if not mid:
         raise SystemExit("payload needs message_id")
@@ -161,8 +163,11 @@ def unlock_payload(payload, secret_name_override=None):
             results.append({"attachment": name, "status": "already-unlocked", "file": d["file"], "sha256": d["sha256"]})
             continue
         data = attachment_bytes(att)
-        out_dir = os.path.join(RESULTS_DIR, mid)
-        os.makedirs(out_dir, exist_ok=True)
+        if dry:
+            out_dir = tempfile.mkdtemp(prefix="wf-dry-unlock-")
+        else:
+            out_dir = os.path.join(RESULTS_DIR, mid)
+            os.makedirs(out_dir, exist_ok=True)
         src = os.path.join(out_dir, "in.pdf")
         dst = os.path.join(out_dir, (name[:-4] or "attachment") + "-unlocked.pdf")
         with open(src, "wb") as f:
@@ -186,9 +191,10 @@ def unlock_payload(payload, secret_name_override=None):
         size = len(out)
         rec = {"file": os.path.relpath(dst, DATA_DIR), "sha256": sha, "size": size,
                "kind": "pdf_unlocked", "secret": secret_name, "at": now()}
-        derived["derived"][dkey] = rec
+        if not dry:
+            derived["derived"][dkey] = rec
         results.append(dict(rec, attachment=name, status="unlocked"))
-    if any(r.get("status") == "unlocked" for r in results):
+    if any(r.get("status") == "unlocked" for r in results) and not dry:
         save_json(DERIVED_FILE, derived)
     return {"message_id": mid, "rule": rule_name, "results": results}
 

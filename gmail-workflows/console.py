@@ -35,6 +35,7 @@ import tempfile
 
 import author
 import capture
+import companion
 import engine
 import paths
 import rules_email
@@ -269,6 +270,7 @@ def _trace_run(rec):
             "ts": rec.get("ts", ""),
             "trigger": detail.get("mode") if detail.get("mode") in (
                 "dry-run", "rerun", "live") else "live",
+            "message_id": str(r.get("message_id") or ""),
             "sender": str(r.get("sender") or ""),
             "subject": str(r.get("subject") or ""),
             "status": str(r.get("status") or ""),
@@ -297,7 +299,7 @@ def traces(runs_path=None, flows_path=None, out_dir=None):
     runs_by_flow = {f["id"]: [] for f in flows}
     name_to_id = {f["name"]: f["id"] for f in flows}
     for rec in runlog.entries(runs_path):
-        if rec.get("workflow") not in ("trigger", "router"):
+        if rec.get("workflow") not in ("trigger", "router", "console"):
             continue
         for key, tr in _trace_run(rec):
             fid = key if key in runs_by_flow else name_to_id.get(key)
@@ -474,7 +476,120 @@ def apply_request(req, flows_path=None, pending_path=None):
                       {"requested": runlog.now(), "text": text,
                        "status": "proposed"})
         return True, "change proposal stored: %s" % text[:80]
+    if action in ("test", "rerun"):
+        return run_rule(req, flows_path)
     return False, "unknown action %r" % (action,)
+
+
+def _history_message(fid, runs_path=None):
+    """Most recent runs.jsonl run of flow fid -> minimal msg dict, or None.
+
+    Reads the per-run trail (detail.runs carries message_id, sender, subject);
+    legacy records fall back to their first trigger_message_ids. The minimal
+    message has no body/attachments: match and notify still work, attachment
+    steps report what they can.
+    """
+    for rec in reversed(runlog.entries(runs_path)):
+        if rec.get("workflow") not in ("trigger", "router", "console"):
+            continue
+        detail = rec.get("detail") if isinstance(rec.get("detail"), dict) else {}
+        for r in reversed(detail.get("runs") or []):
+            if isinstance(r, dict) and r.get("flow_id") == fid and r.get("message_id"):
+                return {"id": str(r["message_id"]), "from": r.get("sender"),
+                        "subject": r.get("subject")}
+        ids = rec.get("trigger_message_ids") or []
+        actions = " ".join(str(a) for a in rec.get("actions") or [])
+        name = (engine._slug(fid), str(fid))
+        if ids and (fid in actions or any(n in actions for n in name)):
+            return {"id": str(ids[0])}
+    return None
+
+
+def run_rule(req, flows_path=None):
+    """console test/rerun: run exactly one flow on one message.
+
+    test    = dry-run: engine.run_flow(dry_run=True) -- nothing written to
+              results/, no notification record, no bot queue file, no
+              engine/seen state change; the outcome lands in the rule's trace
+              marked trigger=dry-run.
+    rerun   = real execution through the normal engine path (dedupe state
+              reused: a done (rule, message) pair is a no-op; force=true
+              resets the run key first -- the deterministic save paths make
+              that a redo, not a duplicate).
+    The message is the requested id, else the newest INBOX mail the flow
+    matches, else the flow's most recent run-history message. Unknown flow or
+    unresolvable message is a clean, logged error.
+    """
+    action = req.get("action")
+    dry = action == "test"
+    fid = str(req.get("flow") or "")
+    try:
+        flows = engine.load_flows(flows_path or author.DEFAULT_FLOWS)
+    except Exception as e:
+        return False, "%s: flows unreadable: %s" % (action, e)
+    flow = next((f for f in flows if f.get("id") == fid), None)
+    if flow is None:
+        return False, "%s: no flow %r" % (action, fid)
+
+    mid = str(req.get("message") or "")
+    msg, atts, src = None, [], ""
+    if mid:
+        try:
+            msg = companion.read_one(mid)
+            msg["id"] = mid
+            src = "requested message"
+        except Exception as e:
+            return False, "%s: message %r unreadable: %s" % (action, mid, e)
+    else:
+        # newest-first live INBOX scan for a message the flow matches
+        try:
+            candidates = companion.list_inbox(limit=25)
+        except Exception:
+            candidates = []
+        for meta in candidates:
+            cmid = str(meta.get("id") or "")
+            if not cmid:
+                continue
+            try:
+                cand = companion.read_one(cmid)
+            except Exception:
+                continue
+            cand["id"] = cmid
+            if engine.matches(flow, cand):
+                msg, src = cand, "newest matching INBOX mail"
+                break
+        if msg is None:
+            hist = _history_message(fid)
+            if hist is not None:
+                msg, src = hist, "run history"
+    if msg is None:
+        return False, ("%s: no message for flow %r (no INBOX match, no "
+                       "history); pass \"message\": \"<id>\"" % (action, fid))
+
+    # attachment bytes are a read-only fetch (mail MCP, mailbox untouched):
+    # both dry-run and real runs see the real pipeline inputs
+    atts = companion.fetch_attachments(msg["id"], msg.get("attachments")) \
+        if msg.get("attachments") else []
+
+    engine_state = engine.load_engine_state()
+    key = engine.run_key(fid, str(msg.get("id")))
+    if not dry and req.get("force"):
+        engine_state["runs"].pop(key, None)  # forced redo, same save paths
+    actions, status, steps = engine.run_flow(flow, msg, atts, engine_state,
+                                             dry_run=dry)
+    if not dry:
+        engine.save_engine_state(engine_state)
+
+    run = {"flow": flow["name"], "flow_id": fid, "message_id": str(msg.get("id")),
+           "sender": msg.get("from"), "subject": msg.get("subject"),
+           "status": "ok" if status != "error" else "error", "steps": steps}
+    runlog.log("console", [str(msg.get("id"))],
+               ["flow=%s msg=%s %s (%s)" % (fid, msg.get("id"), run["status"], src)]
+               + list(actions),
+               "%s %s: %s" % (action, fid, status),
+               detail={"mode": "dry-run" if dry else "rerun", "runs": [run]})
+    return True, "%s %s on %s (%s): %s, %d step(s)" % (
+        action, fid, msg.get("id"), src, status, len(steps))
 
 
 def apply(dry_run=False, flows_path=None, pending_path=None,
@@ -502,7 +617,8 @@ def apply(dry_run=False, flows_path=None, pending_path=None,
         try:
             if dry_run:
                 ok = req.get("action") in ("toggle", "approve", "reject",
-                                           "describe") and isinstance(req, dict)
+                                           "describe", "test", "rerun") \
+                    and isinstance(req, dict)
                 detail = "dry-run: request looks %s" % \
                     ("valid" if ok else "INVALID")
             else:
