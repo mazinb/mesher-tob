@@ -19,6 +19,13 @@ final class BotChat: Identifiable {
     private(set) var runtimeID: String?
     var storedID: String?
     private var generation: Int?
+    /// A model pick made before this chat had a session: the gateway only accepts a model change
+    /// as a mutation of a live session, so the choice waits here (also saved in defaults, so it
+    /// survives the app) and is applied right when the session is created.
+    struct PendingModelPick: Codable, Equatable { var model: String; var provider: String }
+    @ObservationIgnored private(set) var pendingModel: PendingModelPick?
+    /// Confirmation token the gateway handed back with the last "may cost more" ask.
+    @ObservationIgnored private var modelConfirmToken: String?
 
     var messages: [ChatMessage] = []
     var isLoading = false
@@ -76,6 +83,11 @@ final class BotChat: Identifiable {
         storedID = sideSessionID
         title = isSideChat ? "New chat" : bot.displayName
         modelLabel = bot.model ?? "Default model"
+        if let data = UserDefaults.standard.data(forKey: Self.pendingKey(machine: machine.cacheID, chat: id)),
+           let pick = try? JSONDecoder().decode(PendingModelPick.self, from: data) {
+            pendingModel = pick
+            if !pick.model.isEmpty { modelLabel = pick.model }
+        }
         browser = BrowserAgent(chatID: id)
         browser.onResult = { [weak self] text in Task { await self?.submitHidden(text) } }
     }
@@ -116,6 +128,8 @@ final class BotChat: Identifiable {
             attachPending = false
             await attachOnce()
         } while attachPending && !Task.isCancelled
+        // A pick staged while the chat had no session applies as soon as one exists.
+        if runtimeID != nil { await applyQueuedModel() }
     }
 
     private func attachOnce() async {
@@ -200,21 +214,79 @@ final class BotChat: Identifiable {
         guard reset || [model, provider].allSatisfy({ !$0.isEmpty && !$0.hasPrefix("-") && !$0.contains(where: \.isWhitespace) }) else {
             throw GatewayClient.RPCError(code: -1, message: "Unsupported model or provider name.")
         }
-        let sid = try await ensureSession()
-        guard !sid.isEmpty, machine?.cacheID == cacheID else { throw CancellationError() }
-        let result = try await gateway.request("config.set", [
-            "session_id": sid, "profile": bot.name, "scope": "session", "key": "model",
-            "value": reset ? "reset" : "\(model) --provider \(provider) --session",
-            "confirm_expensive_model": confirmed
+        var sid = runtimeID
+        if sid == nil {
+            // Nothing to fence yet: adopt the chat's session if one exists, otherwise stage the
+            // pick — a model change is a session mutation, so it applies when the session exists.
+            await attach()
+            guard machine?.cacheID == cacheID else { throw CancellationError() }
+            sid = runtimeID
+            if sid == nil {
+                pendingModel = PendingModelPick(model: model, provider: provider)
+                storePendingModel()
+                modelLabel = reset ? (machine?.bot(named: bot.name)?.model ?? "Default model") : model
+                return nil
+            }
+        }
+        return try await mutateSessionModel(sid: sid!, model: model, provider: provider,
+                                            confirm: confirmed ? modelConfirmToken : nil, reset: reset)
+    }
+
+    /// The owner's model pick: the revision-fenced `session.mutate` (the legacy `config.set`
+    /// model write is refused by the gateway).
+    private func mutateSessionModel(sid: String, model: String, provider: String, confirm: String?, reset: Bool) async throws -> String? {
+        guard let gateway, machine?.cacheID == cacheID else { throw CancellationError() }
+        // A turn or another surface may have moved the row since attach: read the counters fresh.
+        let snap = try await gateway.request("session.resume", [
+            "session_id": sid, "profile": bot.name, "source": "gui", "omit_messages": true
         ])
-        if result["confirm_required"]?.bool == true {
+        guard let rev = snap["revision"]?.double, let gen = snap["execution_generation"]?.double else {
+            throw GatewayClient.RPCError(code: -1, message: "Gateway did not confirm the session state. Refresh this chat.")
+        }
+        var payload: [String: Any] = reset ? ["model": "reset"] : ["model": model, "provider": provider]
+        if let confirm { payload["confirm"] = confirm }
+        let result = try await gateway.request("session.mutate", [
+            "session_id": sid,
+            "request_id": UUID().uuidString.lowercased(),
+            "expected_revision": Int(rev),
+            "expected_generation": Int(gen),
+            "operation": "model",
+            "payload": payload
+        ])
+        if result["status"]?.string == "confirmation_required" {
+            modelConfirmToken = result["confirm"]?.string
             return result["confirm_message"]?.string ?? "This model may cost more."
         }
-        guard result["scope"]?.string == "session", runtimeID == sid else {
-            throw GatewayClient.RPCError(code: -1, message: "Gateway did not confirm a session model. Refresh this chat.")
+        modelConfirmToken = nil
+        if reset {
+            modelLabel = machine?.bot(named: bot.name)?.model ?? "Default model"
+        } else if let applied = result["model"]?.string, !applied.isEmpty {
+            modelLabel = applied
         }
-        modelLabel = reset ? (machine?.bot(named: bot.name)?.model ?? "Default model") : model
         return nil
+    }
+
+    /// Applies a pick staged while the chat had no session; runs right after the session is created.
+    /// On failure the pick stays staged and the label keeps the gateway's truth on the next adopt.
+    private func applyQueuedModel() async {
+        guard let pick = pendingModel, let sid = runtimeID, !isStreaming else { return }
+        guard (try? await mutateSessionModel(sid: sid, model: pick.model, provider: pick.provider,
+                                             confirm: nil, reset: pick.model.isEmpty)) != nil else { return }
+        if modelConfirmToken == nil {
+            pendingModel = nil
+            storePendingModel()
+        }
+    }
+
+    private static func pendingKey(machine: UUID, chat: String) -> String { "pendingModel.\(machine.uuidString).\(chat)" }
+
+    private func storePendingModel() {
+        let key = Self.pendingKey(machine: cacheID, chat: id)
+        if let pick = pendingModel, let data = try? JSONEncoder().encode(pick) {
+            UserDefaults.standard.set(data, forKey: key)
+        } else {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
     }
 
     private func ensureSession() async throws -> String {
@@ -255,6 +327,8 @@ final class BotChat: Identifiable {
         let snap = try await gateway.request("session.create", params)
         adopt(snapshot: snap, keepMessages: true)
         guard let rid = runtimeID else { throw GatewayClient.RPCError(code: -1, message: "Hermes didn't open a chat") }
+        // The session exists now: any model pick staged while it didn't applies immediately.
+        await applyQueuedModel()
         if !canonical && !isSideChat {
             // Materialise the row with its canonical title now (the legacy path
             // otherwise persists it on the first prompt and the auto-titler can race it).
