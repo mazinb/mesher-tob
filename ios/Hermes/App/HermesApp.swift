@@ -116,7 +116,7 @@ struct RootView: View {
     #if DEBUG
     private static let startupTab: Tab = {
         switch UserDefaults.standard.string(forKey: "StartScreen") {
-        case "flows": return .flows
+        case "flows", "flowDetail": return .flows
         default: return .bots
         }
     }()

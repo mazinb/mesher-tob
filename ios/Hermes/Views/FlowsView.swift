@@ -572,6 +572,9 @@ struct FlowsView: View {
     @State private var model = FlowsModel()
     @State private var describeText = ""
     @State private var busySlug: String?
+    /// Screenshot harness (DEBUG): `-StartScreen flowDetail -FlowID <slug>` covers the list
+    /// with that flow's detail screen once the snapshot loads, so headless simulator runs can
+    /// capture rule detail + execution traces without UI automation.
     /// One-time setup: the checklist card shows only until the agent's machine is
     /// connected AND a first flow exists; the flag persists, so a later empty flow
     /// list never brings the checklist back.
@@ -642,8 +645,23 @@ struct FlowsView: View {
                 settleOnboarding()
             }
         }
-        .overlay { if model.loading && !model.loadedOnce { ProgressView().tint(Theme.textSecondary) } }
+        .overlay {
+            if model.loading && !model.loadedOnce { ProgressView().tint(Theme.textSecondary) }
+            #if DEBUG
+            if let fid = debugFlowID, !model.flows.isEmpty {
+                NavigationStack { FlowDetailView(model: model, flowID: fid) }
+            }
+            #endif
+        }
     }
+
+    #if DEBUG
+    /// Screenshot harness: `-StartScreen flowDetail -FlowID <slug>`.
+    private var debugFlowID: String? {
+        guard UserDefaults.standard.string(forKey: "StartScreen") == "flowDetail" else { return nil }
+        return UserDefaults.standard.string(forKey: "FlowID")
+    }
+    #endif
 
     /// One-time setup card: only while setup is incomplete, then gone for good.
     private var onboardingSection: some View {
@@ -704,7 +722,7 @@ struct FlowsView: View {
     private var flowsSection: some View {
         Section {
             if model.flows.isEmpty && onboardingDone {
-                Text("No flows yet. Connect a companion Gmail in Settings > Mailboxes, forward mail to it, or tap + to create one.")
+                Text("No flows yet. Connect a mailbox in Settings, or tap + to create one.")
                     .font(.footnote).foregroundStyle(Theme.textSecondary)
             }
             ForEach(model.flows) { flow in
@@ -898,7 +916,7 @@ struct FlowsView: View {
         } header: {
             Text("Actions")
         } footer: {
-            Text("Jobs the agent runs on the machine, one prompt each. It asks here when a run needs a decision; nothing is deleted unless the run was confirmed.")
+            Text("Asks here when a run needs a decision; nothing deletes without confirmation.")
         }
     }
 
@@ -921,7 +939,7 @@ struct FlowsView: View {
         } header: {
             Text("Storage")
         } footer: {
-            Text("What the mail automation keeps on the machine, biggest items first. Refreshed every engine cycle; nothing is removed automatically.")
+            Text("Biggest items first; refreshed every engine cycle.")
         }
     }
 
@@ -1189,7 +1207,7 @@ struct FlowDetailView: View {
                 } header: {
                     Text("Configuration")
                 } footer: {
-                    Text("Edit hands this flow to Hermes in chat; it applies changes as flow-update requests.")
+                    Text("Edits apply as flow-update requests via chat.")
                 }
 
                 if let runs = trace, !runs.isEmpty {
@@ -1327,7 +1345,7 @@ struct FlowDetailView: View {
         } header: {
             Text("Try it")
         } footer: {
-            Text("Test = dry-run on the latest matching mail, nothing saved or sent. Re-run = execute for real.")
+            Text("Test = dry-run. Re-run = execute for real.")
         }
     }
 
@@ -1548,8 +1566,8 @@ private struct ActionDetailView: View {
                     Text("Run")
                 } footer: {
                     Text(item.confirmDelete
-                         ? "The agent deletes nothing unless this run is confirmed."
-                         : "The agent writes summaries and proposes deletions; it never deletes on its own.")
+                         ? "Nothing deletes until this run is confirmed."
+                         : "Summaries and deletion proposals; it never deletes on its own.")
                 }
 
                 if let qs = detail?.questions, !qs.isEmpty {
@@ -1578,7 +1596,7 @@ private struct ActionDetailView: View {
                     } header: {
                         Text("Questions")
                     } footer: {
-                        Text("Saved into the action and used by its next run.")
+                        Text("Reused by the next run.")
                     }
                 }
 

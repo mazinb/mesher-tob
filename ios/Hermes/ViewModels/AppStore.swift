@@ -24,15 +24,24 @@ final class AppStore {
     /// simulator runs can reach signed-in screens without the interactive PKCE sheet.
     #if DEBUG
     private func seedDebugCredentials() {
-        guard let b64 = UserDefaults.standard.string(forKey: "DebugTokenB64"),
-              let data = Data(base64Encoded: b64),
-              let tokens = try? JSONDecoder().decode(AuthTokens.self, from: data) else { return }
+        guard let b64 = UserDefaults.standard.string(forKey: "DebugTokenB64") else {
+            NSLog("SEED: no DebugTokenB64"); return
+        }
+        guard let data = Data(base64Encoded: b64) else { NSLog("SEED: bad b64"); return }
+        guard let tokens = try? JSONDecoder().decode(AuthTokens.self, from: data) else {
+            NSLog("SEED: decode failed"); return
+        }
         let id = UserDefaults.standard.string(forKey: "DebugMachineID").flatMap { UUID(uuidString: $0) }
             ?? ServerSettings.machines.first?.id
-        guard let id else { return }
+        guard let id else { NSLog("SEED: no machine id"); return }
         ServerSettings.setTokens(tokens, for: id)
+        NSLog("SEED: wrote tokens for %@", id.uuidString)
         // Headless runs cannot tap the HTTP-plain consent sheet: grant it for the seeded machine.
-        if let m = ServerSettings.machines.first(where: { $0.id == id }) { ServerSettings.rememberConsent(m) }
+        if let m = ServerSettings.machines.first(where: { $0.id == id }) {
+            ServerSettings.rememberConsent(m)
+            NSLog("SEED: consent url=%@ permits=%d tokens=%d", m.url.absoluteString,
+                  ServerSettings.permits(m) ? 1 : 0, ServerSettings.tokens(for: id) != nil ? 1 : 0)
+        }
     }
     #else
     private func seedDebugCredentials() {}
