@@ -69,7 +69,6 @@ struct RootView: View {
             .tint(Theme.textPrimary)
             .toolbarBackground(Theme.background, for: .tabBar)
             .toolbarBackground(.visible, for: .tabBar)
-            .overlay(alignment: .bottomLeading) { capabilitiesButton }
             .sheet(isPresented: $showCapabilities) { CapabilitiesSheet() }
             .sheet(isPresented: $showSettings) { SettingsView().modifier(LiveAppearance()) }
             .onAppear {
@@ -126,27 +125,6 @@ struct RootView: View {
         store.chat?.applyPushFocus()
     }
 
-    /// Grok-style grid+ button, floating level with the tab bar (left of the Bots / Chats pill) on the
-    /// Bots home screen only.
-    @ViewBuilder
-    private var capabilitiesButton: some View {
-        if tab == .bots, botsPath.isEmpty, store.machines.contains(where: \.isShownConnected) {
-            GeometryReader { g in
-                // The floating tab bar's centre sits about 51pt above the screen's bottom edge on
-                // Face ID iPhones; on Home-button phones it sits just above the bottom.
-                let bottomInset = g.safeAreaInsets.bottom
-                let centreFromBottom: CGFloat = bottomInset > 0 ? 51 : 32
-                CapabilitiesButton { showCapabilities = true }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                    .padding(.leading, 20)
-                    .padding(.bottom, centreFromBottom - 28)
-                    .ignoresSafeArea(edges: .bottom)
-            }
-            .ignoresSafeArea(.keyboard)
-            .transition(.opacity)
-        }
-    }
-
     private var tabs: some View {
         TabView(selection: $tab) {
             botsTab
@@ -157,7 +135,7 @@ struct RootView: View {
 
     private var botsTab: some View {
         NavigationStack(path: $botsPath) {
-            BotsHomeView(showSettings: $showSettings)
+            BotsHomeView(showSettings: $showSettings, showCapabilities: $showCapabilities)
                 .navigationDestination(for: ChatRoute.self, destination: destination)
         }
         .environment(\.openChatRoute, { route in botsPath.append(route) })

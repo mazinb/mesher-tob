@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 struct BotsHomeView: View {
     @Environment(AppStore.self) private var store
     @Binding var showSettings: Bool
+    @Binding var showCapabilities: Bool
     @State private var showNewBot = false
     @State private var showNewGroup = false
     @AppStorage("bots.sort") private var sort: BotSort = .recent
@@ -41,9 +42,17 @@ struct BotsHomeView: View {
         .background(Theme.background.ignoresSafeArea())
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                // Logo only. The "Hermes" word next to it showed up as a stray "|" in the iOS 26 toolbar.
-                HermesMark(size: 26)
-                    .accessibilityLabel("Hermes")
+                // Capabilities / connectors (was the floating bottom-left button; the decorative
+                // logo it replaces did nothing).
+                Button { showCapabilities = true } label: {
+                    Image(systemName: "square.grid.2x2")
+                        .font(.system(size: 17, weight: .medium))
+                        .overlay(alignment: .bottomTrailing) {
+                            Image(systemName: "plus").font(.system(size: 9, weight: .heavy)).offset(x: 5, y: 5)
+                        }
+                        .foregroundStyle(Theme.textPrimary)
+                }
+                .accessibilityLabel("Add capabilities")
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Menu {
