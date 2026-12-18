@@ -66,6 +66,49 @@ final class FlowsModel {
         let outcome: String
     }
 
+    /// One reusable prompt-action, from the snapshot's `actions` list.
+    struct ActionItem: Identifiable, Equatable {
+        let slug: String
+        let name: String
+        let status: String
+        let lastRun: String?
+        let confirmDelete: Bool
+        var id: String { slug }
+    }
+
+    /// One question a run asked (`## Questions`), with the saved answer if any.
+    struct ActionQuestion: Identifiable, Equatable {
+        let id: String
+        let question: String
+        let answer: String?
+    }
+
+    /// The `## Prompt / Questions / Answers / Runs` of one action md.
+    struct ActionDetail: Equatable {
+        var prompt: String
+        var questions: [ActionQuestion]
+        var runs: [String]
+    }
+
+    /// One direct child of the agent's data dir, from `console/storage.json`.
+    struct StorageEntry: Identifiable, Equatable {
+        let name: String
+        let bytes: Int
+        let files: Int
+        var id: String { name }
+    }
+
+    /// Data-dir totals plus the filesystem they live on (`df`-style).
+    struct StorageInfo: Equatable {
+        var totalBytes: Int
+        var entries: [StorageEntry]
+        var usedBytes: Int
+        var freeBytes: Int
+        var generated: String?
+    }
+
+    private(set) var actions: [ActionItem] = []
+    private(set) var storage: StorageInfo?
     private(set) var flows: [Flow] = []
     private(set) var pending: [PendingRule] = []
     private(set) var meetings: [Meeting] = []
@@ -91,6 +134,8 @@ final class FlowsModel {
     static func snapshotPath(_ base: String) -> String { consoleDir(base) + "/flows.json" }
     static func runsPath(_ base: String) -> String { base + "/gmail-workflows-data/state/runs.jsonl" }
     static func meetingsPath(_ base: String) -> String { base + "/gmail-workflows-data/state/meetings.json" }
+    static func storagePath(_ base: String) -> String { consoleDir(base) + "/storage.json" }
+    static func actionPath(_ base: String, slug: String) -> String { base + "/actions/\(slug).md" }
 
     /// Read the snapshot from the first signed-in machine that has one. The
     /// machine that answered last time is tried first.
@@ -120,6 +165,7 @@ final class FlowsModel {
                 }
                 flows = parsed.flows
                 pending = parsed.pending
+                actions = parsed.actions
                 generated = parsed.generated
                 machine = m
                 self.profile = profile
@@ -128,6 +174,7 @@ final class FlowsModel {
                 self.error = nil
                 loadedOnce = true
                 await loadMeetings(machine: m, profile: profile, base: base)
+                await loadStorage(machine: m, profile: profile, base: base)
                 return
             } catch {
                 lastError = error.localizedDescription
@@ -137,6 +184,8 @@ final class FlowsModel {
         if !loadedOnce {
             flows = []
             pending = []
+            actions = []
+            storage = nil
             meetings = []
             meetingRuns = [:]
             generated = nil
@@ -192,6 +241,88 @@ final class FlowsModel {
         } catch {
             // run log unavailable; the list still stands without run ties
         }
+    }
+
+    /// Best-effort read of `console/storage.json`, rewritten beside the
+    /// snapshot on every engine cycle. A missing file just means no row.
+    private func loadStorage(machine m: Machine, profile: String, base: String) async {
+        storage = nil
+        guard let file = try? await m.readText(path: Self.storagePath(base), profile: profile),
+              !file.binary,
+              let doc = try? JSONSerialization.jsonObject(with: Data(file.text.utf8)) as? [String: Any]
+        else { return }
+        let entries: [StorageEntry] = ((doc["entries"] as? [[String: Any]]) ?? []).compactMap { e in
+            guard let name = e["name"] as? String else { return nil }
+            return StorageEntry(name: name,
+                                bytes: e["bytes"] as? Int ?? 0,
+                                files: e["files"] as? Int ?? 0)
+        }
+        let fs = doc["fs"] as? [String: Any]
+        storage = StorageInfo(totalBytes: doc["total_bytes"] as? Int ?? 0,
+                              entries: entries,
+                              usedBytes: fs?["used_bytes"] as? Int ?? 0,
+                              freeBytes: fs?["free_bytes"] as? Int ?? 0,
+                              generated: doc["generated"] as? String)
+    }
+
+    /// Fetch and parse one action md (`~/.hermes/actions/<slug>.md`):
+    /// its Prompt, the Questions a run raised with saved Answers, and the run log.
+    func actionDetail(slug: String) async -> ActionDetail? {
+        guard let m = machine,
+              let file = try? await m.readText(path: Self.actionPath(baseDir, slug: slug), profile: profile),
+              !file.binary else { return nil }
+        return Self.parseActionDetail(file.text)
+    }
+
+    /// Split a markdown doc on its `## ` headings.
+    static func actionSections(_ text: String) -> [String: [String]] {
+        var out: [String: [String]] = [:]
+        var cur: String?
+        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = String(raw)
+            if line.hasPrefix("## ") {
+                let head = String(line.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                cur = head.isEmpty ? nil : head
+                if let c = cur, out[c] == nil { out[c] = [] }
+                continue
+            }
+            if let c = cur { out[c]?.append(line) }
+        }
+        return out
+    }
+
+    /// The `- id: text` lines of one section.
+    static func pairs(_ lines: [String]) -> [(id: String, text: String)] {
+        guard let re = try? NSRegularExpression(pattern: "^-\\s+([A-Za-z0-9_+-]+)\\s*:\\s*(.*)$") else { return [] }
+        return lines.compactMap { ln in
+            let ns = ln as NSString
+            guard let m = re.firstMatch(in: ln, range: NSRange(location: 0, length: ns.length)),
+                  m.numberOfRanges >= 3 else { return nil }
+            return (ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespaces),
+                    ns.substring(with: m.range(at: 2)).trimmingCharacters(in: .whitespaces))
+        }
+    }
+
+    static func parseActionDetail(_ text: String) -> ActionDetail? {
+        let sec = actionSections(text)
+        guard sec["Prompt"] != nil || sec["Questions"] != nil || sec["Runs"] != nil else { return nil }
+        let answers = Dictionary(pairs(sec["Answers"] ?? []).map { ($0.id, $0.text) },
+                                 uniquingKeysWith: { _, new in new })
+        let questions = pairs(sec["Questions"] ?? []).map {
+            ActionQuestion(id: $0.id, question: $0.text, answer: answers[$0.id])
+        }
+        let runs = (sec["Runs"] ?? [])
+            .map { $0.hasPrefix("- ") ? String($0.dropFirst(2)) : $0 }
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        let prompt = (sec["Prompt"] ?? []).joined(separator: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return ActionDetail(prompt: prompt, questions: questions, runs: runs)
+    }
+
+    /// Human-readable bytes, one formatter everywhere.
+    static func bytes(_ n: Int) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(n), countStyle: .file)
     }
 
     func effectiveEnabled(_ flow: Flow) -> Bool { toggleIntent[flow.id] ?? flow.enabled }
@@ -260,7 +391,7 @@ final class FlowsModel {
     }
 
     /// Tolerant parse: `pending` is a list in today's snapshot, a dict in older ones.
-    static func parse(_ text: String) -> (flows: [Flow], pending: [PendingRule], generated: String?)? {
+    static func parse(_ text: String) -> (flows: [Flow], pending: [PendingRule], actions: [ActionItem], generated: String?)? {
         guard let doc = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { return nil }
         let flows: [Flow] = ((doc["flows"] as? [[String: Any]]) ?? []).compactMap { f in
             guard let id = f["id"] as? String else { return nil }
@@ -293,7 +424,15 @@ final class FlowsModel {
         default:
             break
         }
-        return (flows, pending, doc["generated"] as? String)
+        let actions: [ActionItem] = ((doc["actions"] as? [[String: Any]]) ?? []).compactMap { a in
+            guard let slug = a["slug"] as? String, !slug.isEmpty else { return nil }
+            return ActionItem(slug: slug,
+                              name: (a["name"] as? String) ?? slug,
+                              status: a["status"] as? String ?? "idle",
+                              lastRun: a["last_run"] as? String,
+                              confirmDelete: a["confirm_delete"] as? Bool ?? false)
+        }
+        return (flows, pending, actions, doc["generated"] as? String)
     }
 
     private static func pendingRule(_ e: [String: Any], slug: String? = nil) -> PendingRule? {
@@ -346,7 +485,9 @@ struct FlowsView: View {
             if model.loadedOnce {
                 flowsSection
                 if !model.pending.isEmpty { pendingSection }
+                if !model.actions.isEmpty { actionsSection }
                 meetingsSection
+                if model.storage != nil { storageSection }
                 describeSection
             } else if !model.loading {
                 emptySection
@@ -464,6 +605,76 @@ struct FlowsView: View {
         } footer: {
             Text("Rule proposals waiting to be armed. Approving adds the flow; rejecting discards it.")
         }
+    }
+
+    /// Reusable prompt-actions (`~/.hermes/actions/<slug>.md`): open one to run
+    /// it, answer the questions a run raised, or read its history. Runs are
+    /// console requests, applied by the engine on its next cycle.
+    private var actionsSection: some View {
+        Section {
+            ForEach(model.actions) { a in
+                NavigationLink {
+                    ActionDetailView(model: model, slug: a.slug)
+                } label: {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(a.name).font(.body.weight(.semibold)).foregroundStyle(Theme.textPrimary)
+                            Text(actionSubtitle(a)).font(.caption).foregroundStyle(Theme.textSecondary)
+                        }
+                        Spacer(minLength: 8)
+                        Circle().fill(actionTint(a.status)).frame(width: 8, height: 8)
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        } header: {
+            Text("Actions")
+        } footer: {
+            Text("Jobs the agent runs on the machine, one prompt each. It asks here when a run needs a decision; nothing is deleted unless the run was confirmed.")
+        }
+    }
+
+    /// Compact storage breakdown, exactly what the engine measures on disk
+    /// (`console/storage.json`, cross-checked against df/du in its tests).
+    private var storageSection: some View {
+        Section {
+            if let s = model.storage {
+                LabeledContent("Mail data", value: FlowsModel.bytes(s.totalBytes))
+                LabeledContent("Disk", value: "\(FlowsModel.bytes(s.usedBytes)) used · \(FlowsModel.bytes(s.freeBytes)) free")
+                ForEach(s.entries.prefix(4)) { e in
+                    HStack {
+                        Text(e.name).font(.footnote).foregroundStyle(Theme.textPrimary)
+                        Spacer()
+                        Text("\(FlowsModel.bytes(e.bytes)) · \(e.files) file\(e.files == 1 ? "" : "s")")
+                            .font(.caption).foregroundStyle(Theme.textSecondary)
+                    }
+                }
+            }
+        } header: {
+            Text("Storage")
+        } footer: {
+            Text("What the mail automation keeps on the machine, biggest items first. Refreshed every engine cycle; nothing is removed automatically.")
+        }
+    }
+
+    private func actionTint(_ status: String) -> Color {
+        switch status {
+        case "done": return Theme.success
+        case "needs-answers": return Theme.warning
+        case "error": return Theme.danger
+        case "queued", "running": return Theme.textPrimary
+        default: return Theme.textTertiary
+        }
+    }
+
+    private func actionSubtitle(_ a: FlowsModel.ActionItem) -> String {
+        var parts = [a.status]
+        if let d = FlowsModel.date(a.lastRun) {
+            parts.append(d.formatted(.dateTime.day().month(.abbreviated).hour().minute()))
+        } else if let r = a.lastRun, !r.isEmpty, r != "-" {
+            parts.append(r)
+        }
+        return parts.joined(separator: " · ")
     }
 
     /// Meetings the engine saw in the mail, read-only: drafts and approved
@@ -835,5 +1046,184 @@ private struct RunRow: View {
         if !line.outcome.isEmpty { parts.append(line.outcome) }
         if let d = line.detail, !d.isEmpty { parts.append(d) }
         return parts.joined(separator: " — ")
+    }
+}
+
+/// One reusable prompt-action: run it (confirming deletes only when the action
+/// is a delete-style run), answer the questions a run raised - the answers are
+/// saved into the action's ## Answers for its next run - and read its history.
+private struct ActionDetailView: View {
+    let model: FlowsModel
+    let slug: String
+    @Environment(AppStore.self) private var store
+    @State private var detail: FlowsModel.ActionDetail?
+    @State private var loadingDetail = true
+    @State private var answerDraft: [String: String] = [:]
+    @State private var confirmDelete = false
+    @State private var sending = false
+
+    private var item: FlowsModel.ActionItem? { model.actions.first(where: { $0.slug == slug }) }
+
+    var body: some View {
+        List {
+            if let item {
+                Section {
+                    if let p = detail?.prompt, !p.isEmpty {
+                        Text(p).font(.footnote).foregroundStyle(Theme.textSecondary)
+                    }
+                    if item.confirmDelete {
+                        Toggle("Delete old files on this run", isOn: $confirmDelete).tint(Theme.success)
+                    }
+                    runButton
+                } header: {
+                    Text("Run")
+                } footer: {
+                    Text(item.confirmDelete
+                         ? "The agent deletes nothing unless this run is confirmed."
+                         : "The agent writes summaries and proposes deletions; it never deletes on its own.")
+                }
+
+                if let qs = detail?.questions, !qs.isEmpty {
+                    Section {
+                        ForEach(qs) { q in
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(q.question).font(.footnote.weight(.semibold))
+                                    .foregroundStyle(Theme.textPrimary)
+                                TextField("Answer…", text: answerBinding(q.id))
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.footnote)
+                            }
+                        }
+                        Button(action: saveAnswers) {
+                            HStack(spacing: 6) {
+                                if sending { ProgressView().tint(Theme.success) }
+                                else { Image(systemName: "checkmark") }
+                                Text("Save answers")
+                            }
+                            .font(.footnote.weight(.semibold)).foregroundStyle(Theme.success)
+                            .frame(maxWidth: .infinity).padding(.vertical, 7)
+                            .background(Theme.success.opacity(0.13), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(savingAnswersDisabled)
+                    } header: {
+                        Text("Questions")
+                    } footer: {
+                        Text("Saved into the action and used by its next run.")
+                    }
+                }
+
+                if let runs = detail?.runs, !runs.isEmpty {
+                    Section {
+                        ForEach(runs.indices.reversed(), id: \.self) { i in
+                            Text(runs[i]).font(.caption2).foregroundStyle(Theme.textSecondary)
+                        }
+                    } header: {
+                        Text("Activity")
+                    }
+                }
+            } else {
+                Text("This action is gone from the snapshot. Pull to refresh.")
+                    .font(.footnote).foregroundStyle(Theme.textSecondary)
+            }
+        }
+        .listRowBackground(Theme.surface)
+        .scrollContentBackground(.hidden)
+        .scrollDismissesKeyboard(.interactively)
+        .background(Theme.background.ignoresSafeArea())
+        .navigationTitle(item?.name ?? slug)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(Theme.background, for: .navigationBar)
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Done") { hideKeyboard() }
+            }
+        }
+        .refreshable {
+            await model.load(machines: store.machines)
+            await loadDetail()
+        }
+        .task { await loadDetail() }
+        .overlay { if loadingDetail && detail == nil { ProgressView().tint(Theme.textSecondary) } }
+    }
+
+    private var runButton: some View {
+        Button(action: run) {
+            HStack(spacing: 6) {
+                if sending { ProgressView().tint(Theme.textPrimary) }
+                else { Image(systemName: "play.fill") }
+                Text(runLabel)
+            }
+            .font(.footnote.weight(.semibold)).foregroundStyle(Theme.textPrimary)
+            .frame(maxWidth: .infinity).padding(.vertical, 9)
+            .background(Theme.textPrimary.opacity(0.13), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(sending)
+    }
+
+    private var runLabel: String {
+        switch item?.status ?? "idle" {
+        case "needs-answers", "done", "error": return "Run again"
+        default: return "Run now"
+        }
+    }
+
+    /// Only offer saving when some answer field actually changed.
+    private var savingAnswersDisabled: Bool {
+        sending || !hasAnswerEdits
+    }
+
+    private var hasAnswerEdits: Bool {
+        (detail?.questions ?? []).contains { q in
+            guard let draft = answerDraft[q.id] else { return false }
+            return draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                != (q.answer ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    /// Prefills each field with the saved answer; edits land in the draft.
+    private func answerBinding(_ id: String) -> Binding<String> {
+        Binding(
+            get: { answerDraft[id] ?? detail?.questions.first(where: { $0.id == id })?.answer ?? "" },
+            set: { answerDraft[id] = $0 }
+        )
+    }
+
+    private func run() {
+        guard !sending else { return }
+        sending = true
+        let confirm = (item?.confirmDelete ?? false) && confirmDelete
+        Task {
+            if await model.send(["action": "run-action", "slug": slug, "confirm": confirm]) {
+                await model.load(machines: store.machines)
+                await loadDetail()
+            }
+            sending = false
+        }
+    }
+
+    private func saveAnswers() {
+        guard !sending, hasAnswerEdits else { return }
+        let answers: [String: String] = (detail?.questions ?? []).reduce(into: [:]) { acc, q in
+            let v = (answerDraft[q.id] ?? q.answer ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !v.isEmpty { acc[q.id] = v }
+        }
+        sending = true
+        Task {
+            if await model.send(["action": "answer-action", "slug": slug, "answers": answers]) {
+                answerDraft = [:]
+                await model.load(machines: store.machines)
+                await loadDetail()
+            }
+            sending = false
+        }
+    }
+
+    private func loadDetail() async {
+        detail = await model.actionDetail(slug: slug)
+        loadingDetail = false
     }
 }
