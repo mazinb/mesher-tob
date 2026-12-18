@@ -102,7 +102,7 @@ private final class PrivacyCover: UIView {}
 
 /// Each drawer destination retains its own conversation history.
 struct RootView: View {
-    enum Tab: Hashable { case bots, chats }
+    enum Tab: Hashable { case bots, chats, flows }
 
     @Environment(AppStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
@@ -120,6 +120,7 @@ struct RootView: View {
         switch choice {
         case .bots: hub = nil; tab = .bots
         case .chats: hub = nil; tab = .chats
+        case .flows: hub = nil; tab = .flows
         case .settings: showSettings = true
         case .add: adding = true
         case .machine(let m): device = m
@@ -238,6 +239,7 @@ struct RootView: View {
         switch tab {
         case .bots: botsTab
         case .chats: chatsTab
+        case .flows: flowsTab
         }
     }
 
@@ -257,12 +259,21 @@ struct RootView: View {
         .environment(\.openChatRoute, { route in chatsPath.append(route) })
     }
 
+    /// The mail automations ("flows") that run on the agent's machine.
+    @State private var flowsPath = NavigationPath()
+    private var flowsTab: some View {
+        NavigationStack(path: $flowsPath) {
+            FlowsView(showSettings: $showSettings)
+        }
+    }
+
     private func selectHomeTab(_ selected: Tab) {
         choose(selected == .bots ? .bots : .chats)
     }
 
     /// Re-attach the chat on top of the tab you switch to (only one chat is live at a time).
     private func tabChanged(_ newTab: Tab) {
+        guard newTab != .flows else { return }   // Flows has no live chat to re-attach
         let top: ChatRoute? = (newTab == .bots ? botsPath : chatsPath).last
         reopen(top)
     }

@@ -13,6 +13,8 @@ struct SettingsView: View {
     @State private var voice = Voice.shared
     @State private var confirmClearBrowser = false
     @State private var browserCleared = false
+    @State private var recon = ReconConnection.shared
+    @AppStorage("flowsEnabled") private var flowsEnabled = true
     @AppStorage("appearance") private var appearance: AppearanceMode = .system
 
     var body: some View {
@@ -46,6 +48,22 @@ struct SettingsView: View {
                         }
                     }
                     Button { showAdd = true } label: { Label("Add a machine", systemImage: "plus") }
+                }
+
+                Section("Mailboxes") {
+                    // The mailbox the agent sends from; reachable whenever a machine is.
+                    AccountRow(icon: "paperplane.fill", title: "Agent mailbox",
+                               status: store.machines.contains(where: \.isShownConnected) ? "Connected" : "Not connected",
+                               statusColor: store.machines.contains(where: \.isShownConnected) ? Theme.success : Theme.textTertiary)
+                    // The user's own mailbox the agent watches on their behalf.
+                    AccountRow(icon: "envelope", title: "Linked Gmail",
+                               status: recon.connected ? "Connected" : "Not connected",
+                               statusColor: recon.connected ? Theme.success : Theme.textTertiary)
+                }
+
+                Section("Workflows") {
+                    Toggle("Flows", isOn: $flowsEnabled)
+                        .tint(Theme.success)
                 }
 
                 Section("Daily briefing") {

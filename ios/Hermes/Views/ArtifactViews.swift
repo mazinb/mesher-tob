@@ -319,13 +319,7 @@ struct ArtifactPane: View {
                 .foregroundStyle(Theme.textPrimary)
             }
             Spacer(minLength: 4)
-            Picker("Mode", selection: Binding(get: { book.editing.contains(art.path) }, set: { setEditing(art, $0) })) {
-                Text(art.kind == .html ? "App" : "Preview").tag(false)
-                Text(art.kind == .html ? "Source" : "Edit").tag(true)
-            }
-            .pickerStyle(.segmented)
-            .frame(width: 150)
-            .disabled(art.latestContent.map(PlanParser.isPlan) == true || book.controlledPlans.contains(art.path))
+            // Always render the preview: the viewer never edits (desktop owns edits).
             if dirty {
                 Button { confirmDiscard = true } label: { Image(systemName: "arrow.uturn.backward").frame(width: 28, height: 28) }
                     .foregroundStyle(Theme.textSecondary)
