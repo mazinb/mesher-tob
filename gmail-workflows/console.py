@@ -29,6 +29,7 @@ import copy
 import datetime
 import json
 import os
+import re
 import sys
 import tempfile
 
@@ -42,6 +43,7 @@ import runlog
 CONSOLE_DIR = paths.CONSOLE_DIR
 SNAPSHOT_FILE = os.path.join(CONSOLE_DIR, "flows.json")
 MAILBOXES_FILE = os.path.join(CONSOLE_DIR, "mailboxes.json")
+TRACES_DIR = os.path.join(CONSOLE_DIR, "traces")
 REQUESTS_DIR = os.path.join(CONSOLE_DIR, "requests")
 DONE_DIR = os.path.join(REQUESTS_DIR, "done")
 CHANGES_DIR = os.path.join(CONSOLE_DIR, "changes")
@@ -208,6 +210,117 @@ def mailboxes_snapshot(accounts_path=None, runs_path=None, flows_path=None,
     return doc
 
 
+# ---- per-rule execution traces (plan: flows-polish S2) ---------------------
+
+TRACE_LIMIT = 20
+_LEGACY_STEP = re.compile(r"^step(\d+) ([a-z_]+): (\S+)(?: (.*))?$")
+_LEGACY_RUN = re.compile(r"^flow=(.*?) msg=\S+ (\S+)$")
+
+
+def _safe_trace_name(flow_id):
+    """Filesystem-safe trace file name for a flow id."""
+    name = re.sub(r"[^A-Za-z0-9._-]+", "_", str(flow_id or "flow")).strip("._")
+    return name or "flow"
+
+
+def _legacy_steps(actions):
+    """Best-effort per-step records from pre-trace runlog action strings."""
+    out = []
+    for a in actions or []:
+        m = _LEGACY_STEP.match(str(a))
+        if not m:
+            continue
+        status = m.group(3)
+        if status not in ("ok", "skipped", "error"):
+            continue
+        out.append({"step": m.group(2), "i": int(m.group(1)),
+                    "status": status, "note": (m.group(4) or "")[:120]})
+    return out
+
+
+def _trace_run(rec):
+    """[(flow id or name, trace entry)] from one runs.jsonl record."""
+    detail = rec.get("detail") if isinstance(rec.get("detail"), dict) else {}
+    runs = detail.get("runs") if isinstance(detail.get("runs"), list) else None
+    if runs is None:
+        # legacy record: attribute the action-string steps via flow= markers
+        by_flow, order = {}, []
+        cur = None
+        for a in rec.get("actions") or []:
+            m = _LEGACY_RUN.match(str(a))
+            if m:
+                cur = m.group(1)
+                if cur not in by_flow:
+                    by_flow[cur] = {"status": m.group(2), "steps": []}
+                    order.append(cur)
+            elif cur is not None:
+                by_flow[cur]["steps"].append(a)
+        return [(k, {"run": rec.get("run"), "ts": rec.get("ts", ""),
+                     "trigger": "live", "sender": "", "subject": "",
+                     "status": by_flow[k]["status"],
+                     "steps": _legacy_steps(by_flow[k]["steps"])})
+                for k in order]
+    out = []
+    for r in runs:
+        if not isinstance(r, dict) or not r.get("flow_id"):
+            continue
+        out.append((r["flow_id"], {
+            "run": rec.get("run"),
+            "ts": rec.get("ts", ""),
+            "trigger": detail.get("mode") if detail.get("mode") in (
+                "dry-run", "rerun", "live") else "live",
+            "sender": str(r.get("sender") or ""),
+            "subject": str(r.get("subject") or ""),
+            "status": str(r.get("status") or ""),
+            "steps": [{"step": s.get("step"), "i": s.get("i"),
+                       "status": s.get("status"), "note": str(s.get("note") or "")}
+                      for s in r.get("steps") or [] if isinstance(s, dict)],
+        }))
+    return out
+
+
+def traces(runs_path=None, flows_path=None, out_dir=None):
+    """Write console/traces/<flow-id>.json: the last ~20 runs of every flow.
+
+    Built read-only from state/runs.jsonl (per-run trail in detail, with a
+    best-effort legacy fallback that parses the old action strings; legacy
+    entries carry the flow name, resolved through flows.json). One file per
+    flow in flows.json -- also when nothing ran yet -- so the app can tell
+    'no trace file' (old engine) from 'no runs yet'. No secrets, no
+    attachment contents: step notes are statuses and short reasons only.
+    """
+    flows = []
+    try:
+        flows = engine.load_flows(flows_path or author.DEFAULT_FLOWS)
+    except Exception:
+        pass
+    runs_by_flow = {f["id"]: [] for f in flows}
+    name_to_id = {f["name"]: f["id"] for f in flows}
+    for rec in runlog.entries(runs_path):
+        if rec.get("workflow") not in ("trigger", "router"):
+            continue
+        for key, tr in _trace_run(rec):
+            fid = key if key in runs_by_flow else name_to_id.get(key)
+            if fid is not None:
+                runs_by_flow[fid].append(tr)
+    out = {}
+    out_dir = out_dir or TRACES_DIR
+    os.makedirs(out_dir, exist_ok=True)
+    for fid, runs in runs_by_flow.items():
+        def _order(t):
+            try:
+                return (0, int(t.get("run")), str(t.get("ts") or ""))
+            except (TypeError, ValueError):
+                return (1, 0, str(t.get("run") or ""))
+        runs.sort(key=_order)
+        doc = {"flow": fid, "generated": runlog.now(),
+               "runs": runs[-TRACE_LIMIT:]}
+        _atomic_write(os.path.join(out_dir, "%s.json" % _safe_trace_name(fid)),
+                      doc)
+        out[fid] = doc
+    return out
+
+
 def _unlock_secret(flow):
     for s in (flow or {}).get("steps", []):
         if s.get("type") == "unlock" and s.get("secret"):
@@ -269,6 +382,14 @@ def snapshot(flows_path=None, engine_state_path=None, pending_path=None,
         try:
             runlog.log("console-mailboxes", [], [],
                        "mailbox snapshot FAILED: %s" % e)
+        except Exception:
+            pass
+    try:
+        traces(flows_path=flows_path)
+    except Exception as e:  # never let the trace side-car break flows
+        try:
+            runlog.log("console-traces", [], [],
+                       "trace snapshot FAILED: %s" % e)
         except Exception:
             pass
     return doc

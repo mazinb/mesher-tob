@@ -117,8 +117,9 @@ def scan(snapshot, reads, flows, state, engine_state, pdoc=None, run=True,
             }
             if run:
                 kw = {"state_path": engine_path} if engine_path else {}
-                actions, status = engine.run_flow(flow, msg, atts, engine_state, **kw)
-                rec["actions"], rec["status"] = actions, status
+                actions, status, steps = engine.run_flow(flow, msg, atts,
+                                                         engine_state, **kw)
+                rec["actions"], rec["status"], rec["steps"] = actions, status, steps
                 if status == "error":
                     # leave unseen so the next scan retries the run
                     continue
@@ -127,6 +128,13 @@ def scan(snapshot, reads, flows, state, engine_state, pdoc=None, run=True,
                 rec["status"] = "matched"
             runs.append(rec)
     return runs, already
+
+
+def _trace_runs(runs):
+    """Per-run trail for the runlog detail (console traces read this back)."""
+    return [{"flow_id": r.get("flow_id"), "sender": r.get("sender"),
+             "subject": r.get("subject"), "status": r.get("status"),
+             "steps": r.get("steps") or []} for r in runs]
 
 
 def main():
@@ -174,6 +182,8 @@ def main():
         + (["dedupe-skip already_done=%d" % already] if already else []),
         "runs=%d already_done=%d%s" % (len(runs), already,
                                        " (dry-run)" if a.dry_run else ""),
+        detail={"mode": "dry-run" if a.dry_run else "live",
+                "runs": _trace_runs(runs)},
     )
     if a.json:
         print(json.dumps({"runs": runs, "already_done": already}, indent=1))

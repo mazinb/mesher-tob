@@ -154,10 +154,10 @@ class RunIdempotenceTest(unittest.TestCase):
 
     def test_done_run_skips_entirely(self):
         f = flow()
-        a1, s1 = run_flow(f, msg(), [att()], self.state, self.path)
+        a1, s1, _ = run_flow(f, msg(), [att()], self.state, self.path)
         self.assertEqual(s1, "done")
         n1 = len(self.state["runs"]["sbi-statement:m1"]["steps_done"])
-        a2, s2 = run_flow(f, msg(), [att()], self.state, self.path)
+        a2, s2, _ = run_flow(f, msg(), [att()], self.state, self.path)
         self.assertEqual(s2, "already-done")
         self.assertEqual(a2, [])
         self.assertEqual(
@@ -168,7 +168,7 @@ class RunIdempotenceTest(unittest.TestCase):
         # simulate a crash after step 0: state says only step 0 done
         self.state["runs"]["sbi-statement:m1"] = {"steps_done": [0],
                                                   "flow": f["id"]}
-        actions, status = run_flow(f, msg(), [att()], self.state, self.path)
+        actions, status, _ = run_flow(f, msg(), [att()], self.state, self.path)
         self.assertEqual(status, "done")
         self.assertTrue(any("resumed past" in a for a in actions))
         self.assertEqual(len(self.state["runs"]["sbi-statement:m1"]["steps_done"]), 4)
@@ -176,7 +176,7 @@ class RunIdempotenceTest(unittest.TestCase):
     def test_notify_and_bot_writes(self):
         f = flow(steps=[{"type": "notify", "text": "{name}: {subject}"},
                         {"type": "bot", "agent": "ledger"}])
-        actions, status = run_flow(f, msg(subject="stmt jan"), [], self.state, self.path)
+        actions, status, _ = run_flow(f, msg(subject="stmt jan"), [], self.state, self.path)
         self.assertEqual(status, "done")
         with open(engine.NOTIFY_LOG) as fh:
             rec = json.loads(fh.readlines()[-1])

@@ -223,6 +223,8 @@ def poll(dry_run=False, flows_path=trigger.DEFAULT_FLOWS, limit=20,
             + sum((r.get("actions") or [] for r in runs), []),
             "runs=%d already_done=%d views=%d" % (len(runs), already,
                                                   len(msgs)),
+            detail={"mode": "dry-run" if dry_run else "live",
+                    "runs": trigger._trace_runs(runs)},
             path=log_path,
         )
     return runs, already

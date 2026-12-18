@@ -322,32 +322,48 @@ HANDLERS = {"attachment": step_attachment, "unlock": step_unlock, "save": step_s
 def run_flow(flow, msg, atts, engine_state, state_path=ENGINE_STATE):
     """Run the flow's steps for one message, resuming past completed steps.
 
-    Returns (actions, status): actions is one human string per step attempt
-    (for the runlog); status is done | already-done | error.
+    Returns (actions, status, steps): actions is one human string per step
+    attempt (for the runlog); status is done | already-done | error; steps is
+    the structured per-step outcome trail for console traces -- one record per
+    step attempt: {step, i, status: ok|skipped|error, note} with no secrets
+    and no attachment contents (names/counts only).
     """
     key = run_key(flow["id"], str(msg.get("id") or ""))
     run = engine_state["runs"].get(key)
     if run and run.get("status") == "done":
-        return [], "already-done"
+        return [], "already-done", []
+
+    def _note(res):
+        d = (res or {}).get("detail") or (res or {}).get("files") \
+            or (res or {}).get("payload") or (res or {}).get("notified") or ""
+        if isinstance(d, list):
+            return "%d item(s)" % len(d)
+        return str(d)[:120]
 
     ctx = {"key": key, "msg_id": str(msg.get("id")), "msg": msg,
            "attachments": atts or [], "saved": []}
     done = set((run or {}).get("steps_done", []))
-    actions, error = [], None
+    actions, step_recs, error = [], [], None
     for i, step in enumerate(flow["steps"]):
         if i in done:
             actions.append("step%d %s: done (resumed past)" % (i, step["type"]))
+            step_recs.append({"step": step["type"], "i": i, "status": "ok",
+                              "note": "done in an earlier run (resumed)"})
             continue
         try:
             res = HANDLERS[step["type"]](flow, step, ctx)
         except (SystemExit, Exception) as e:  # a failing step stops the run
             actions.append("step%d %s: error %s" % (i, step["type"], e))
+            step_recs.append({"step": step["type"], "i": i, "status": "error",
+                              "note": str(e)[:120]})
             error = "%s: %s" % (step["type"], e)
             break
         tag = "ok" if res.get("status") == "ok" else res.get("status", "ok")
         detail = res.get("detail") or res.get("files") or res.get("payload") or res.get("notified") or ""
         actions.append("step%d %s: %s%s" % (i, step["type"], tag,
                                             (" %s" % detail) if detail else ""))
+        step_recs.append({"step": step["type"], "i": i,
+                          "status": res.get("status", "ok"), "note": _note(res)})
         if step["type"] == "save":
             ctx["saved"] = res.get("files") or []
         # record BEFORE the next step: crash-safe resume point
@@ -364,8 +380,8 @@ def run_flow(flow, msg, atts, engine_state, state_path=ENGINE_STATE):
         run["status"] = "done"
         run["updated"] = now()
         save_engine_state(engine_state, state_path)
-        return actions, "done"
-    return actions, "error"
+        return actions, "done", step_recs
+    return actions, "error", step_recs
 
 
 # ----------------------------------------------------------------- migrate
