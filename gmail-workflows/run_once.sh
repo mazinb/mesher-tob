@@ -50,6 +50,9 @@ if [ -z "$DRY" ]; then
     step "history compact (learn S2)"
     "${PYTHON}" "${HERE}/compact.py" || echo "warn: history compact failed"
 
+    step "task prompt compile (learn S4)"
+    "${PYTHON}" "${HERE}/brain.py" || echo "warn: task prompt compile failed"
+
     step "history stats -> runlog (learn S2, counts only)"
     "${PYTHON}" "${HERE}/history.py" stats-log || echo "warn: history stats failed"
 fi
