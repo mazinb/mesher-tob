@@ -49,6 +49,7 @@ struct RoutinesView: View {
             .refreshable { await load() }
             .navigationTitle("Routines")
             .navigationBarTitleDisplayMode(.inline)
+            .workspaceBar()
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Done") { dismiss() } }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -146,6 +147,7 @@ private struct NewRoutineSheet: View {
             .background(Theme.background)
             .navigationTitle("New routine")
             .navigationBarTitleDisplayMode(.inline)
+            .workspaceBar()
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .topBarTrailing) {

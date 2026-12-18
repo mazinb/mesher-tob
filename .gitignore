@@ -24,3 +24,8 @@ local.properties
 *.p8
 *.p12
 *.mobileprovision
+
+google-services.json
+*service-account*.json
+*.sqlite*
+__pycache__/

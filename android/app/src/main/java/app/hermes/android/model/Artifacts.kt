@@ -61,6 +61,12 @@ data class ArtifactState(
 )
 
 object ArtifactLogic {
+    fun cacheKey(profile: String, session: String): String {
+        val framed = profile.toByteArray().size.toString() + ":" + profile + session
+        return java.security.MessageDigest.getInstance("SHA-256").digest(framed.toByteArray())
+            .joinToString("") { "%02x".format(it) }
+    }
+
     val tools = setOf("write_file", "patch", "edit_file")
     const val MAX_ARTIFACTS = 30
     const val MAX_VERSIONS = 20

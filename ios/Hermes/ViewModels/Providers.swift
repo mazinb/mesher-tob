@@ -123,7 +123,6 @@ extension Machine {
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
         let (data, code) = try await http(req)
-        Log.rpc("\(method) /\(path) → \(code)")
         guard (200..<300).contains(code) else { throw httpError(data, code) }
         return (try? JSONDecoder().decode(JSONValue.self, from: data)) ?? .null
     }

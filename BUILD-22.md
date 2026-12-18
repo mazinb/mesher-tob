@@ -1,0 +1,23 @@
+# Try Build 22
+
+## iPhone
+
+Use a Mac with Xcode, your existing development signing setup, and an unlocked, paired iPhone running iOS 17 or later with Developer Mode enabled. This source package uses the same bundle identifier as Builds 17 through 21. Installing updates the existing app on the phone. Back up important local data before testing. Use another phone to keep the older installation in place.
+
+1. Extract the ZIP and connect your iPhone.
+2. Open **ios/Hermes.xcodeproj** in Xcode. Select the **Hermes** scheme and your iPhone. Verify the signing team under **Signing & Capabilities** and press **Run**. Keep any custom signing or push settings you used for Build 21. Use the included project directly, as the generic project generator template uses a placeholder identifier.
+3. Alternatively, double-click **Install-on-iPhone.command** on your Mac and select the phone by number. It uses the active Xcode command-line tools, checks the build number and installs a Debug build using existing signing assets. If macOS blocks the script or Xcode cannot find your device, use step 2.
+
+## Android
+
+Open the **android** folder in Android Studio and let Gradle sync. Select the app configuration and your paired device, then run. Use the same signing key and application ID as your existing installation for an in-place update.
+
+## Try the changes
+
+- Check that each machine’s default bot has an orange star and uses the same compact row as other bots. Check the plus menu for creation and organization. Check that hidden bots are absent and favorites remain pinned with aligned avatars.
+- Tap the floating grid button to open Capabilities. Search for a visible bot, group, Space or cached chat title or preview. Clear search to return to the roster. Check with the keyboard open and with multiple machines.
+- Open a Space with interests and no update. Tap **Generate now** once. This opens a fresh side chat with that Space’s bot and submits its interests, style and corrections. Review any tool approvals in chat. Generate now explicitly requests public web research and dated source links, including a first edition if no personal history is available. Actual tool availability and permissions are controlled by Hermes. Private account access and modifications are prohibited by the prompt.
+- Return to the Space to see the formatted Markdown answer in Latest and try adding it to the reading list. If you left early, use Refresh after completion. Recovery requires a readable stored transcript containing the original request and a matching answer. Check the chat if your gateway cannot return that transcript.
+- Tap Generate again in Latest to replace an outdated update, including older unhelpful responses. Refresh retrieves existing results. Generate now does not create or edit a daily routine. To schedule a briefing, use Settings → Daily briefing or edit the Space through its options. A newer matching scheduled update takes precedence.
+
+Scheduled briefings retain their own existing web research preference. To enable live research in daily briefings, open Settings → Daily briefing, enable Allow public web research and apply changes. This does not require a new plugin if the gateway already has web tools.

@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>UIBackgroundModes</key>
+	<array><string>remote-notification</string></array>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
@@ -43,7 +45,7 @@
 		<true/>
 	</dict>
 	<key>NSFaceIDUsageDescription</key>
-	<string>Confirms it's you before opening a Hermes vault or letting a bot fill a saved card.</string>
+	<string>Confirms it's you before unlocking the app, opening a Hermes vault or letting a bot fill a saved card.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Hermes connects to the Hermes machines on your local network.</string>
 	<key>NSMicrophoneUsageDescription</key>

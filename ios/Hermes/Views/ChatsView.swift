@@ -5,7 +5,9 @@ import SwiftUI
 struct ChatsView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.openChatRoute) private var openRoute
-    @Binding var showSettings: Bool
+    let menu: () -> Void
+    let capabilities: () -> Void
+    let selectTab: (RootView.Tab) -> Void
     @State private var query = ""
     @State private var loading = false
     @State private var showNewChat = false
@@ -56,6 +58,10 @@ struct ChatsView: View {
                 .listRowSeparator(.hidden)
             }
 
+            if !items.isEmpty && filtered.isEmpty {
+                ContentUnavailableView.search(text:query)
+                    .listRowBackground(Color.clear).listRowSeparator(.hidden)
+            }
             ForEach(sections) { section in
                 Section {
                     ForEach(groupByBot ? section.items.sorted { $0.bot.displayName.localizedCaseInsensitiveCompare($1.bot.displayName) == .orderedAscending } : section.items) { item in
@@ -83,18 +89,18 @@ struct ChatsView: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(Theme.background.ignoresSafeArea())
-        .searchable(text: $query, prompt: "Search chats")
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge:.bottom,spacing:0) {
+            HomeDock(query:$query, selected:.chats, placeholder:"Search chats", selectTab:selectTab, capabilities:capabilities)
+        }
         .refreshable { await load() }
         .overlay { if loading && items.isEmpty { ProgressView().tint(Theme.textSecondary) } }
         .navigationTitle("Chats")
         .navigationBarTitleDisplayMode(.large)
-        .toolbarBackground(Theme.background, for: .navigationBar)
+        .workspaceBar()
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                Button { showSettings = true } label: {
-                    Image(systemName: "gearshape").foregroundStyle(Theme.textPrimary)
-                }
-                .accessibilityLabel("Settings")
+                MenuToggle(action:menu)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
@@ -122,7 +128,7 @@ struct ChatsView: View {
 
     /// Every machine's last good list, so chats stay put while a machine reconnects.
     private var items: [ChatListItem] {
-        store.machines.flatMap(\.cachedChats).sorted { $0.date > $1.date }
+        store.machines.filter(\.isSignedIn).flatMap(\.cachedChats).sorted { $0.date > $1.date }
     }
 
     private func load() async {
@@ -145,7 +151,7 @@ struct ChatsView: View {
     }
 }
 
-private struct ChatListRow: View {
+struct ChatListRow: View {
     let item: ChatListItem
     let showMachine: Bool
     let machineLabel: String?
@@ -210,6 +216,7 @@ private struct NewChatPicker: View {
             .background(Theme.background)
             .navigationTitle("New chat")
             .navigationBarTitleDisplayMode(.inline)
+            .workspaceBar()
             .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() } } }
         }
         .tint(Theme.textPrimary)

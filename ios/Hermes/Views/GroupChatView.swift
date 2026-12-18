@@ -64,7 +64,7 @@ struct GroupChatView: View {
         }
         .background(Theme.background.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(Theme.background, for: .navigationBar)
+        .workspaceBar()
         .toolbar {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 0) {
@@ -249,8 +249,7 @@ private struct GroupComposer: View {
             .accessibilityLabel("Send")
         }
         .padding(10)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(Theme.stroke))
+        .floatingSurface(RoundedRectangle(cornerRadius: 26, style: .continuous))
     }
 }
 
@@ -307,6 +306,7 @@ struct SideChatsSheet: View {
             .background(Theme.background)
             .navigationTitle(bot.displayName)
             .navigationBarTitleDisplayMode(.inline)
+            .workspaceBar()
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
         }
         .tint(Theme.textPrimary)
@@ -320,13 +320,13 @@ struct SideChatsSheet: View {
     }
 }
 
-/// Picks the model a bot runs on (its profile's model, which every Bot Chat
-/// follows). Hermes may ask to confirm an expensive switch.
+/// Chat and bot default changes have separate scopes. Both honor price warnings.
 struct ModelPickerSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let bot: Bot
-    var onChanged: (String) -> Void = { _ in }
+    var chat: BotChat? = nil
+    @State private var saving = false
     @State private var providers: [ModelProvider] = []
     @State private var query = ""
     @State private var loading = true
@@ -339,6 +339,13 @@ struct ModelPickerSheet: View {
         NavigationStack {
             List {
                 if loading { HStack { Spacer(); ProgressView(); Spacer() }.listRowBackground(Color.clear) }
+                if let error { Text(error).font(.footnote).foregroundStyle(Theme.danger) }
+                if let chat {
+                    Section {
+                        Text("Only this conversation · " + chat.modelLabel)
+                        Button("Use bot default") { Task { await pick("", provider: "") } }
+                    }
+                } else { Text("Changes the default model for this bot.") }
                 ForEach(providers) { p in
                     let models = p.models.filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }
                     if !models.isEmpty {
@@ -348,7 +355,7 @@ struct ModelPickerSheet: View {
                                     HStack {
                                         Text(m).foregroundStyle(p.authenticated ? Theme.textPrimary : Theme.textTertiary)
                                         Spacer()
-                                        if bot.model == m && (bot.provider == nil || bot.provider == p.slug) {
+                                        if chat == nil && bot.model == m && (bot.provider == nil || bot.provider == p.slug) {
                                             Image(systemName: "checkmark")
                                         }
                                     }
@@ -361,13 +368,14 @@ struct ModelPickerSheet: View {
                         .listRowBackground(Theme.surface)
                     }
                 }
-                if let error { Text(error).font(.footnote).foregroundStyle(Theme.danger) }
             }
             .searchable(text: $query, prompt: "Search models")
             .scrollContentBackground(.hidden)
             .background(Theme.background)
-            .navigationTitle("Model for \(bot.displayName)")
+            .navigationTitle(chat == nil ? "Model for \(bot.displayName)" : "Chat model")
+            .disabled(saving)
             .navigationBarTitleDisplayMode(.inline)
+            .workspaceBar()
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
             .alert("Switch model?", isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } })) {
                 Button("Keep current", role: .cancel) { confirm = nil }
@@ -386,15 +394,22 @@ struct ModelPickerSheet: View {
     }
 
     private func pick(_ model: String, provider: String, confirmed: Bool = false) async {
-        guard let machine else { return }
+        guard let machine, !saving else { return }
+        saving = true
+        defer { saving = false }
         do {
-            var fields: [String: Any] = ["model": model, "provider": provider]
-            if confirmed { fields["confirm_expensive_model"] = true }
-            if let msg = try await machine.configure(bot, fields) {
+            let warning: String?
+            if let chat {
+                warning = try await chat.switchModel(model, provider: provider, confirmed: confirmed)
+            } else {
+                var fields: [String: Any] = ["model": model, "provider": provider]
+                if confirmed { fields["confirm_expensive_model"] = true }
+                warning = try await machine.configure(bot, fields)
+            }
+            if let msg = warning {
                 confirm = (msg, model, provider)
                 return
             }
-            onChanged(model)
             Haptics.success()
             dismiss()
         } catch {

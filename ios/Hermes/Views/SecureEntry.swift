@@ -60,6 +60,7 @@ struct SecureEntrySheet: View {
             .background(Theme.background)
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
+            .workspaceBar()
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Decline") { finish(nil) }

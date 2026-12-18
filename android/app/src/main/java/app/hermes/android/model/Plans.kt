@@ -33,7 +33,6 @@ data class PlanStep(val id: String, val title: String, val status: PlanStepStatu
             o == "subagent" -> "Subagent"
             o.startsWith("tick") -> "Hermes (tick)"
             o == "hermes" -> "Hermes"
-            o == "mazin" -> "You"
             else -> o
         }
     }
@@ -50,7 +49,7 @@ data class PlanDoc(val title: String, val slug: String, val state: PlanState, va
 
 object PlanParser {
     const val MARKER = "<!-- hermes-plan v1 -->"
-    private val headerKeys = setOf("plan", "state", "goal", "owner", "chat", "created", "updated", "tick", "notify", "max-attempts", "pinged")
+    private val headerKeys = setOf("plan", "state", "goal", "owner", "created", "updated", "tick", "notify", "max-attempts", "pinged")
     private val stepKeys = setOf("status", "owner", "after", "gate", "started", "finished", "lease", "attempts",
         "approved", "pinged", "accept", "verify", "note")
     private val fieldRe = Regex("^- ([a-z][a-z-]*):[ \\t]*(.*)$")
@@ -107,7 +106,30 @@ object PlanParser {
             }
         }
         flush()
+        if (steps.isEmpty() || steps.distinctBy { it.id }.size != steps.size) return null
         return PlanDoc(title, slug, state, goal, updated, steps, log)
+    }
+
+    fun pinned(index: String, home: String): List<String> {
+        if (!home.startsWith("/") || ".." in home.split('/')) return emptyList()
+        val root = "$home/plans/"
+        val filename = Regex("[A-Za-z0-9][A-Za-z0-9_-]{0,127}[.]md")
+        return index.lineSequence().map { it.trim() }.filter {
+            it.startsWith(root) && filename.matches(it.removePrefix(root))
+        }.take(12).toList()
+    }
+
+    fun compatible(text: String, path: String): Boolean {
+        val doc = parse(text) ?: return false
+        val lines = text.split("\n")
+        val headers = lines.takeWhile { !it.startsWith("## ") }
+        return !text.contains('\r') && path.endsWith("/" + doc.slug + ".md") &&
+            lines.count { it == MARKER } == 1 &&
+            headers.filter { it.startsWith("- plan:") } == listOf("- plan: " + doc.slug) &&
+            headers.filter { it.startsWith("- state:") } == listOf("- state: " + doc.state.raw) &&
+            lines.count { it.startsWith("### ") } == doc.steps.size &&
+            lines.filter { it.startsWith("- status:") } == doc.steps.map { "- status: " + it.status.raw } &&
+            doc.steps.all { it.fields["status"] == it.status.raw && it.title.isNotEmpty() }
     }
 
     fun stamp(): String = OffsetDateTime.now().truncatedTo(ChronoUnit.SECONDS).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
@@ -126,21 +148,22 @@ object PlanParser {
         if (i != null) lines[i] = "- state: " + to.raw
         else lines.indexOfFirst { it.startsWith("# ") }.takeIf { it >= 0 }?.let { lines.add(it + 1, "- state: " + to.raw) }
         (0 until head).firstOrNull { lines[it].startsWith("- updated:") }?.let { lines[it] = "- updated: " + stamp() }
-        return appendLog(lines, "plan " + to.raw + " by mazin (phone)")
+        return appendLog(lines, "plan " + to.raw + " via authenticated mobile app")
     }
 
     fun approve(text: String, stepId: String): String? {
         val lines = text.split("\n").toMutableList()
+        val doc = parse(text) ?: return null
+        if (doc.state != PlanState.ACTIVE || doc.steps.none { it.id == stepId && it.status == PlanStepStatus.NEEDS_APPROVAL }) return null
         val h = lines.indexOfFirst { stepRe.find(it)?.groupValues?.get(1) == stepId }
         if (h < 0) return null
         var end = h + 1
         while (end < lines.size && !lines[end].startsWith("### ") && !lines[end].startsWith("## ")) end++
         val drop = setOf("status", "lease", "pinged", "approved", "attempts", "note")
         val body = lines.subList(h + 1, end).filter { l -> fieldRe.find(l)?.groupValues?.get(1)?.let { it !in drop } ?: true }.toMutableList()
-        body.addAll(0, listOf("- status: todo", "- approved: " + stamp() + " by mazin (phone)", "- attempts: 0"))
+        body.addAll(0, listOf("- status: todo", "- approved: " + stamp() + " via authenticated mobile app", "- attempts: 0"))
         val out = lines.subList(0, h + 1) + body + lines.subList(end, lines.size)
-        val fixed = out.map { if (it == "- state: done") "- state: active" else it }.toMutableList()
-        return appendLog(fixed, stepId + " · approved by mazin (phone)")
+        return appendLog(out.toMutableList(), stepId + " · approved via authenticated mobile app")
     }
 
     private fun appendLog(lines: MutableList<String>, msg: String): String {

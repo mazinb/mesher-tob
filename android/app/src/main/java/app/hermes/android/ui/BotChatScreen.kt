@@ -50,7 +50,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -71,6 +70,7 @@ import app.hermes.android.model.Bot
 import app.hermes.android.vm.AppStore
 import app.hermes.android.vm.BotChat
 import app.hermes.android.vm.Voice
+import app.hermes.android.vm.pulseDefault
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.sin
@@ -83,9 +83,10 @@ import kotlin.math.sin
 @Composable
 fun BotChatScreen(bot: Bot, sideSessionID: String?, isSideChat: Boolean, initialTitle: String?) {
     LaunchedEffect(bot.id, sideSessionID, isSideChat) { AppStore.openBotChat(bot, sideSessionID, isSideChat) }
-    DisposableEffect(Unit) {
+    DisposableEffect(bot.id, sideSessionID, isSideChat) {
         onDispose {
-            if (Voice.conversationMode) { Voice.conversationMode = false; Voice.stopListening(); Voice.stopSpeaking() }
+            Voice.cancelListening()
+            Voice.stopSpeaking()
         }
     }
     val chat = AppStore.chat?.takeIf { it.bot.id == bot.id && it.isSideChat == isSideChat && it.requestedSessionID == sideSessionID }
@@ -126,6 +127,10 @@ fun BotChatScreen(bot: Bot, sideSessionID: String?, isSideChat: Boolean, initial
             Box {
                 IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Chat options", tint = Theme.textPrimary) }
                 DropdownMenu(menu, { menu = false }, containerColor = Theme.surface) {
+                    DropdownMenuItem({ Text("Follow-ups") }, {
+                        menu = false
+                        if (chat != null) chat.machine?.let { m -> Nav.push("follow-ups") { PulseScreen(chat,m) } }
+                    })
                     DropdownMenuItem({ Text("Routines") }, { menu = false; Nav.push("routines") { RoutinesScreen(current) } },
                         leadingIcon = { Icon(Icons.Default.Schedule, null) })
                     DropdownMenuItem({ Text("Chats with ${current.displayName}") }, { menu = false; Nav.push("side-chats") { SideChatsScreen(current) } },
@@ -133,6 +138,11 @@ fun BotChatScreen(bot: Bot, sideSessionID: String?, isSideChat: Boolean, initial
                     DropdownMenuItem({ Text("Start a group") }, { menu = false; Nav.push("new-group") { NewGroupScreen(current) } },
                         leadingIcon = { Icon(Icons.Default.Groups, null) })
                     HorizontalDivider(color = Theme.stroke)
+                    DropdownMenuItem({ Text("Open browser") }, { menu = false; chat?.browser?.open() })
+                    DropdownMenuItem({ Text("Let Hermes control") }, {
+                        menu = false
+                        chat?.browser?.let { it.setControl(!it.enabled) }
+                    }, trailingIcon = { Checkbox(chat?.browser?.enabled == true, null) })
                     DropdownMenuItem({ Text("Read replies aloud") }, { Voice.readAloud = !Voice.readAloud },
                         leadingIcon = { Icon(Icons.AutoMirrored.Filled.VolumeUp, null) },
                         trailingIcon = { Checkbox(Voice.readAloud, { Voice.readAloud = it }) })
@@ -146,15 +156,19 @@ fun BotChatScreen(bot: Bot, sideSessionID: String?, isSideChat: Boolean, initial
 
         // Pinned artifacts (hidden until the agent writes a markdown / HTML file in this chat).
         val panelSource = remember(chat, chat.workspaceDir) { chat.machine?.let { MediaSource(it, chat.bot.name, chat.workspaceDir) } }
-        ArtifactPanel(chat.artifacts, panelSource)
-
-        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            if (chat.messages.isEmpty() && !chat.isLoading) {
-                BotEmptyState(current, isSideChat) { chat.draft = it }
-            } else {
-                MessageList(chat)
+        BrowserLinks(chat.browser) {
+            ArtifactPanel(chat.artifacts, panelSource)
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                if (chat.messages.isEmpty() && !chat.isLoading) {
+                    BotEmptyState(current, isSideChat) { chat.draft = it }
+                } else {
+                    MessageList(chat)
+                }
+                if (chat.isLoading) Spinner(24.dp)
             }
-            if (chat.isLoading) Spinner(24.dp)
+        }
+        androidx.compose.runtime.key(chat) {
+            BrowserWindow(chat.browser) { result -> AppScope.launch { chat.sendBrowserResult(result) } }
         }
         BottomStack(chat, current)
     }
@@ -166,12 +180,12 @@ private fun BottomStack(chat: BotChat, bot: Bot) {
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         chat.bannerError?.let { BannerView(it, "Dismiss") { chat.bannerError = null } }
         Voice.error?.let { BannerView(it, "OK") { Voice.error = null } }
-        chat.pendingApproval?.let { a ->
-            if (a.isPaymentFill) PaymentConfirmCard(a) { c -> AppScope.launch { chat.answerApproval(c) } }
-            else ApprovalCard(a) { c -> AppScope.launch { chat.answerApproval(c) } }
+        chat.machine?.let { machine ->
+            chat.attentionItem?.let { item ->
+                androidx.compose.runtime.key(item.id) { AttentionCard(machine, item) }
+                if (machine.attentionErrorID == item.id) ErrorText(machine.attentionError)
+            }
         }
-        chat.pendingClarify?.let { c -> key(c.id) { ClarifyCard(c) { ans -> AppScope.launch { chat.answerClarify(ans) } } } }
-        chat.clarifyReceipt?.let { r -> if (chat.pendingClarify == null) ClarifyReceiptCard(r) }
         chat.statusLine?.let { s ->
             Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Spinner(12.dp); Spacer(Modifier.width(8.dp))
@@ -179,7 +193,7 @@ private fun BottomStack(chat: BotChat, bot: Bot) {
             }
         }
         if (Voice.conversationMode) VoiceConversationBar { AppScope.launch { chat.toggleConversation() } }
-        else Composer(chat) { Nav.push("model-picker") { ModelPickerScreen(bot) { chat.modelLabel = it } } }
+        else Composer(chat) { Nav.push("model-picker") { ModelPickerScreen(bot, chat) } }
     }
 }
 
@@ -201,7 +215,7 @@ private fun VoiceConversationBar(onEnd: () -> Unit) {
         }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(if (Voice.isSpeaking) "Speaking" else if (Voice.isListening) "Listening" else "Thinking",
+            Text(if (Voice.isSpeaking) "Speaking" else if (Voice.isListening) "Listening" else if (Voice.isStarting) "Starting microphone…" else "Thinking",
                 color = Theme.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             Text(if (Voice.isListening && Voice.transcript.isNotEmpty()) Voice.transcript else "Pause to send. Tap end to stop.",
                 color = Theme.textSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -261,8 +275,7 @@ private fun MessageList(chat: BotChat) {
 
     val media = remember(chat, chat.workspaceDir) { chat.machine?.let { MediaSource(it, chat.bot.name, chat.workspaceDir) } }
     CompositionLocalProvider(LocalMediaSource provides media, LocalCollapseThinking provides chat.typingMidTurn,
-        LocalArtifactBook provides chat.artifacts,
-        LocalClarify provides ClarifyContext(chat.pendingClarify != null) { t -> scope.launch { chat.send(t) } }) {
+        LocalArtifactBook provides chat.artifacts) {
     PullToRefreshBox(isRefreshing = refreshing, onRefresh = { scope.launch { refreshing = true; chat.attach(); refreshing = false } },
         modifier = Modifier.fillMaxSize()) {
         LazyColumn(state = state, modifier = Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {

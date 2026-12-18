@@ -9,6 +9,11 @@ import app.hermes.android.model.AvatarShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
+import androidx.compose.material.icons.filled.Forum
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -65,66 +71,133 @@ import app.hermes.android.vm.AppStore
 import app.hermes.android.vm.Machine
 import app.hermes.android.vm.MachineStatus
 import kotlinx.coroutines.launch
-import java.util.Calendar
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import app.hermes.android.vm.pulseDefault
 
 /** The default screen: Bot Mode's roster across every machine, one section per machine. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BotsHomeScreen() {
+fun BotsHomeScreen(openMenu: () -> Unit) {
     val scope = rememberCoroutineScope()
-    var refreshing by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize()) {
-        TopBar("Hermes", titleContent = {
-            HermesMark(26.dp); Spacer(Modifier.width(8.dp))
-            Text("Hermes", color = Theme.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-        }) {
-            IconButton({ Nav.push("settings") { SettingsScreen() } }) { Icon(Icons.Default.Settings, "Settings", tint = Theme.textPrimary) }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        while (true) {
+            AppStore.machines.forEach { m -> m.attention = m.attention.filter { it.deadline > System.currentTimeMillis() } }
+            kotlinx.coroutines.delay(5000)
         }
-        PullToRefreshBox(isRefreshing = refreshing, onRefresh = {
-            scope.launch { refreshing = true; AppStore.wakeAll(); refreshing = false }
-        }, modifier = Modifier.fillMaxSize()) {
-            LazyColumn(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-                item {
-                    Column(Modifier.widthIn(max = Theme.maxContentWidth).fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp)) {
-                        val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-                        Text(if (h < 12) "Good morning" else if (h < 18) "Good afternoon" else "Good evening",
-                            color = Theme.textPrimary, fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
-                        Text(if (AppStore.allBots.isEmpty()) "Connect a Hermes machine to see your bots." else "Who do you want to talk to?",
-                            color = Theme.textSecondary, fontSize = 15.sp)
+    }
+    var refreshing by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    val term = query.trim()
+    val roster = rememberLazyListState()
+    val results = rememberLazyListState()
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    var create by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(term) { if (term.isNotEmpty()) results.scrollToItem(0) }
+    Column(Modifier.fillMaxSize().imePadding(),horizontalAlignment=Alignment.CenterHorizontally) {
+        TopBar("Hermes",titleContent={ MenuTitle("",openMenu) }) {
+            val count = AppStore.machines.sumOf { it.attention.size }
+            if (count>0) TextButton({ Nav.push("attention") { AttentionInbox() } }) { Text("Needs attention ($count)") }
+            Box {
+                IconButton({ create=true },Modifier.size(44.dp).floatingSurface()) {
+                    Icon(Icons.Default.Add,"Create or organize",tint=Theme.textPrimary)
+                }
+                DropdownMenu(create,{ create=false }) {
+                    if (AppStore.machines.any { it.isShownConnected }) {
+                        DropdownMenuItem({ Text("New bot") },{ create=false; Nav.push("new-bot") { NewBotScreen() } })
+                        DropdownMenuItem({ Text("New group") },{ create=false; Nav.push("new-group") { NewGroupScreen(null) } })
                     }
-                }
-                if (!AppStore.hasMachines) item {
-                    BannerView("Add your first Hermes machine to see its bots.", "Add") { Nav.push("settings") { SettingsScreen() } }
-                }
-                for (m in AppStore.machines) {
-                    item(key = "m-${m.id}") { MachineSection(m) }
-                }
-                if (AppStore.machines.any { it.isShownConnected }) item {
-                    Row(Modifier.widthIn(max = Theme.maxContentWidth).fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        HomeAction("New bot", Icons.Default.Add, Modifier.weight(1f)) { Nav.push("new-bot") { NewBotScreen() } }
-                        HomeAction("New group", Icons.Default.Groups, Modifier.weight(1f)) { Nav.push("new-group") { NewGroupScreen(null) } }
-                    }
-                }
-                item { Spacer(Modifier.height(96.dp)) }
-            }
-            // Grok-style grid+ button: apps and skills for a bot.
-            if (AppStore.machines.any { it.isShownConnected }) {
-                CapabilitiesButton(Modifier.align(Alignment.BottomStart).padding(start = 20.dp, bottom = 6.dp)) {
-                    Nav.push("capabilities") { CapabilitiesScreen() }
+                    DropdownMenuItem({ Text("Create a space") },{ create=false; showHub("Spaces") })
+                    DropdownMenuItem({ Text("Organize bots") },{ create=false; Nav.push("organize") { RosterSettings() } })
                 }
             }
+        }
+        PullToRefreshBox(isRefreshing=refreshing,onRefresh={
+            scope.launch { refreshing=true; try { AppStore.wakeAll() } finally { refreshing=false } }
+        },modifier=Modifier.weight(1f).widthIn(max=Theme.maxContentWidth).fillMaxWidth()) {
+            LazyColumn(Modifier.fillMaxSize(),state=if (term.isBlank()) roster else results) {
+                if (term.isEmpty()) {
+                    if (!AppStore.hasMachines) item {
+                        BannerView("Add your first Hermes machine to see its bots.","Add") { Nav.push("settings") { SettingsScreen() } }
+                    }
+                    for (m in AppStore.machines) item(key=m.id) { MachineSection(m) }
+                } else {
+                    var found=false
+                    fun matches(vararg text:String) = text.any { it.contains(term,ignoreCase=true) }
+                    for (m in AppStore.machines.filter { it.isSignedIn }) {
+                        val visible=m.homeBots
+                        val ids=visible.map { it.id }.toSet()
+                        val bots=visible.filter { matches(it.displayName,it.name,it.title,it.description,it.preview) }
+                        val rooms=m.rooms.filter { matches(it.name) }
+                        val chats=m.cachedChats.filter { it.bot.id in ids && matches(it.title,it.preview) }
+                        val spaces=visible.flatMap { b ->
+                            m.alerts.pulse.profiles[b.name]?.spaces.orEmpty()
+                                .filter { it.visible && matches(it.name,it.interests) }.map { b to it }
+                        }
+                        if (bots.isEmpty() && rooms.isEmpty() && chats.isEmpty() && spaces.isEmpty()) continue
+                        found=true
+                        if (AppStore.machines.size>1) item { Text(m.label,Modifier.padding(16.dp),color=Theme.textSecondary) }
+                        items(bots) { b -> BotRow(b, m.pulseDefault?.id == b.id, b.name in m.favorites) { Nav.openRoute(ChatRoute.BotChatRoute(b)) } }
+                        items(rooms) { r -> GroupRow(r,m) { Nav.openRoute(ChatRoute.Group(m.id,r.id,r.name)) } }
+                        items(spaces) { (b,s) ->
+                            Column(Modifier.fillMaxWidth().clickable { focus.clearFocus(); showHub("Reader",b.id,s.id) }.padding(16.dp)) {
+                                Text(s.symbol+"  "+s.name,color=Theme.textPrimary,fontWeight=FontWeight.SemiBold)
+                                Text("Space · "+b.displayName,color=Theme.textSecondary)
+                            }
+                        }
+                        items(chats) { c ->
+                            ChatListRow(c,false,{ Nav.openRoute(ChatRoute.Side(c.bot,c.sessionID,c.title)) },{})
+                        }
+                    }
+                    if (!found) item { Text("No matches",Modifier.padding(24.dp),color=Theme.textSecondary) }
+                }
+            }
+        }
+        HomeDock(query,{ query=it },Nav.Tab.BOTS,"Search")
+    }
+}
+
+/** Shared compact dock for the two list roots. Uses the existing capabilities screen
+ * and leaves enough measured height for the list, keyboard and system navigation. */
+@Composable
+fun HomeDock(query: String, onChange: (String) -> Unit, selected: Nav.Tab, placeholder: String) {
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    Column(Modifier.widthIn(max=Theme.maxContentWidth).fillMaxWidth()
+        .padding(horizontal=20.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+        SearchBar(query,onChange,placeholder,
+            Modifier,docked=true)
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
+            horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.weight(1f).floatingSurface()
+                .selectableGroup().padding(4.dp),
+                horizontalArrangement=Arrangement.spacedBy(4.dp),verticalAlignment=Alignment.CenterVertically) {
+                HomeTabButton("Bots",Icons.Default.Groups,selected==Nav.Tab.BOTS,Modifier.weight(1f)) {
+                    focus.clearFocus(); Nav.selectTab(Nav.Tab.BOTS)
+                }
+                HomeTabButton("Chat",Icons.Default.Forum,selected==Nav.Tab.CHATS,Modifier.weight(1f)) {
+                    focus.clearFocus(); Nav.selectTab(Nav.Tab.CHATS)
+                }
+            }
+            CapabilitiesButton { focus.clearFocus(); Nav.push("capabilities") { CapabilitiesScreen() } }
         }
     }
 }
 
 @Composable
-private fun HomeAction(title: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier, onClick: () -> Unit) {
-    Row(modifier.height(44.dp).clip(CircleShape).border(1.dp, Theme.strokeStrong, CircleShape).clickable(onClick = onClick),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-        Icon(icon, null, tint = Theme.textPrimary, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(6.dp))
-        Text(title, color = Theme.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+private fun HomeTabButton(title: String, icon: ImageVector, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val color = if (selected) Theme.textPrimary else Theme.textSecondary
+    Column(modifier.clip(CircleShape).background(if (selected) Theme.textPrimary.copy(alpha=0.09f) else Color.Transparent)
+        .selectable(selected=selected, role=Role.Tab, onClick=onClick)
+        .heightIn(min=48.dp).padding(horizontal=6.dp, vertical=3.dp),
+        verticalArrangement=Arrangement.Center, horizontalAlignment=Alignment.CenterHorizontally) {
+        Icon(icon, null, tint=color, modifier=Modifier.size(22.dp))
+        Spacer(Modifier.height(2.dp))
+        Text(title, color=color, fontSize=12.sp, lineHeight=16.sp,
+            fontWeight=if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines=1, overflow=TextOverflow.Ellipsis)
     }
 }
 
@@ -144,7 +217,7 @@ private fun MachineSection(machine: Machine) {
                 Icon(if (collapsed) Icons.Default.KeyboardArrowRight else Icons.Default.KeyboardArrowDown, null, tint = Theme.textTertiary)
             }
         }
-        if (collapsed) return@Column
+        if (collapsed && (AppStore.machines.size>1 || !machine.isShownConnected)) return@Column
         when (val s = machine.shownStatus) {
             is MachineStatus.Failed -> BannerView(s.message, if (machine.isSignedIn) "Retry" else "Sign in") {
                 if (machine.isSignedIn) app.hermes.android.core.AppScope.launch { machine.connect() }
@@ -159,7 +232,11 @@ private fun MachineSection(machine: Machine) {
         if (machine.isLoading && machine.bots.isEmpty()) {
             repeat(2) { BotRowSkeleton() }
         } else {
-            for (bot in machine.bots) BotRow(bot) { Nav.openRoute(ChatRoute.BotChatRoute(bot)) }
+            for (bot in machine.homeBots) {
+                BotRow(bot, machine.pulseDefault?.id == bot.id, bot.name in machine.favorites) {
+                    Nav.openRoute(ChatRoute.BotChatRoute(bot))
+                }
+            }
         }
     }
 }
@@ -190,11 +267,18 @@ private fun GroupRow(room: Room, machine: Machine, onClick: () -> Unit) {
 }
 
 @Composable
-fun BotRow(bot: Bot, onClick: () -> Unit) {
+fun BotRow(bot: Bot, isDefault: Boolean = false, favorite: Boolean = false, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Box {
             BotAvatar(bot, 52.dp)
+            if (isDefault || favorite) {
+                val label = if (isDefault && favorite) "Default bot, favorite" else if (isDefault) "Default bot" else "Favorite"
+                Icon(Icons.Default.Star, label, tint = if (isDefault) Color.White else Color.Black,
+                    modifier = Modifier.align(Alignment.TopEnd).size(20.dp)
+                        .background(if (isDefault) Color(0xFFF28B20) else Color(0xFFFFD54F), CircleShape)
+                        .border(2.dp, Theme.background, CircleShape).padding(4.dp))
+            }
             if (bot.isWorking) Box(Modifier.align(Alignment.BottomEnd).size(14.dp).clip(CircleShape).background(Theme.background).padding(2.5.dp)
                 .clip(CircleShape).background(Theme.success))
         }
@@ -210,7 +294,7 @@ fun BotRow(bot: Bot, onClick: () -> Unit) {
                 bot.lastActive?.let { Text(relativeTime(it), color = Theme.textTertiary, fontSize = 12.sp) }
             }
             Text(bot.preview.ifEmpty { bot.description.ifEmpty { "Say hello to ${bot.displayName}" } },
-                color = Theme.textSecondary, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                color = Theme.textSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -345,6 +429,69 @@ fun NewGroupScreen(preselected: Bot?) {
                 Text("Pick two or more bots. Mention one with @name to ask it directly, or @all to ask everyone.",
                     color = Theme.textTertiary, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 28.dp, vertical = 8.dp))
                 ErrorText(error)
+            }
+        }
+    }
+}
+
+@Composable
+fun AttentionCard(machine: Machine, item: Machine.AttentionItem) {
+    val scope = app.hermes.android.core.AppScope
+    androidx.compose.runtime.LaunchedEffect(item.id) {
+        kotlinx.coroutines.delay((item.deadline - System.currentTimeMillis()).coerceAtLeast(0))
+        machine.attention = machine.attention - item
+    }
+    if (!machine.isConnected || item.id in machine.sending) { Spinner(); return }
+    item.approval?.let { a ->
+        val send: (String) -> Unit = { choice -> scope.launch { machine.respond(item, choice) } }
+        if (a.isPaymentFill) PaymentConfirmCard(a, send) else ApprovalCard(a, send)
+    }
+    item.question?.let { q -> ClarifyCard(q) { answers -> scope.launch { machine.respond(item, answers = answers) } } }
+}
+
+@Composable
+fun AttentionInbox() {
+    val scope = rememberCoroutineScope()
+    androidx.compose.runtime.LaunchedEffect(Unit) { AppStore.machines.forEach { it.refreshApprovals() } }
+    OverlayScreen("Needs attention", actions = {
+        androidx.compose.material3.TextButton({ scope.launch { AppStore.machines.forEach { it.refreshApprovals() } } }) { Text("Refresh") }
+    }) {
+        LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            item { Text("Live approvals and questions from connected machines. Open a chat to recover its pending questions.", color = Theme.textSecondary) }
+            if (AppStore.machines.all { it.attention.isEmpty() }) item { Text("No pending requests", color = Theme.textPrimary) }
+            for (m in AppStore.machines) {
+                item { ErrorText(m.attentionError) }
+                for (request in m.attention) item(key = request.id) {
+                    Column {
+                        Text(m.label + " · " + (request.profile ?: "Session"), color = Theme.textPrimary, fontWeight = FontWeight.Bold)
+                        Text(request.sid, color = Theme.textSecondary, fontSize = 12.sp)
+                        AttentionCard(m, request)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RosterSettings() {
+    OverlayScreen("Organize bots") {
+        LazyColumn {
+            item { Text("Favorites appear first on each machine. Hiding a bot only changes the Bots tab on this device.",
+                color = Theme.textSecondary, modifier = Modifier.padding(16.dp)) }
+            for (m in AppStore.machines.filter { it.isSignedIn }) item {
+                FormSection(m.label) {
+                    for (b in m.bots) Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton({
+                            m.favorites = if (b.name in m.favorites) m.favorites - b.name else m.favorites + b.name
+                            m.saveRoster()
+                        }) { Text(if (b.name in m.favorites) "★" else "☆", color = Theme.textPrimary, fontSize = 24.sp) }
+                        FormToggle(b.displayName, b.name !in m.hiddenBots) { visible ->
+                            m.hiddenBots = if (visible) m.hiddenBots - b.name else m.hiddenBots + b.name
+                            m.saveRoster()
+                        }
+                    }
+                }
             }
         }
     }

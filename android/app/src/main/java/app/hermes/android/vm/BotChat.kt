@@ -6,7 +6,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.hermes.android.core.AppScope
 import app.hermes.android.core.Haptics
-import app.hermes.android.core.Log
 import app.hermes.android.core.arr
 import app.hermes.android.core.bool
 import app.hermes.android.core.dbl
@@ -18,7 +17,6 @@ import app.hermes.android.model.Bot
 import app.hermes.android.model.ChatMessage
 import app.hermes.android.model.PendingApproval
 import app.hermes.android.model.PendingAttachment
-import app.hermes.android.model.ClarifyReceipt
 import app.hermes.android.model.PendingClarify
 import app.hermes.android.model.Role
 import app.hermes.android.model.SecureRequest
@@ -47,6 +45,7 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
         }
     }
 
+    private val cacheID = machine.cacheID
     private val machineRef = WeakReference(machine)
     val machine: Machine? get() = machineRef.get()
     val requestedSessionID: String? = sideSessionID
@@ -63,17 +62,15 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
     var isStreaming by mutableStateOf(false)
     var statusLine by mutableStateOf<String?>(null)
     var bannerError by mutableStateOf<String?>(null)
-    var pendingApproval by mutableStateOf<PendingApproval?>(null)
-    var pendingClarify by mutableStateOf<PendingClarify?>(null)
-    /** The answer the user just gave to a clarify card, shown until the turn moves on. */
-    var clarifyReceipt by mutableStateOf<ClarifyReceipt?>(null)
-    /** Server requests we already answered, so a resume snapshot taken before the gateway settled them can't bring the card back. */
-    private val answeredRequests = mutableSetOf<String>()
+    val attentionItem get() = machine?.attention?.firstOrNull {
+        owns(it.sid) && (it.profile == null || it.profile == bot.name) && it.deadline > System.currentTimeMillis()
+    }
     var secureRequest by mutableStateOf<SecureRequest?>(null)
     var modelLabel by mutableStateOf(bot.model ?: "Default model")
     /** The chat's working folder on the machine (relative file paths in tool calls start here). */
     var workspaceDir by mutableStateOf<String?>(null)
     /** Markdown files and HTML mini-apps the agent wrote in this chat (the pinned panel), saved on the phone. */
+    val browser = ChatBrowser()
     val artifacts = ArtifactBook()
 
     var draft by mutableStateOf("")
@@ -110,7 +107,21 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
         }
 
     /** Subscribe to the chat (`session.resume`), then paint the full stored transcript. Safe to repeat. */
+    private var attaching = false
+    private var attachPending = false
+
     suspend fun attach() {
+        if (attaching) { attachPending = true; return }
+        attaching = true
+        try {
+            do {
+                attachPending = false
+                attachOnce()
+            } while (attachPending)
+        } finally { attaching = false }
+    }
+
+    private suspend fun attachOnce() {
         val gw = gateway ?: return
         if (gw.state != GatewayClient.State.Ready) return
         val target = machine?.bot(bot.name) ?: bot
@@ -123,12 +134,10 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
             val wasStreaming = isStreaming
             val snap = gw.request("session.resume", params)
             adopt(snap, keepMessages = true)
-            Log.chat("attach ${bot.name} resume=$resumeID runtime=$runtimeID stored=$storedID running=$isStreaming")
             if (!wasStreaming || !isStreaming) reloadTranscript()
             ensureLivePlaceholder()
             drainQueueIfIdle()   // the reply may have ended while we were disconnected
         } catch (e: Exception) {
-            Log.chat("attach ${bot.name} FAILED: ${e.message}")
             bannerError = e.message
         } finally {
             isLoading = false
@@ -144,26 +153,32 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
     }
 
     /** Re-read the stored transcript (full trace, compacted history included). */
+    private var transcriptRevision = 0
+
     suspend fun reloadTranscript() {
         val m = machine ?: return
         val sid = transcriptID ?: return
+        val revision = ++transcriptRevision
         try {
             val (rows, earlier) = m.transcript(sid, bot)
+            if (sid != transcriptID || revision != transcriptRevision) return
             val fresh = ChatMessage.fromTranscript(rows)
-            Log.chat("transcript $sid: ${rows.size} rows -> ${fresh.size} messages")
-            if (fresh.isNotEmpty() && (fresh.size >= messages.count { !it.isStreaming } || !isStreaming)) {
+            if (fresh.size < messages.count { !it.isStreaming }) return
+            if (fresh.isNotEmpty()) {
                 val live = if (isStreaming) messages.lastOrNull()?.takeIf { it.isStreaming } else null
                 messages = fresh + listOfNotNull(live)
                 syncArtifacts(live = false)
             }
             earlierCursor = earlier
         } catch (e: Exception) {
-            Log.chat("transcript $sid FAILED: ${e.message}")
             val gw = gateway ?: return
             val rid = runtimeID ?: storedID ?: return
             val params = HashMap<String, Any?>(mapOf("session_id" to rid, "profile" to bot.name, "source" to "gui"))
             if (!canonical) params["inline_images"] = false
-            try { adopt(gw.request("session.resume", params)) } catch (_: Exception) {}
+            try {
+                val snapshot = gw.request("session.resume", params)
+                if (sid == transcriptID && revision == transcriptRevision) adopt(snapshot, keepMessages = messages.isNotEmpty())
+            } catch (_: Exception) {}
         }
     }
 
@@ -181,6 +196,25 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
             syncArtifacts(older.flatMap { it.tools }, live = false, older = true)
         } catch (_: Exception) {
         } finally { loadingEarlier = false }
+    }
+
+    suspend fun switchModel(model: String, provider: String, confirmed: Boolean): String? {
+        val gw = gateway ?: throw RpcError(-2, "Not connected")
+        check(machine?.cacheID == cacheID && !isStreaming && !attaching) { "Wait for the conversation to finish loading or replying." }
+        val reset = model.isEmpty()
+        require(reset || listOf(model, provider).all { it.isNotEmpty() && !it.startsWith("-") && it.none { c -> c.isWhitespace() } }) {
+            "Unsupported model or provider name."
+        }
+        val sid = ensureSession()
+        check(sid.isNotBlank() && machine?.cacheID == cacheID)
+        val result = gw.request("config.set", mapOf(
+            "session_id" to sid, "profile" to bot.name, "scope" to "session", "key" to "model",
+            "value" to if (reset) "reset" else "$model --provider $provider --session",
+            "confirm_expensive_model" to confirmed))
+        if (result["confirm_required"].bool == true) return result["confirm_message"].str ?: "This model may cost more."
+        check(result["scope"].str == "session" && runtimeID == sid) { "Gateway did not confirm a session model. Refresh this chat." }
+        modelLabel = if (reset) machine?.bot(bot.name)?.model ?: "Default model" else model
+        return null
     }
 
     private suspend fun ensureSession(): String {
@@ -219,9 +253,10 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
     private fun syncArtifacts(tools: List<ToolActivity>? = null, live: Boolean, older: Boolean = false) {
         val m = machine
         val key = transcriptID ?: runtimeID
-        if (m != null && key != null) artifacts.bind(m.id, key)
+        if (m?.cacheID != cacheID) return
+        if (key != null) artifacts.bind(cacheID, app.hermes.android.model.ArtifactLogic.cacheKey(bot.name, key))
         val fetch = artifacts.ingest(tools ?: messages.flatMap { it.tools }, workspaceDir, live, older)
-        if (!live) syncPinnedPlans()
+        if (!older && !isSideChat && key != null && m != null) syncPlans(m, key)
         if (!live || fetch.isEmpty() || m == null) return
         val profile = bot.name
         AppScope.launch {
@@ -232,30 +267,26 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
         }
     }
 
-    private var plansCheckedAt = 0L
-
-    /**
-     * Plans Hermes pinned on the machine (<profile home>/plans/PINNED, one path per line). A cron tick writes
-     * them, not this chat, so the tool-call scan never sees them; they're pinned here instead.
-     */
-    private fun syncPinnedPlans() {
-        val m = machine ?: return
-        if ((transcriptID ?: runtimeID) == null) return
-        val nowMs = System.currentTimeMillis()
-        if (nowMs - plansCheckedAt < 20_000) return
-        plansCheckedAt = nowMs
-        val profile = bot.name
-        val index = bot.path.ifEmpty { "~/.hermes" } + "/plans/PINNED"
+    private var lastPlanCheck = 0L
+    private fun syncPlans(m: Machine, session: String) {
+        val now = System.currentTimeMillis()
+        if (!m.isConnected || m.cacheID != cacheID || now - lastPlanCheck < 30_000) return
+        lastPlanCheck = now
+        val epoch = m.planEpoch
         AppScope.launch {
-            val f = try { m.readText(index, profile) } catch (e: CancellationException) { throw e } catch (_: Exception) { null } ?: return@launch
-            if (f.binary) return@launch
-            val paths = f.text.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") && it.lowercase().endsWith(".md") }
-            for (p in paths) {
-                val added = artifacts.pin(p)
-                val have = artifacts.state.artifacts.firstOrNull { it.path == p }?.current != null
-                if (added || !have) {
-                    val t = try { m.readText(p, profile) } catch (e: CancellationException) { throw e } catch (_: Exception) { null } ?: continue
-                    if (!t.binary) artifacts.recordRead(p, t.text, t.truncated)
+            fun current() = (transcriptID ?: runtimeID) == session && m.cacheID == cacheID && m.planEpoch == epoch && m.isConnected
+            val paths = try { m.pinnedPlans(bot.name) }
+                catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+            if (!current()) return@launch
+            artifacts.controlledPlans = paths.toSet()
+            for (path in paths) {
+                if (!current()) break
+                val f = try { m.readText(path, bot.name) }
+                    catch (e: CancellationException) { throw e } catch (_: Exception) { continue }
+                if (current() && f.path == path && !f.binary && !f.truncated && !artifacts.isDirty(path) &&
+                    app.hermes.android.model.PlanParser.parse(f.text) != null) {
+                    artifacts.pin(path)
+                    artifacts.recordRead(path, f.text, false)
                 }
             }
         }
@@ -273,35 +304,60 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
         // (missed message.complete) must not leave the chat stuck "streaming".
         (snap["running"].bool ?: snap["status"].str?.let { it == "running" })?.let { isStreaming = it }
         if (isStreaming) ensureLivePlaceholder()
-        for (p in snap["prompts"].arr.orEmpty()) {
-            val pid = p["prompt_id"].str ?: newId()
-            val gen = p["execution_generation"].dbl?.toInt()
-            if (p["kind"].str == "clarify") pendingClarify = PendingClarify.from(pid, p, null, gen)
-            else pendingApproval = PendingApproval.from(pid, p, null, gen)
-        }
-        // Server→client requests (approval, clarify) still unanswered. The gateway doesn't resend the request
-        // frame to a client that reconnects: it lists them here, and the client has to show them again.
-        // Without this the agent sits parked on the question until its timeout.
-        for (r in snap["open_requests"].arr.orEmpty()) {
-            val method = r["method"].str
-            val id = r["id"] ?: continue
-            if (method != "clarify" && method != "approval") continue
-            val rid = id.str ?: newId()
-            val params = r["params"] ?: continue
-            if (rid in answeredRequests) continue
-            if (method == "clarify") {
-                if (pendingClarify?.id == rid) continue
-                clarifyReceipt = null
-                pendingClarify = PendingClarify.from(rid, params, id, null)
-            } else {
-                val aid = params["request_id"].str ?: rid
-                if (pendingApproval?.id == aid) continue
-                pendingApproval = PendingApproval.from(aid, params, id, null)
+        val m = machine ?: return
+        val sid = runtimeID ?: return
+        if (m.cacheID != cacheID) return
+        snap["prompts"].arr?.let { prompts ->
+            m.attention = m.attention.filterNot { it.sid == sid && it.rpc == null && it.generation != null && (it.profile == null || it.profile == bot.name) }
+            for (p in prompts) {
+                val kind = p["kind"].str ?: continue
+                if (kind == "clarify" || kind == "approval") m.track(kind, sid, bot.name, p, p["execution_generation"].dbl?.toInt() ?: generation)
             }
         }
     }
 
     // Sending
+
+    private data class SpaceRequest(val id:String,val signature:String,val prompt:String,val session:String?=null)
+    private var spaceRequest:SpaceRequest? = null
+    suspend fun generateSpace(space:PulseSpace,web:Boolean) {
+        val m=machine
+        if (m==null || !isSideChat || messages.isNotEmpty() || storedID!=null || isStreaming ||
+            m.cacheID!=cacheID || !m.isConnected || AppStore.chat!==this ||
+            m.alerts.pulse.profiles[bot.name]?.spaces?.any { it.id==space.id && it.summary==space.summary }!=true) {
+            bannerError="Couldn’t start the update. Reopen the space and try again."
+            return
+        }
+        val prompt=space.oneTimePrompt(web)
+        spaceRequest=SpaceRequest(space.id,digest(space.summary),prompt)
+        submit(prompt,emptyList())
+    }
+
+    private fun markSpaceSession(session:String) {
+        val req=spaceRequest ?: return
+        val m=machine ?: return
+        if (m.cacheID!=cacheID) return
+        val profile=m.alerts.pulse.profiles[bot.name] ?: return
+        if (session.isNotEmpty()) spaceRequest=req.copy(session=session)
+        val items=profile.spaces.map {
+            if (it.id==req.id && digest(it.summary)==req.signature &&
+                (session.isNotEmpty() || req.session!=null && it.pendingSession==req.session)) it.copy(pendingSession=session) else it
+        }
+        if (items!=profile.spaces) m.alerts.pulse.put(bot.name,profile.copy(spaces=items))
+    }
+
+    private fun saveSpaceReply(reply:String) {
+        val req=spaceRequest ?: return
+        val m=machine ?: return
+        if (!m.isSignedIn || m.cacheID!=cacheID || reply.isBlank() || messages.lastOrNull { it.role==Role.USER }?.text!=req.prompt) return
+        val profile=m.alerts.pulse.profiles[bot.name] ?: return
+        val items=profile.spaces.map { space ->
+            if (space.id==req.id && digest(space.summary)==req.signature && req.session!=null && space.pendingSession==req.session)
+                space.copy(pendingSession="",generated=reply.take(32000),generatedFor=req.signature,generatedAfter=profile.last)
+            else space
+        }
+        m.alerts.pulse.put(bot.name,profile.copy(spaces=items))
+    }
 
     suspend fun send(override: String? = null) {
         val text = (override ?: draft).trim()
@@ -309,16 +365,6 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
         val files = attachments
         draft = ""
         attachments = emptyList()
-        pendingClarify?.let { c ->
-            // A parked question owns the turn: the agent is blocked on it, so a message queued behind it would
-            // only go out after the question times out. Typing is a custom answer to a single question;
-            // anything else (several questions, a file) skips it first.
-            if (c.questions.size == 1 && files.isEmpty() && text.isNotEmpty()) {
-                answerClarify(mapOf(c.questions[0].qid to text))
-                return
-            }
-            answerClarify(emptyMap())
-        }
         if (isStreaming) {
             // Mid-reply: queue it. It goes out when this reply ends, or now via "Send now".
             queuedMessages = queuedMessages + QueuedMessage(text, files)
@@ -344,6 +390,7 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
             }
             return
         }
+        browser.stop()
         bannerError = null
         Haptics.tap()
 
@@ -357,6 +404,7 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
 
         try {
             val sid = ensureSession()
+            if (spaceRequest!=null) markSpaceSession(storedID ?: sid)
             val attached = ArrayList<Map<String, String>>()
             val fileRefs = ArrayList<String>()
             for (f in files) {
@@ -382,9 +430,11 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
                 params["submission_id"] = newId()
                 if (attached.isNotEmpty()) params["attachments"] = attached
             }
+            val addProtocol = browser.enabled && !browser.protocolSent
+            if (addProtocol) params["text"] = params["text"].toString() + app.hermes.android.model.BrowserProtocol.NOTE
             if (fromQueue) params["queued"] = true
-            Log.chat("submit -> runtime=$sid stored=$storedID canonical=$canonical queued=$fromQueue")
             val res = gw.request("prompt.submit", params)
+            if (addProtocol && browser.enabled) browser.protocolSent = true
             res["execution_generation"].dbl?.let { generation = it.toInt() }
             submittingQueued = null
             queuedBubblesAdded = false
@@ -393,7 +443,29 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
         }
     }
 
+    suspend fun sendBrowserResult(text: String) {
+        val gw = gateway ?: return
+        val sid = runtimeID ?: return
+        if (AppStore.chat !== this || !browser.enabled || isStreaming || queuedMessages.isNotEmpty() ||
+            gw.state != GatewayClient.State.Ready || text.length > 16000) {
+            bannerError = "Browser results were not sent. Check this chat and connection."
+            return
+        }
+        messages = messages + ChatMessage(role = Role.ASSISTANT, text = "", isStreaming = true)
+        isStreaming = true
+        val params = hashMapOf<String, Any?>("session_id" to sid, "text" to text,
+            "profile" to bot.name, "display_kind" to "hidden")
+        if (canonical) params["submission_id"] = newId()
+        try {
+            val result = gw.request("prompt.submit", params)
+            result["execution_generation"].dbl?.let { generation = it.toInt() }
+        } catch (e: Exception) {
+            fail(e.message ?: "Could not send browser results.")
+        }
+    }
+
     suspend fun stop() {
+        browser.stop()
         val sid = runtimeID ?: return
         val gw = gateway ?: return
         Haptics.soft()
@@ -429,18 +501,6 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
      */
     suspend fun steerQueued(id: String) {
         val q = queuedMessages.firstOrNull { it.id == id } ?: return
-        pendingClarify?.let { c ->
-            // The bot is parked on a question, so a steered message wouldn't be picked up until it
-            // times out. One question: the queued text is its answer. Otherwise leave it queued.
-            if (c.questions.size != 1 || q.attachments.isNotEmpty()) {
-                bannerError = "Answer the question first. This message stays queued."
-                return
-            }
-            removeQueued(id)
-            // Answer directly: send() would also clear whatever is typed in the composer.
-            answerClarify(mapOf(c.questions[0].qid to q.text))
-            return
-        }
         if (q.attachments.isNotEmpty()) {
             bannerError = "Photos and files can't be steered in. This one will send when the reply ends."
             return
@@ -510,9 +570,6 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
 
     fun handle(event: GatewayClient.Event) {
         event.generation?.let { g -> generation = maxOf(generation ?: g, g) }
-        if (event.type != "message.delta" && event.type != "reasoning.delta") {
-            Log.chat("event ${event.type} sid=${event.sessionID} turn=${event.payload["turn_id"].str} msgs=${messages.size}")
-        }
         val p = event.payload
         when (event.type) {
             "message.start" -> {
@@ -603,7 +660,15 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
                     else if (p["status"].str == "interrupted" && x.text.isEmpty() && x.tools.isEmpty()) x = x.copy(errorText = "Stopped.")
                     x.copy(tools = x.tools.map { it.copy(done = true) }, isStreaming = false)
                 }
+                val reply = messages.lastOrNull { it.role == Role.ASSISTANT }?.text.orEmpty()
+                if (p["status"].str!="interrupted" && p["error"].str.isNullOrEmpty() && p["response_reused"].bool!=true) saveSpaceReply(reply)
+                markSpaceSession("")
+                spaceRequest=null
                 finishTurn()
+                if (AppStore.chat === this && queuedMessages.isEmpty() && p["status"].str != "interrupted" &&
+                    p["error"].str.isNullOrEmpty() && p["response_reused"].bool != true) {
+                    browser.offer(reply)
+                }
                 Haptics.success()
                 speakReplyIfNeeded()
                 AppScope.launch {
@@ -617,33 +682,11 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
                 bannerError = p["message"].str ?: "Hermes hit an error."
                 if (isStreaming) fail(bannerError ?: "")
             }
-            "approval.request" -> {
-                val pid = p["prompt_id"].str ?: p["request_id"].str ?: newId()
-                pendingApproval = PendingApproval.from(pid, p, null, event.generation ?: generation)
-                Haptics.warning()
-            }
-            "clarify.request" -> {
-                clarifyReceipt = null
-                pendingClarify = PendingClarify.from(p["prompt_id"].str ?: newId(), p, null, event.generation ?: generation)
-                Haptics.warning()
-            }
-            "approval.cancelled" -> pendingApproval = null
-            "request.cancel" -> {
-                val rid = p["id"].str
-                if (pendingApproval?.id == rid) pendingApproval = null
-                if (pendingClarify?.id == rid) pendingClarify = null
-            }
-            else -> if (event.type.endsWith(".settled")) {
-                val pid = p["prompt_id"].str
-                if (pid != null) {
-                    if (pendingApproval?.id == pid) pendingApproval = null
-                    if (pendingClarify?.id == pid) pendingClarify = null
-                }
-            }
+            "approval.request", "clarify.request" -> Haptics.warning()
+            else -> Unit
         }
     }
 
-    /** Legacy wire: approval / clarify arrive as server→client requests. */
     fun handle(req: GatewayClient.ServerRequest) {
         SecureRequest.from(req.method, req.params, req.id)?.let { secure ->
             // A newer prompt replaces an older one; the older one gets an explicit "skipped".
@@ -652,14 +695,6 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
             Haptics.warning()
             return
         }
-        val rid = req.id.str ?: newId()
-        if (req.method == "approval") {
-            pendingApproval = PendingApproval.from(req.params["request_id"].str ?: rid, req.params, req.id, null)
-        } else {
-            clarifyReceipt = null
-            pendingClarify = PendingClarify.from(rid, req.params, req.id, null)
-        }
-        Haptics.warning()
     }
 
     /**
@@ -670,51 +705,24 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
         val req = secureRequest ?: return
         secureRequest = null
         gateway?.respond(req.rpcID, mapOf("value" to (value ?: "")))
-        Log.chat("answered a masked prompt (${if (value.isNullOrEmpty()) "declined" else "sent"})")
-    }
-
-    suspend fun answerApproval(choice: String) {
-        val a = pendingApproval ?: return
-        val gw = gateway ?: return
-        val sid = runtimeID ?: return
-        pendingApproval = null
-        a.rpcID?.let { gw.respond(it, mapOf("choice" to choice)); return }
-        try {
-            gw.request("approval.respond", mapOf("session_id" to sid, "profile" to bot.name, "prompt_id" to a.id,
-                "execution_generation" to (a.generation ?: generation ?: 0), "choice" to choice))
-        } catch (e: Exception) { bannerError = e.message }
-    }
-
-    suspend fun answerClarify(answers: Map<String, String>) {
-        val c = pendingClarify ?: return
-        val gw = gateway ?: return
-        val sid = runtimeID ?: return
-        pendingClarify = null
-        answeredRequests.add(c.id)
-        // An empty set is "skip": nothing to show back.
-        clarifyReceipt = if (answers.isEmpty()) null else ClarifyReceipt(c.questions, answers)
-        c.rpcID?.let { gw.respond(it, mapOf("answers" to answers, "outcome" to "submitted")); return }
-        try {
-            gw.request("clarify.respond", mapOf("session_id" to sid, "profile" to bot.name, "prompt_id" to c.id,
-                "execution_generation" to (c.generation ?: generation ?: 0), "answer" to (answers.values.firstOrNull() ?: "")))
-        } catch (e: Exception) { bannerError = e.message }
     }
 
     // Voice
 
     suspend fun toggleDictation() {
-        if (Voice.isListening) { Voice.stopListening(); return }
+        if (Voice.isListening || Voice.isStarting) { Voice.stopListening(); return }
         val base = if (draft.isEmpty()) "" else "$draft "
         Voice.startListening(autoStopAfterPause = false, partial = { draft = base + it }, finished = {})
     }
 
     suspend fun toggleConversation() {
         if (Voice.conversationMode) {
-            Voice.conversationMode = false
-            Voice.stopListening()
+            Voice.cancelListening()
             Voice.stopSpeaking()
             return
         }
+        if (isStreaming) return
+        if (Voice.isListening || Voice.isStarting) Voice.cancelListening()
         Voice.conversationMode = true
         listenAndSend()
     }
@@ -738,13 +746,16 @@ class BotChat(machine: Machine, val bot: Bot, sideSessionID: String? = null, val
     // Helpers
 
     private fun finishTurn() {
-        clarifyReceipt = null
         isStreaming = false
         statusLine = null
         mutateLast { it.copy(isStreaming = false) }
+        val m = machine ?: return
+        if (m.cacheID == cacheID) transcriptID?.let { m.alerts.pulse.ingest(m,bot,it,messages) }
     }
 
     private fun fail(message: String) {
+        markSpaceSession("")
+        spaceRequest=null
         mutateLast { it.copy(isStreaming = false, errorText = message) }
         isStreaming = false
         statusLine = null

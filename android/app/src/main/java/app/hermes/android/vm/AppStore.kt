@@ -24,6 +24,9 @@ object AppStore {
     var group by mutableStateOf<GroupChat?>(null)
     var appearance by mutableStateOf("system")   // "system" | "light" | "dark"
 
+    var openAttention by mutableStateOf(false)
+    var alertTarget by mutableStateOf<AlertEntry?>(null)
+    var foreground = false
     private var started = false
 
     fun start() {
@@ -32,7 +35,7 @@ object AppStore {
         appearance = ServerSettings.appearance
         machines = ServerSettings.machines.map { Machine(it) }
         machines.forEach { wire(it) }
-        AppScope.launch { connectAll() }
+        refreshPushToken()
     }
 
     fun setAppearanceMode(mode: String) {
@@ -41,9 +44,14 @@ object AppStore {
     }
 
     private fun wire(m: Machine) {
+        m.onSignOut = { machine ->
+            if (chat?.machine === machine) { chat?.browser?.close(); chat = null }
+            if (group?.machine === machine) { group?.close(); group = null }
+        }
         m.onEvent = { machine, event -> route(event, machine) }
         m.onServerRequest = { machine, req -> route(req, machine) }
         m.onConnected = { machine ->
+            AppScope.launch { machine.catchUp() }
             chat?.let { c -> if (c.machine === machine) AppScope.launch { c.attach() } }
             group?.let { g -> if (g.machine === machine) AppScope.launch { g.poll() } }
         }
@@ -61,6 +69,7 @@ object AppStore {
 
     suspend fun wakeAll() {
         coroutineScope { machines.map { m -> async { m.wake() } }.awaitAll() }
+        machines.filter { it.isConnected }.forEach { m -> AppScope.launch { m.catchUp() } }
         chat?.let { if (!it.isStreaming) it.attach() }
         group?.poll()
     }
@@ -80,7 +89,6 @@ object AppStore {
 
     fun remove(m: Machine) {
         m.signOut()
-        m.deleteCache()
         if (chat?.machine === m) chat = null
         if (group?.machine === m) { group?.close(); group = null }
         machines = machines.filter { it !== m }
@@ -97,7 +105,7 @@ object AppStore {
     // Opening chats
 
     fun openBotChat(bot: Bot, sessionID: String? = null, side: Boolean = false) {
-        val m = machine(bot.machineID) ?: return
+        val m = machine(bot.machineID)?.takeIf { it.isSignedIn } ?: return
         chat?.let { c ->
             if (c.bot.id == bot.id && c.isSideChat == side && c.requestedSessionID == sessionID) {
                 if (!c.isStreaming) AppScope.launch { c.attach() }
@@ -110,7 +118,7 @@ object AppStore {
     }
 
     fun openGroup(machineID: String, roomID: String, name: String) {
-        val m = machine(machineID) ?: return
+        val m = machine(machineID)?.takeIf { it.isSignedIn } ?: return
         if (group?.roomID == roomID) return
         group?.close()
         val g = GroupChat(m, roomID, name)
@@ -128,6 +136,30 @@ object AppStore {
     // Event routing
 
     private fun route(event: GatewayClient.Event, m: Machine) {
+        (event.sessionID ?: event.payload["session_id"].str)?.let { id ->
+            val profile = event.profile ?: chat?.takeIf { it.machine === m && it.owns(id) }?.bot?.name
+                ?: m.bots.firstOrNull { it.canonicalResolvedID == id || it.canonicalSessionID == id }?.name
+            if (event.type in setOf("message.start", "message.complete", "error")) {
+                val status = when {
+                    event.type == "message.start" -> "running"
+                    event.payload["status"].str == "interrupted" -> "stopped"
+                    event.type == "error" || !event.payload["error"].str.isNullOrEmpty() -> "failed"
+                    else -> "complete"
+                }
+                if ((status=="failed" || status=="stopped") && profile!=null) {
+                    m.bot(profile)?.let { m.alerts.pulse.interrupted(status,id,it) }
+                }
+                m.alerts.record(status, id, profile, event.payload["turn_id"].str ?: event.generation?.toString())
+            }
+            event.generation?.let { gen ->
+                if (m.attention.isNotEmpty()) m.attention = m.attention.filterNot { item ->
+                    item.sid == id && (profile == null || item.profile == profile) && item.generation != null && item.generation < gen
+                }
+            }
+            val kind = event.type.removeSuffix(".request")
+            if (kind == "approval" || kind == "clarify" || kind == "request.cancel" || kind.endsWith(".settled") || kind.endsWith(".cancelled"))
+                m.track(kind, id, profile, event.payload, event.generation)
+        }
         if (event.type == "groups.changed") {
             group?.let { g ->
                 if (g.machine === m) {
@@ -138,19 +170,22 @@ object AppStore {
         }
         val c = chat ?: return
         val sid = event.sessionID ?: return
-        if (c.machine === m && c.owns(sid)) c.handle(event)
+        if (c.machine === m && c.owns(sid) && (event.profile == null || event.profile == c.bot.name)) c.handle(event)
     }
 
     private fun route(req: GatewayClient.ServerRequest, m: Machine) {
-        // Approval, clarify and the masked prompts (secret, sudo, vault login / code / unlock) have native
-        // cards; anything else (desktop-only bridges) gets an explicit "can't answer".
-        // Requests for a chat that isn't on screen stay open for Desktop / the Webapp to answer.
-        if (req.method != "approval" && req.method != "clarify" && req.method !in app.hermes.android.model.SecureRequest.methods) {
+        if (req.method == "approval" || req.method == "clarify") {
+            val sid = req.params["session_id"].str ?: return
+            val profile = req.params["profile"].str ?: chat?.takeIf { it.machine === m && it.owns(sid) }?.bot?.name
+            m.track(req.method, sid, profile, req.params, null, req.id)
+            return
+        }
+        if (req.method !in app.hermes.android.model.SecureRequest.methods) {
             m.gateway.refuse(req.id, req.method)
             return
         }
         val c = chat ?: return
         val sid = req.params["session_id"].str ?: return
-        if (c.machine === m && c.owns(sid)) c.handle(req)
+        if (c.machine === m && c.owns(sid) && (req.params["profile"].str ?: c.bot.name) == c.bot.name) c.handle(req)
     }
 }

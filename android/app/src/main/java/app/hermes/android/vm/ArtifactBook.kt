@@ -25,6 +25,8 @@ data class ArtifactDraft(val base: String, val text: String) {
 
 /** The artifacts of one chat: state + local file, plus the in-memory editor state the panel needs. */
 class ArtifactBook() {
+    // Session-only. Never restore permission to control a plan from disk.
+    var controlledPlans by mutableStateOf<Set<String>>(emptySet())
     var state by mutableStateOf(ArtifactState())
         private set
     val drafts = mutableStateMapOf<String, ArtifactDraft>()
@@ -63,7 +65,7 @@ class ArtifactBook() {
         if (this.key == key) return
         if (this.key != null) {
             // A different chat now: start clean rather than carrying the old one's artifacts over.
-            state = ArtifactState(); drafts.clear(); viewing.clear(); editing.clear(); dotted.clear(); offline.clear()
+            controlledPlans = emptySet(); state = ArtifactState(); drafts.clear(); viewing.clear(); editing.clear(); dotted.clear(); offline.clear()
         }
         this.key = key
         val f = fileFor(machineID, key)

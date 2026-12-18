@@ -77,7 +77,8 @@ fun SideChatsScreen(bot: Bot) {
 
 /** Picks the model a bot runs on (its profile's model). Hermes may ask to confirm an expensive switch. */
 @Composable
-fun ModelPickerScreen(bot: Bot, onChanged: (String) -> Unit = {}) {
+fun ModelPickerScreen(bot: Bot, chat: app.hermes.android.vm.BotChat? = null) {
+    var saving by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val machine = AppStore.machine(bot.machineID)
     var providers by remember { mutableStateOf<List<ModelProvider>>(emptyList()) }
@@ -93,21 +94,27 @@ fun ModelPickerScreen(bot: Bot, onChanged: (String) -> Unit = {}) {
 
     fun pick(model: String, provider: String, confirmed: Boolean = false) {
         val m = machine ?: return
+        if (saving) return
+        saving = true
         scope.launch {
             try {
                 val fields = HashMap<String, Any?>(mapOf("model" to model, "provider" to provider))
                 if (confirmed) fields["confirm_expensive_model"] = true
-                val msg = m.configure(bot, fields)
+                val msg = if (chat != null) chat.switchModel(model, provider, confirmed) else m.configure(bot, fields)
                 if (msg != null) { confirm = Triple(msg, model, provider); return@launch }
-                onChanged(model)
                 Haptics.success()
                 Nav.pop()
-            } catch (e: Exception) { error = e.message }
+            } catch (e: Exception) { error = e.message } finally { saving = false }
         }
     }
 
     val current = AppStore.bot(bot)
-    OverlayScreen("Model for ${bot.displayName}", closeIsBack = false) {
+    OverlayScreen(if (chat != null) "Chat model" else "Model for ${bot.displayName}", closeIsBack = false) {
+        if (chat != null) {
+            FormRow("Only this conversation", chat.modelLabel)
+            FormRow("Use bot default", onClick = { pick("", "") })
+        } else Text("Changes the default model for this bot.", color = Theme.textSecondary, modifier = Modifier.padding(16.dp))
+        ErrorText(error)
         SearchBar(query, { query = it }, "Search models")
         LazyColumn {
             if (loading) item { Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { Spinner() } }
@@ -122,16 +129,15 @@ fun ModelPickerScreen(bot: Bot, onChanged: (String) -> Unit = {}) {
                     Row(Modifier.fillMaxWidth().clickable(enabled = p.authenticated) { pick(m, p.slug) }.padding(horizontal = 20.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Text(m, color = if (p.authenticated) Theme.textPrimary else Theme.textTertiary, modifier = Modifier.weight(1f))
-                        if (current.model == m && (current.provider == null || current.provider == p.slug)) Icon(Icons.Default.Check, null, tint = Theme.textPrimary)
+                        if (chat == null && current.model == m && (current.provider == null || current.provider == p.slug)) Icon(Icons.Default.Check, null, tint = Theme.textPrimary)
                     }
                 }
             }
-            item { ErrorText(error) }
         }
     }
     confirm?.let { (msg, model, provider) ->
         ConfirmDialog("Switch model?", msg, "Switch anyway", destructive = false, dismiss = "Keep current",
-            onConfirm = { pick(model, provider, true) }, onDismiss = { confirm = null })
+            onConfirm = { confirm = null; pick(model, provider, true) }, onDismiss = { confirm = null })
     }
 }
 

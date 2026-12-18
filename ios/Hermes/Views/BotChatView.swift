@@ -5,13 +5,13 @@ import SwiftUI
 /// in the title; Routines, side chats and the bot editor live in the menu.
 struct BotChatView: View {
     @Environment(AppStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
     let bot: Bot
     var sideSessionID: String? = nil
     var isSideChat = false
     var initialTitle: String? = nil
 
     @FocusState private var composerFocused: Bool
+    @State private var pulseRequest: HubRequest?
     @State private var showRoutines = false
     @State private var showEditor = false
     @State private var showSideChats = false
@@ -29,18 +29,7 @@ struct BotChatView: View {
         VStack(spacing: 0) {
             if let chat {
                 // Pinned artifacts (hidden until the agent writes a markdown / HTML file in this chat).
-                ArtifactPanel(book: chat.artifacts, source: chat.machine.map { MediaSource(machine: $0, profile: chat.bot.name, cwd: chat.workspaceDir) },
-                              merged: mergedBar,
-                              leading: {
-                                  Button { dismiss() } label: {
-                                      Image(systemName: "chevron.left").font(.system(size: 17, weight: .semibold))
-                                          .foregroundStyle(Theme.textPrimary)
-                                          .frame(width: 36, height: 36)
-                                          .background(Theme.surfaceRaised, in: Circle())
-                                  }
-                                  .accessibilityLabel("Back")
-                              },
-                              trailing: { optionsMenu })
+                ArtifactPanel(book: chat.artifacts, source: chat.machine.map { MediaSource(machine: $0, profile: chat.bot.name, cwd: chat.workspaceDir) })
                     .animation(.snappy, value: chat.artifacts.isEmpty)
                 ZStack {
                     if chat.messages.isEmpty && !chat.isLoading {
@@ -81,9 +70,7 @@ struct BotChatView: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(Theme.background, for: .navigationBar)
-        // Expanded artifacts: the chat bar and the artifact tab row become one line, drawn by the panel.
-        .toolbar(mergedBar ? .hidden : .visible, for: .navigationBar)
+        .workspaceBar()
         .toolbar {
             ToolbarItem(placement: .principal) {
                 Button { showEditor = true } label: {
@@ -103,7 +90,25 @@ struct BotChatView: View {
                 }
                 .buttonStyle(.plain)
             }
-            ToolbarItem(placement: .topBarTrailing) { optionsMenu }
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button { pulseRequest = HubRequest(.threads, bot:bot) } label: { Label("Follow-ups",systemImage:"rectangle.stack") }
+                    Button { showRoutines = true } label: { Label("Routines", systemImage: "clock.arrow.circlepath") }
+                    Button { showSideChats = true } label: { Label("Chats with \(currentBot.displayName)", systemImage: "bubble.left.and.bubble.right") }
+                    Button { showNewGroup = true } label: { Label("Start a group", systemImage: "person.3") }
+                    Toggle("Let Hermes control", isOn: Binding(get: { chat?.browser.enabled ?? false },
+                                                               set: { chat?.browser.enabled = $0 }))
+                    Button { chat?.browser.open(nil) } label: { Label("Open browser", systemImage: "safari") }
+                    Divider()
+                    Toggle(isOn: $voice.readAloud) { Label("Read replies aloud", systemImage: "speaker.wave.2") }
+                    Button { showEditor = true } label: { Label("Edit bot", systemImage: "slider.horizontal.3") }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(Theme.textPrimary)
+                }
+                .accessibilityLabel("Chat options")
+            }
         }
         .sheet(item: Binding(get: { chat?.secureRequest }, set: { newValue in
             // Swiped away without an answer: tell Hermes it was declined rather than leaving it waiting.
@@ -113,40 +118,21 @@ struct BotChatView: View {
                 chat?.answerSecure(value)
             }
         }
+        .sheet(item:$pulseRequest) { request in
+            if let chat, let machine = chat.machine { PulseView(chat:chat,m:machine,request:request) }
+        }
         .sheet(isPresented: $showRoutines) { RoutinesView(bot: currentBot) }
         .sheet(isPresented: $showEditor) { BotEditorView(bot: currentBot) }
         .sheet(isPresented: $showSideChats) { SideChatsSheet(bot: currentBot) }
         .sheet(isPresented: $showNewGroup) { NewGroupSheet(preselected: currentBot) }
         .sheet(isPresented: $showModels) {
-            if let chat { ModelPickerSheet(bot: currentBot) { label in chat.modelLabel = label } }
+            if let chat { ModelPickerSheet(bot: currentBot, chat: chat) }
         }
         .onAppear { store.openBotChat(bot, sessionID: sideSessionID, side: isSideChat) }
         .onDisappear {
-            if voice.conversationMode { voice.conversationMode = false; voice.stopListening(); voice.stopSpeaking() }
+            voice.cancelListening()
+            voice.stopSpeaking()
         }
-    }
-
-    /// Expanded artifacts take over the top line, chat bar included.
-    private var mergedBar: Bool {
-        guard let chat else { return false }
-        return !chat.artifacts.isEmpty && chat.artifacts.expanded
-    }
-
-    private var optionsMenu: some View {
-        Menu {
-            Button { showRoutines = true } label: { Label("Routines", systemImage: "clock.arrow.circlepath") }
-            Button { showSideChats = true } label: { Label("Chats with \(currentBot.displayName)", systemImage: "bubble.left.and.bubble.right") }
-            Button { showNewGroup = true } label: { Label("Start a group", systemImage: "person.3") }
-            Button { chat?.browser.open(nil) } label: { Label("Open browser", systemImage: "safari") }
-            Divider()
-            Toggle(isOn: $voice.readAloud) { Label("Read replies aloud", systemImage: "speaker.wave.2") }
-            Button { showEditor = true } label: { Label("Edit bot", systemImage: "slider.horizontal.3") }
-        } label: {
-            Image(systemName: "ellipsis.circle")
-                .font(.system(size: 17, weight: .medium))
-                .foregroundStyle(Theme.textPrimary)
-        }
-        .accessibilityLabel("Chat options")
     }
 
     private var currentBot: Bot { store.bot(bot) }
@@ -169,27 +155,15 @@ struct BotChatView: View {
                 BannerView(text: err, actionTitle: "OK") { voice.error = nil }
                     .padding(.horizontal, -12)
             }
-            if let a = chat.pendingApproval {
-                Group {
-                    if a.isPaymentFill {
-                        PaymentConfirmCard(approval: a) { choice in Task { await chat.answerApproval(choice) } }
-                    } else {
-                        ApprovalCard(approval: a) { choice in Task { await chat.answerApproval(choice) } }
-                    }
+            if let m = chat.machine, let item = chat.attentionItem {
+                AttentionCard(machine: m, item: item).id(item.id)
+                if m.attentionErrorID == item.id, let error = m.attentionError {
+                    Text(error).font(.footnote).foregroundStyle(Theme.danger)
+                        .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
                 }
-                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             if let ask = chat.browser.ask {
                 BrowserAskCard(ask: ask, onAllow: { chat.browser.allow() }, onDismiss: { chat.browser.dismissAsk() })
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-            if let c = chat.pendingClarify {
-                ClarifyCard(clarify: c) { answers in Task { await chat.answerClarify(answers) } }
-                    .id(c.id)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-            if let r = chat.clarifyReceipt, chat.pendingClarify == nil {
-                ClarifyReceiptCard(receipt: r)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             if let status = chat.statusLine {
@@ -209,10 +183,8 @@ struct BotChatView: View {
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
         .frame(maxWidth: Theme.maxContentWidth)
-        .animation(.snappy, value: chat.pendingApproval)
-        .animation(.snappy, value: chat.pendingClarify)
+        .animation(.snappy, value: chat.attentionItem?.id)
         .animation(.snappy, value: chat.browser.ask)
-        .animation(.snappy, value: chat.clarifyReceipt)
         .animation(.snappy, value: chat.statusLine)
         .animation(.snappy, value: voice.conversationMode)
     }
@@ -238,7 +210,7 @@ private struct VoiceConversationBar: View {
                 .frame(width: 44, height: 32)
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(voice.isSpeaking ? "Speaking" : voice.isListening ? "Listening" : "Thinking")
+                Text(voice.isSpeaking ? "Speaking" : voice.isListening ? "Listening" : voice.isStarting ? "Starting microphone…" : "Thinking")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Theme.textPrimary)
                 Text(voice.isListening && !voice.transcript.isEmpty ? voice.transcript : "Pause to send. Tap end to stop.")
@@ -346,9 +318,7 @@ private struct MessageList: View {
                         .buttonStyle(.plain)
                     }
                     ForEach(chat.messages) { m in
-                        MessageRow(message: m, isLast: m.id == chat.messages.last?.id,
-                                   clarify: ClarifyContext(pending: chat.pendingClarify != nil,
-                                                           reply: { t in Task { await chat.send(t) } })) {
+                        MessageRow(message: m, isLast: m.id == chat.messages.last?.id) {
                             Task { await chat.regenerateLast() }
                         }
                         .id(m.id)

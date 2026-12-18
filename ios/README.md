@@ -40,7 +40,7 @@ Use one of these:
 ## Run the app
 
 1. Open `Hermes.xcodeproj`.
-2. Under **Signing & Capabilities**, pick your Team and change the bundle ID (`com.example.hermes`).
+2. Under **Signing & Capabilities**, pick your Team and change the bundle ID (`com.vikassridhar.hermes`).
 3. Build and run.
 4. In Settings, enter the Webapp address and tap **Sign in**. A browser sheet opens, where you sign in with your Nous account or the Webapp password. The app is then signed in, and the token is stored in the Keychain and refreshed automatically.
 

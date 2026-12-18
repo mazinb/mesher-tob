@@ -1,6 +1,5 @@
 package app.hermes.android.ui
 
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.text.format.Formatter
@@ -151,8 +150,7 @@ fun Composer(chat: BotChat, onModelTap: () -> Unit) {
         chat.draft = text
         field = TextFieldValue(text, TextRange(text.length))
     }
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Theme.surface)
-        .border(1.dp, Theme.stroke, RoundedCornerShape(28.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(Modifier.fillMaxWidth().floatingSurface(RoundedCornerShape(28.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         error?.let { Text(it, color = Theme.danger, fontSize = 12.sp, modifier = Modifier.clickable { error = null }) }
         if (chat.attachments.isNotEmpty()) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -197,8 +195,8 @@ fun Composer(chat: BotChat, onModelTap: () -> Unit) {
             }
             Spacer(Modifier.weight(1f))
             if (!chat.isStreaming) {
-                RoundButton(if (Voice.isListening) Icons.Default.Mic else Icons.Default.MicNone,
-                    if (Voice.isListening) "Stop dictation" else "Dictate", outlined = true, filled = Voice.isListening) {
+                RoundButton(if (Voice.isListening || Voice.isStarting) Icons.Default.Mic else Icons.Default.MicNone,
+                    if (Voice.isListening || Voice.isStarting) "Stop dictation" else "Dictate", outlined = true, filled = Voice.isListening || Voice.isStarting) {
                     scope.launch { chat.toggleDictation() }
                 }
             }
@@ -207,11 +205,11 @@ fun Composer(chat: BotChat, onModelTap: () -> Unit) {
             when {
                 draftEmpty && chat.queuedMessages.isNotEmpty() -> SendNowButton(chat.isStreaming) { scope.launch { chat.sendQueuedNow() } }
                 chat.isStreaming && draftEmpty -> RoundButton(Icons.Default.Stop, "Stop", filled = true) { scope.launch { chat.stop() } }
-                draftEmpty && !Voice.isListening -> RoundButton(Icons.Default.GraphicEq, "Start voice conversation", filled = true) {
+                draftEmpty && !Voice.isListening && !Voice.isStarting -> RoundButton(Icons.Default.GraphicEq, "Start voice conversation", filled = true) {
                     scope.launch { chat.toggleConversation() }
                 }
                 else -> RoundButton(Icons.Default.ArrowUpward, if (chat.isStreaming) "Queue message" else "Send", filled = chat.canSend, enabled = chat.canSend) {
-                    if (Voice.isListening) Voice.stopListening()
+                    if (Voice.isListening || Voice.isStarting) Voice.stopListening()
                     scope.launch { chat.send() }
                 }
             }
@@ -275,7 +273,7 @@ private fun QueuedList(chat: BotChat) {
 @Composable
 private fun AttachmentChip(a: PendingAttachment, onRemove: () -> Unit) {
     val thumb = remember(a.id) {
-        if (a.isImage) BitmapFactory.decodeByteArray(a.data, 0, a.data.size)?.asImageBitmap() else null
+        if (a.isImage) app.hermes.android.core.decodeSampled(a.data, 512)?.asImageBitmap() else null
     }
     val ctx = LocalContext.current
     Row(Modifier.clip(RoundedCornerShape(12.dp)).background(Theme.surfaceRaised.copy(alpha = 0.6f)).padding(6.dp),

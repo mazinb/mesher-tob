@@ -90,7 +90,7 @@ object MarkdownParser {
             }
             if (t.isEmpty()) { flush(); i++; continue }
             if (t == "---" || t == "***" || t == "___") { flush(); blocks.add(MDBlock.Rule); i++; continue }
-            heading(t)?.let { flush(); blocks.add(it); i++; null } ?: run {
+            heading(t)?.let { flush(); blocks.add(it); i++; Unit } ?: run {
                 if (t.startsWith("|") && i + 1 < lines.size && tableSep.containsMatchIn(lines[i + 1].trim())) {
                     flush()
                     val rows = arrayListOf(cells(t))

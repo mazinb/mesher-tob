@@ -14,6 +14,11 @@ import app.hermes.android.vm.AppStore
  * live at a time; switching tabs or popping back re-attaches the chat on top.
  */
 object Nav {
+    class SpacePage(val start:String,val botID:String?,val spaceID:String?) {
+        var reading by mutableStateOf(start=="Reader")
+        var active by mutableStateOf(botID to spaceID)
+    }
+    var spacePage by mutableStateOf<SpacePage?>(null)
     enum class Tab { BOTS, CHATS }
 
     class Overlay(val key: String, val content: @Composable () -> Unit)
@@ -27,6 +32,7 @@ object Nav {
     private val currentStack get() = if (tab == Tab.BOTS) botsStack else chatsStack
 
     fun selectTab(t: Tab) {
+        spacePage = null
         if (t == tab) {
             // Tapping the current tab returns to its root.
             if (currentStack.isNotEmpty()) { currentStack.clear(); AppStore.closeChats() }
@@ -38,6 +44,7 @@ object Nav {
 
     /** Opens a chat on the current tab (closing any overlays first). */
     fun openRoute(route: ChatRoute) {
+        spacePage = null
         overlays.clear()
         currentStack.add(route)
         reopen(route)
@@ -48,11 +55,12 @@ object Nav {
         overlays.add(Overlay(key, content))
     }
 
-    fun pop() { if (overlays.isNotEmpty()) overlays.removeAt(overlays.lastIndex) }
+    fun pop() { if (overlays.isNotEmpty()) overlays.removeAt(overlays.lastIndex) else spacePage = null }
 
     /** Pops whatever is on top (overlay first, then the tab's chat). Returns false when at root. */
     fun back(): Boolean {
         if (overlays.isNotEmpty()) { pop(); return true }
+        if (spacePage != null) { spacePage = null; return true }
         val s = currentStack
         if (s.isEmpty()) return false
         s.removeAt(s.lastIndex)

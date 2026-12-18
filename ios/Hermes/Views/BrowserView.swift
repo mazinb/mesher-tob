@@ -84,6 +84,8 @@ final class BrowserModel {
     var canGoForward = false
     @ObservationIgnored private var observers: [NSKeyValueObservation] = []
     @ObservationIgnored private let navigator = BrowserNavigator()
+    var pageRevision: Int { navigator.pageRevision }
+    func onPageChange(_ callback: @escaping @MainActor () -> Void) { navigator.changed = callback }
 
     init() {
         let cfg = WKWebViewConfiguration()
@@ -132,7 +134,30 @@ struct BrowserView: View {
                 }
             }
             .overlay(alignment: .bottom) { actionStrip }
-            if let agent { controlRow(agent) }
+            if let agent {
+                if let results = agent.pendingResults {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Review data before sharing").font(.headline)
+                        ScrollView { Text(results).font(.caption.monospaced()) }.frame(maxHeight: 150)
+                        HStack {
+                            Button("Discard", role: .cancel) { agent.userTookOver() }
+                            Spacer()
+                            Button("Send to Hermes") { agent.sendReviewedResults() }.buttonStyle(.borderedProminent)
+                        }
+                    }.padding()
+                } else if let step = agent.pendingApproval {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ScrollView { Text(step).font(.caption.monospaced()) }.frame(maxHeight: 110)
+                        Text("This step may change the site. Review the results before sending.").font(.caption)
+                        HStack {
+                            Button("Stop", role: .cancel) { agent.decide(false) }
+                            Spacer()
+                            Button("Allow once") { agent.decide(true) }.buttonStyle(.borderedProminent)
+                        }
+                    }.padding()
+                }
+                controlRow(agent)
+            }
             bottomBar
         }
         .background(Theme.background.ignoresSafeArea())
@@ -140,6 +165,7 @@ struct BrowserView: View {
             address = model.url?.absoluteString ?? ""
             if let initialURL { model.load(initialURL) } else if model.url == nil && agent?.running != true { addressFocused = true }
         }
+        .onDisappear { agent?.enabled = false }
         .onChange(of: model.url) { _, u in if !addressFocused { address = u?.absoluteString ?? "" } }
     }
 
@@ -237,7 +263,15 @@ private struct BrowserWebView: UIViewRepresentable {
 }
 
 /// Web pages load in the browser; mailto:, tel:, App Store and other app links go to the system.
+@MainActor
 final class BrowserNavigator: NSObject, WKNavigationDelegate, WKUIDelegate {
+    var pageRevision = 0
+    var changed: (@MainActor () -> Void)?
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        pageRevision += 1
+        changed?()
+    }
+
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard let url = navigationAction.request.url, let scheme = url.scheme?.lowercased() else { return .allow }
         if ["http", "https", "about", "data", "blob"].contains(scheme) { return .allow }

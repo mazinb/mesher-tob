@@ -51,6 +51,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -72,6 +74,17 @@ import app.hermes.android.model.Bot
 import app.hermes.android.vm.AppStore
 import app.hermes.android.vm.MachineStatus
 
+// Keep the controls legible without requiring a backdrop-blur API.
+@Composable
+fun Modifier.floatingSurface(shape: Shape = CircleShape, raised: Boolean = true): Modifier {
+    val top = if (Theme.isDark) Theme.surfaceRaised else Theme.background
+    val bottom = Theme.surface
+    val wash = Brush.verticalGradient(listOf(top.copy(alpha = 0.98f), bottom.copy(alpha = 0.94f)))
+    val edge = Brush.verticalGradient(listOf(Theme.stroke, Theme.strokeStrong, Theme.stroke))
+    val base = if (raised) shadow(4.dp, shape, clip = false) else this
+    return base.clip(shape).background(wash).border(0.75.dp, edge, shape)
+}
+
 // Screen scaffold
 
 @Composable
@@ -84,12 +97,14 @@ fun TopBar(
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     Row(
-        Modifier.fillMaxWidth().background(Theme.background).windowInsetsPadding(WindowInsets.statusBars)
+        Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(
+            Theme.surface.copy(alpha = 0.72f), Theme.background
+        ))).windowInsetsPadding(WindowInsets.statusBars)
             .height(56.dp).padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (onBack != null) {
-            IconButton(onClick = onBack) { Icon(backIcon, "Back", tint = Theme.textPrimary) }
+            IconButton(onClick = onBack, modifier = Modifier.padding(3.dp).size(44.dp).floatingSurface()) { Icon(backIcon, "Back", tint = Theme.textPrimary) }
         } else Spacer(Modifier.width(12.dp))
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
             if (titleContent != null) titleContent()
@@ -109,10 +124,12 @@ fun OverlayScreen(
     onClose: () -> Unit = { Nav.pop() },
     closeIsBack: Boolean = true,
     actions: @Composable RowScope.() -> Unit = {},
+    menuAction: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(Modifier.fillMaxSize().background(Theme.background)) {
-        TopBar(title, onBack = onClose, backIcon = if (closeIsBack) Icons.AutoMirrored.Filled.ArrowBack else Icons.Default.Close, actions = actions)
+        if (menuAction != null) TopBar(title, titleContent={ MenuTitle(title,menuAction) },actions=actions)
+        else TopBar(title, onBack = onClose, backIcon = if (closeIsBack) Icons.AutoMirrored.Filled.ArrowBack else Icons.Default.Close, actions = actions)
         content()
     }
 }
@@ -126,7 +143,7 @@ fun FormSection(header: String? = null, footer: String? = null, content: @Compos
             Text(header.uppercase(), color = Theme.textTertiary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
                 letterSpacing = 0.6.sp, modifier = Modifier.padding(start = 12.dp, bottom = 6.dp))
         }
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Theme.surface), content = content)
+        Column(Modifier.fillMaxWidth().floatingSurface(RoundedCornerShape(20.dp), raised = false), content = content)
         if (footer != null) {
             Text(footer, color = Theme.textTertiary, fontSize = 12.sp, modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp))
         }
@@ -216,18 +233,19 @@ fun Field(
 }
 
 @Composable
-fun SearchBar(query: String, onChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier) {
+fun SearchBar(query: String, onChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier, docked:Boolean=false) {
     OutlinedTextField(
         value = query, onValueChange = onChange, singleLine = true,
-        placeholder = { Text(placeholder, color = Theme.textTertiary) },
-        leadingIcon = { Icon(Icons.Default.Search, null, tint = Theme.textTertiary) },
+        placeholder = { Text(placeholder, color = Theme.textSecondary) },
+        leadingIcon = { Icon(Icons.Default.Search, null, tint = Theme.textPrimary) },
         trailingIcon = if (query.isNotEmpty()) ({ IconButton({ onChange("") }) { Icon(Icons.Default.Close, "Clear", tint = Theme.textTertiary) } }) else null,
         textStyle = androidx.compose.ui.text.TextStyle(color = Theme.textPrimary, fontSize = 16.sp),
         colors = OutlinedTextFieldDefaults.colors(
             focusedBorderColor = Color.Transparent, unfocusedBorderColor = Color.Transparent,
-            focusedContainerColor = Theme.surface, unfocusedContainerColor = Theme.surface, cursorColor = Theme.textPrimary),
-        shape = RoundedCornerShape(12.dp),
-        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent, cursorColor = Theme.textPrimary),
+        shape = CircleShape,
+        modifier = if (docked) modifier.fillMaxWidth().floatingSurface()
+            else modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).floatingSurface(raised = false),
     )
 }
 
@@ -262,10 +280,11 @@ enum class PillStyle { PRIMARY, SECONDARY, OUTLINE }
 @Composable
 fun Pill(title: String, style: PillStyle = PillStyle.PRIMARY, enabled: Boolean = true, icon: ImageVector? = null,
          modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val bg = when (style) { PillStyle.PRIMARY -> Theme.textPrimary; PillStyle.SECONDARY -> Theme.surfaceRaised; PillStyle.OUTLINE -> Color.Transparent }
+    val base = if (style == PillStyle.PRIMARY) modifier.clip(CircleShape).background(Theme.textPrimary)
+        else modifier.floatingSurface(raised = false)
     val fg = when (style) { PillStyle.PRIMARY -> Theme.onPrimary; else -> Theme.textPrimary }
     Row(
-        modifier.clip(CircleShape).background(bg)
+        base
             .let { if (style == PillStyle.OUTLINE) it.border(1.dp, Theme.strokeStrong, CircleShape) else it }
             .clickable(enabled = enabled) { Haptics.tap(); onClick() }
             .padding(horizontal = 16.dp, vertical = 9.dp)

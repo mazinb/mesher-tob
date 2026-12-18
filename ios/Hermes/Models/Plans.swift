@@ -53,7 +53,6 @@ struct PlanStep: Identifiable, Hashable {
         if o == "subagent" { return "Subagent" }
         if o.hasPrefix("tick") { return "Hermes (tick)" }
         if o == "hermes" { return "Hermes" }
-        if o == "mazin" { return "You" }
         return o
     }
     var isSubagent: Bool { owner?.hasPrefix("subagent") == true }
@@ -78,7 +77,7 @@ struct PlanDoc: Hashable {
 
 enum PlanParser {
     static let marker = "<!-- hermes-plan v1 -->"
-    static let headerKeys: Set<String> = ["plan", "state", "goal", "owner", "chat", "created", "updated", "tick", "notify",
+    static let headerKeys: Set<String> = ["plan", "state", "goal", "owner", "created", "updated", "tick", "notify",
                                           "max-attempts", "pinged"]
     static let stepKeys: Set<String> = ["status", "owner", "after", "gate", "started", "finished", "lease", "attempts",
                                         "approved", "pinged", "accept", "verify", "note"]
@@ -167,10 +166,36 @@ enum PlanParser {
             }
         }
         flush()
+        guard !doc.steps.isEmpty, Set(doc.steps.map(\.id)).count == doc.steps.count else { return nil }
         return doc
     }
 
     // MARK: dates (plan.py writes ISO 8601 with minutes and an offset: 2026-12-17T16:05+07:00)
+
+    // Only direct children of the selected profile's plans directory can be managed.
+    static func pinned(_ index: String, home: String) -> [String] {
+        guard home.hasPrefix("/"), !home.split(separator: "/").contains("..") else { return [] }
+        let root = home + "/plans/"
+        return Array(index.split(separator: "\n").compactMap { line -> String? in
+            let p = line.trimmingCharacters(in: .whitespaces)
+            guard p.hasPrefix(root), String(p.dropFirst(root.count)).range(
+                of: #"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}\.md$"#, options: .regularExpression) != nil else { return nil }
+            return p
+        }.prefix(12))
+    }
+
+    static func compatible(_ text: String, path: String) -> Bool {
+        guard let doc = parse(text), !text.contains("\r"),
+              path.hasSuffix("/" + doc.slug + ".md") else { return false }
+        let lines = text.components(separatedBy: "\n")
+        let headers = lines.prefix { !$0.hasPrefix("## ") }
+        guard lines.filter({ $0 == marker }).count == 1,
+              headers.filter({ $0.hasPrefix("- plan:") }) == ["- plan: " + doc.slug],
+              headers.filter({ $0.hasPrefix("- state:") }) == ["- state: " + doc.state.rawValue] else { return false }
+        return lines.filter { $0.hasPrefix("### ") }.count == doc.steps.count
+            && lines.filter { $0.hasPrefix("- status:") } == doc.steps.map { "- status: " + $0.status.rawValue }
+            && doc.steps.allSatisfy { $0.fields["status"] == $0.status.rawValue && !$0.title.isEmpty }
+    }
 
     static func date(_ s: String) -> Date? {
         let f = ISO8601DateFormatter()
@@ -202,11 +227,13 @@ enum PlanParser {
             lines.insert("- state: \(state.rawValue)", at: t + 1)
         }
         if let i = lines.firstIndex(where: { $0.hasPrefix("- updated:") }), i < head { lines[i] = "- updated: \(stamp(now))" }
-        return appendLog(lines, "plan \(state.rawValue) by mazin (phone)", now: now)
+        return appendLog(lines, "plan \(state.rawValue) via authenticated mobile app", now: now)
     }
 
-    /// Approves a needs-approval (or blocked) step: back to todo so the next tick starts it.
+    /// Approves a needs-approval step: back to todo so the next tick starts it.
     static func approve(_ text: String, step id: String, now: Date = Date()) -> String? {
+        guard let doc = parse(text), doc.state == .active,
+              doc.steps.contains(where: { $0.id == id && $0.status == .needsApproval }) else { return nil }
         var lines = text.components(separatedBy: "\n")
         guard let h = lines.firstIndex(where: { stepHeading(Substring($0))?.0 == id }) else { return nil }
         var end = lines.index(after: h)
@@ -216,12 +243,10 @@ enum PlanParser {
             guard let (k, _) = field(Substring(l)) else { return true }
             return !["status", "lease", "pinged", "approved", "attempts", "note"].contains(k)
         }
-        let insert = ["- status: todo", "- approved: \(stamp(now)) by mazin (phone)", "- attempts: 0"]
+        let insert = ["- status: todo", "- approved: \(stamp(now)) via authenticated mobile app", "- attempts: 0"]
         body.insert(contentsOf: insert, at: 0)
         lines.replaceSubrange((h + 1)..<end, with: body)
-        // A finished plan wakes up again.
-        if let i = lines.firstIndex(where: { $0 == "- state: done" }) { lines[i] = "- state: active" }
-        return appendLog(lines, "\(id) · approved by mazin (phone)", now: now)
+        return appendLog(lines, "\(id) · approved via authenticated mobile app", now: now)
     }
 
     private static func appendLog(_ lines0: [String], _ msg: String, now: Date) -> String {

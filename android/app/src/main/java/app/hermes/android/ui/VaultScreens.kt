@@ -114,7 +114,7 @@ fun VaultGateScreen(machine: Machine) {
                 verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically)) {
                 Icon(Icons.Default.Lock, null, tint = Theme.textSecondary, modifier = Modifier.size(44.dp))
                 Text("Vault locked", color = Theme.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                Text("Unlock to see and manage the logins, cards and addresses saved on ${machine.label}.",
+                Text("A screen lock is required. Unlock to see and manage the logins, cards and addresses saved on ${machine.label}.",
                     color = Theme.textSecondary, fontSize = 14.sp, textAlign = TextAlign.Center)
                 Pill(if (trying) "Checking…" else "Unlock") { unlock() }
             }

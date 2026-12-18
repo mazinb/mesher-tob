@@ -7,120 +7,262 @@ import UniformTypeIdentifiers
 struct BotsHomeView: View {
     @Environment(AppStore.self) private var store
     @Binding var showSettings: Bool
-    @Binding var showCapabilities: Bool
+    let menu: () -> Void
+    let capabilities: () -> Void
+    let openSpace: (HubRequest) -> Void
+    let selectTab: (RootView.Tab) -> Void
+    @State private var query = ""
+    private var term: String { query.trimmingCharacters(in:.whitespacesAndNewlines) }
     @State private var showNewBot = false
+    @State private var showInbox = false
+    @State private var organize = false
     @State private var showNewGroup = false
-    @AppStorage("bots.sort") private var sort: BotSort = .recent
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                header
-
-                if !store.hasMachines {
-                    BannerView(text: "Add your first Hermes machine to see its bots.", actionTitle: "Add") { showSettings = true }
-                }
-
-                ForEach(store.machines) { m in
-                    MachineSection(machine: m, showSettings: $showSettings, sort: sort)
-                }
-
-                if store.machines.contains(where: \.isShownConnected) {
-                    HStack(spacing: 10) {
-                        homeAction("New bot", icon: "plus") { showNewBot = true }
-                        homeAction("New group", icon: "person.3") { showNewGroup = true }
+                if !term.isEmpty {
+                    HomeResults(term:term,openSpace:openSpace)
+                } else {
+                    if !store.hasMachines {
+                        BannerView(text:"Add your first Hermes machine to see its bots.",actionTitle:"Add") { showSettings = true }
                     }
-                    .padding(.horizontal, 12)
+                    ForEach(store.machines) { m in
+                        MachineSection(machine:m,showSettings:$showSettings)
+                    }
                 }
             }
             .padding(.horizontal, 12)
-            .padding(.bottom, 40)
+            .padding(.bottom, 12)
             .frame(maxWidth: Theme.maxContentWidth)
             .frame(maxWidth: .infinity)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge:.bottom,spacing:0) {
+            HomeDock(query:$query, selected:.bots, placeholder:"Search", selectTab:selectTab, capabilities:capabilities)
         }
         .refreshable { await store.wakeAll() }
         .background(Theme.background.ignoresSafeArea())
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                // Capabilities / connectors (was the floating bottom-left button; the decorative
-                // logo it replaces did nothing).
-                Button { showCapabilities = true } label: {
-                    Image(systemName: "square.grid.2x2")
-                        .font(.system(size: 17, weight: .medium))
-                        .overlay(alignment: .bottomTrailing) {
-                            Image(systemName: "plus").font(.system(size: 9, weight: .heavy)).offset(x: 5, y: 5)
-                        }
-                        .foregroundStyle(Theme.textPrimary)
-                }
-                .accessibilityLabel("Add capabilities")
-            }
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Menu {
-                    Button { showNewBot = true } label: { Label("New bot", systemImage: "plus") }
-                    Button { showNewGroup = true } label: { Label("New group", systemImage: "person.3") }
-                    Picker("Sort", selection: $sort) {
-                        ForEach(BotSort.allCases) { Label($0.label, systemImage: $0.icon).tag($0) }
+            ToolbarItem(placement: .topBarLeading) { MenuToggle(action:menu) }
+            ToolbarItem(placement:.topBarTrailing) {
+                HStack {
+                    let pending = store.machines.flatMap(\.attention).count
+                    if pending > 0 {
+                        Button { showInbox = true } label: { Label(String(pending),systemImage:"tray.fill").labelStyle(.titleAndIcon) }
+                            .accessibilityLabel("Needs attention, \(pending)")
                     }
-                    .pickerStyle(.menu)
-                } label: {
-                    Image(systemName: "ellipsis").foregroundStyle(Theme.textPrimary)
+                    Menu {
+                        if store.machines.contains(where:\.isShownConnected) {
+                            Button { showNewBot = true } label: { Label("New bot",systemImage:"person.badge.plus") }
+                            Button { showNewGroup = true } label: { Label("New group",systemImage:"person.3") }
+                        }
+                        Button { openSpace(HubRequest(.spaces)) } label: { Label("Create a space",systemImage:"plus.square") }
+                        Button { organize = true } label: { Label("Organize bots",systemImage:"list.bullet") }
+                    } label: {
+                        Image(systemName:"plus").font(.title3).frame(width:44,height:44)
+                    }.accessibilityLabel("Create or organize")
                 }
-                .accessibilityLabel("Bots menu")
-                Button { showSettings = true } label: {
-                    Image(systemName: "gearshape")
-                        .font(.system(size: 17, weight: .medium))
-                        .foregroundStyle(Theme.textPrimary)
-                }
-                .accessibilityLabel("Settings")
             }
         }
-        .toolbarBackground(Theme.background, for: .navigationBar)
+        .navigationBarTitleDisplayMode(.inline)
+        .workspaceBar()
+        .sheet(isPresented: $showInbox) { AttentionInbox() }
+        .sheet(isPresented: $organize) { RosterSettings() }
+        .task {
+            while !Task.isCancelled {
+                for machine in store.machines { machine.attention.removeAll { $0.deadline <= Date() } }
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
         .sheet(isPresented: $showNewBot) { NewBotSheet() }
         .sheet(isPresented: $showNewGroup) { NewGroupSheet() }
     }
 
-    private func homeAction(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: icon)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(Theme.textPrimary)
-                .frame(maxWidth: .infinity)
-                .frame(height: 44)
-                .overlay(Capsule().stroke(Theme.strokeStrong))
-        }
-        .buttonStyle(.plain)
-    }
+}
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(greeting)
-                .font(.system(size: 30, weight: .semibold))
-                .tracking(-0.5)
-                .foregroundStyle(Theme.textPrimary)
-            Text(store.allBots.isEmpty ? "Connect a Hermes machine to see your bots." : "Who do you want to talk to?")
-                .font(.subheadline)
-                .foregroundStyle(Theme.textSecondary)
-        }
-        .padding(.horizontal, 12)
-        .padding(.top, 8)
-    }
+/// Only the focused home search contributes a bounds anchor. Its dismiss action
+/// changes focus without clearing the query or forwarding a tap to a result.
+struct HomeSearchTarget {
+    let bounds: Anchor<CGRect>
+    let dismiss: () -> Void
+}
 
-    private var greeting: String {
-        let h = Calendar.current.component(.hour, from: Date())
-        return h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening"
+struct HomeSearchPreference: PreferenceKey {
+    static var defaultValue: HomeSearchTarget? { nil }
+
+    static func reduce(value: inout HomeSearchTarget?, nextValue: () -> HomeSearchTarget?) {
+        if let target = nextValue() { value = target }
     }
 }
 
-/// Bots tab "…" menu → Sort.
-enum BotSort: String, CaseIterable, Identifiable {
-    case recent = "recent", name = "name"
-    var id: String { rawValue }
-    var label: String { self == .recent ? "Recent activity" : "Name" }
-    var icon: String { self == .recent ? "clock" : "textformat" }
-    func sorted(_ bots: [Bot]) -> [Bot] {
-        switch self {
-        case .recent: return bots.sorted { ($0.lastActive ?? .distantPast) > ($1.lastActive ?? .distantPast) }
-        case .name: return bots.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+private struct OutsideSearchField: Shape {
+    let field: CGRect
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.addRect(rect)
+        if field.intersects(rect) { path.addRect(field.intersection(rect)) }
+        return path
+    }
+}
+
+extension View {
+    /// Apply above the navigation stack so toolbar buttons and the bottom dock
+    /// also consume the first outside tap. Leave editing and Clear accessible.
+    func dismissHomeSearchOnOutsideTap(enabled: Bool) -> some View {
+        overlayPreferenceValue(HomeSearchPreference.self) { target in
+            if enabled, let target {
+                GeometryReader { proxy in
+                    Color.clear
+                        .contentShape(OutsideSearchField(field: proxy[target.bounds]), eoFill: true)
+                        .onTapGesture { target.dismiss() }
+                        .simultaneousGesture(DragGesture(minimumDistance: 12).onEnded { _ in
+                            target.dismiss()
+                        })
+                        .accessibilityHidden(true)
+                }
+                .transition(.identity)
+            }
+        }
+    }
+}
+
+/// Shared bottom controls for the Bots and Chat lists. Safe-area insets keep rows
+/// scrollable above the dock, while chat detail and Space pages retain their own UI.
+struct HomeDock: View {
+    @Binding var query: String
+    let selected: RootView.Tab
+    let placeholder: String
+    let selectTab: (RootView.Tab) -> Void
+    let capabilities: () -> Void
+    @FocusState private var searching: Bool
+
+    var body: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName:"magnifyingglass").font(.title3)
+                    .accessibilityHidden(true)
+                TextField(placeholder,text:$query).focused($searching)
+                    .accessibilityLabel(placeholder)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .submitLabel(.search).onSubmit { searching = false }
+                if !query.isEmpty {
+                    Button { query = ""; searching = false } label: {
+                        Image(systemName:"xmark.circle.fill").foregroundStyle(.secondary).frame(width:44,height:44)
+                    }.accessibilityLabel("Clear search")
+                }
+            }
+            .padding(.leading,18).padding(.trailing,8).frame(minHeight:50)
+            .floatingSurface(Capsule())
+            .anchorPreference(key: HomeSearchPreference.self, value: .bounds) { bounds in
+                guard searching else { return nil }
+                return HomeSearchTarget(bounds: bounds, dismiss: { searching = false })
+            }
+
+            HStack(spacing:12) {
+                HStack(spacing:4) {
+                    tabButton(.bots, title:"Bots", icon:"person.2.fill")
+                    tabButton(.chats, title:"Chat", icon:"bubble.left.and.bubble.right.fill")
+                }
+                .padding(4)
+                .floatingSurface(Capsule())
+                CapabilitiesButton { searching = false; capabilities() }
+            }
+        }
+        .frame(maxWidth:Theme.maxContentWidth)
+        .padding(.horizontal,20).padding(.vertical,8)
+        .frame(maxWidth:.infinity)
+        .foregroundStyle(Theme.textPrimary)
+    }
+
+    private func tabButton(_ tab: RootView.Tab, title: String, icon: String) -> some View {
+        let active = selected == tab
+        return Button {
+            searching = false
+            selectTab(tab)
+        } label: {
+            VStack(spacing: 2) {
+                Image(systemName: icon).font(.system(size: 19)).accessibilityHidden(true)
+                Text(title).font(.caption.weight(active ? .semibold : .medium))
+                    .lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .foregroundStyle(active ? Theme.textPrimary : Theme.textSecondary)
+            .background(active ? Theme.textPrimary.opacity(0.09) : Color.clear, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+}
+
+private struct HomeMatches: Identifiable {
+    let machine: Machine
+    let bots: [Bot]
+    let groups: [Room]
+    let chats: [ChatListItem]
+    struct Match: Identifiable {
+        let bot: Bot
+        let space: PulseSpace
+        var id: String { bot.id + "/" + space.id }
+    }
+    let spaces: [Match]
+    let id: UUID
+    @MainActor init?(_ m:Machine, _ term:String) {
+        guard m.isSignedIn else { return nil }
+        func matches(_ values:String...) -> Bool { values.contains { $0.localizedCaseInsensitiveContains(term) } }
+        let visible = m.homeBots
+        let ids = Set(visible.map(\.id))
+        machine = m
+        id = m.id
+        bots = visible.filter { matches($0.displayName,$0.name,$0.title,$0.preview,$0.description) }
+        groups = m.rooms.filter { matches($0.name) }
+        chats = m.cachedChats.filter { ids.contains($0.bot.id) && matches($0.title,$0.preview) }
+        spaces = visible.flatMap { bot -> [Match] in
+            let list = m.alerts.pulse.profiles[bot.name]?.spaces ?? []
+            return list.filter { $0.visible && matches($0.name,$0.interests) }.map { Match(bot:bot,space:$0) }
+        }
+        if bots.isEmpty && groups.isEmpty && spaces.isEmpty && chats.isEmpty { return nil }
+    }
+}
+
+private struct HomeResults: View {
+    @Environment(AppStore.self) private var store
+    let term: String
+    let openSpace: (HubRequest)->Void
+    var body: some View {
+        let results = store.machines.compactMap { HomeMatches($0,term) }
+        if results.isEmpty { ContentUnavailableView.search(text:term) }
+        ForEach(results) { result in
+            let m = result.machine
+            LazyVStack(alignment:.leading,spacing:6) {
+                if store.machines.count > 1 { Text(m.label).font(.headline).padding(.horizontal,12) }
+                ForEach(result.bots) { bot in
+                    NavigationLink(value:ChatRoute.bot(bot)) { BotRow(bot:bot, isDefault:m.pulseDefault?.id == bot.id, favorite:m.favorites.contains(bot.name)) }
+                }
+                ForEach(result.groups) { room in
+                    NavigationLink(value:ChatRoute.group(machineID:m.id,roomID:room.id,name:room.name)) {
+                        GroupRow(room:room,machine:m)
+                    }
+                }
+                ForEach(result.spaces) { entry in
+                    Button { openSpace(HubRequest(.reader,bot:entry.bot,spaceID:entry.space.id)) } label: {
+                        HStack {
+                            Text(entry.space.symbol).font(.title)
+                            VStack(alignment:.leading) {
+                                Text(entry.space.name).font(.headline)
+                                Text("Space · "+entry.bot.displayName).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }.padding(12)
+                    }
+                }
+                ForEach(result.chats) { item in
+                    NavigationLink(value:ChatRoute.side(item.bot,sessionID:item.sessionID,title:item.title)) {
+                        ChatListRow(item:item,showMachine:false,machineLabel:m.label).padding(12)
+                    }
+                }
+            }.buttonStyle(.plain)
         }
     }
 }
@@ -129,11 +271,8 @@ private struct MachineSection: View {
     @Environment(AppStore.self) private var store
     let machine: Machine
     @Binding var showSettings: Bool
-    var sort: BotSort = .recent
     @AppStorage private var collapsed: Bool
-
-    init(machine: Machine, showSettings: Binding<Bool>, sort: BotSort = .recent) {
-        self.sort = sort
+    init(machine: Machine, showSettings: Binding<Bool>) {
         self.machine = machine
         _showSettings = showSettings
         _collapsed = AppStorage(wrappedValue: false, "collapsed-\(machine.id.uuidString)")
@@ -159,7 +298,7 @@ private struct MachineSection: View {
                 .buttonStyle(.plain)
             }
 
-            if !collapsed {
+            if !collapsed || (store.machines.count == 1 && machine.isShownConnected) {
                 switch machine.shownStatus {
                 case .failed(let msg):
                     BannerView(text: msg, actionTitle: machine.isSignedIn ? "Retry" : "Sign in") {
@@ -183,9 +322,12 @@ private struct MachineSection: View {
                 if machine.isLoading && machine.bots.isEmpty {
                     ForEach(0..<2, id: \.self) { _ in BotRowSkeleton() }
                 } else {
-                    ForEach(sort.sorted(machine.bots)) { bot in
-                        NavigationLink(value: ChatRoute.bot(bot)) { BotRow(bot: bot) }
-                            .buttonStyle(PressableRowStyle())
+                    ForEach(machine.homeBots) { bot in
+                        NavigationLink(value: ChatRoute.bot(bot)) {
+                            BotRow(bot: bot, isDefault: machine.pulseDefault?.id == bot.id,
+                                   favorite: machine.favorites.contains(bot.name))
+                        }
+                        .buttonStyle(PressableRowStyle())
                     }
                 }
             }
@@ -237,10 +379,23 @@ private struct GroupRow: View {
 
 struct BotRow: View {
     let bot: Bot
+    var isDefault = false
+    var favorite = false
 
     var body: some View {
         HStack(spacing: 14) {
             BotAvatar(bot: bot, size: 52)
+                .overlay(alignment: .topTrailing) {
+                    if isDefault || favorite {
+                        Image(systemName: "star.fill")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(isDefault ? Color.white : Color.black)
+                            .frame(width: 18, height: 18)
+                            .background(isDefault ? Color.orange : Color.yellow, in: Circle())
+                            .overlay(Circle().stroke(Theme.background, lineWidth: 2))
+                            .accessibilityLabel(isDefault ? (favorite ? "Default bot, favorite" : "Default bot") : "Favorite")
+                    }
+                }
                 .overlay(alignment: .bottomTrailing) {
                     if bot.isWorking {
                         Circle().fill(Theme.success).frame(width: 12, height: 12)
@@ -265,7 +420,7 @@ struct BotRow: View {
                 Text(subtitle)
                     .font(.subheadline)
                     .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(2)
+                    .lineLimit(1)
             }
         }
         .padding(.horizontal, 12)
@@ -541,6 +696,7 @@ private struct NewBotSheet: View {
             .background(Theme.background)
             .navigationTitle("New bot")
             .navigationBarTitleDisplayMode(.inline)
+            .workspaceBar()
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -625,6 +781,7 @@ struct NewGroupSheet: View {
             .background(Theme.background)
             .navigationTitle("New group")
             .navigationBarTitleDisplayMode(.inline)
+            .workspaceBar()
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -655,6 +812,96 @@ struct NewGroupSheet: View {
             dismiss()
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+}
+
+struct AttentionCard: View {
+    let machine: Machine
+    let item: AttentionItem
+
+    var body: some View {
+        Group {
+            if let a = item.approval {
+                if a.isPaymentFill {
+                    PaymentConfirmCard(approval: a) { choice in Task { await machine.respond(item, choice: choice) } }
+                } else {
+                    ApprovalCard(approval: a) { choice in Task { await machine.respond(item, choice: choice) } }
+                }
+            } else if let q = item.question {
+                ClarifyCard(clarify: q) { answers in Task { await machine.respond(item, answers: answers) } }
+            }
+        }
+        .disabled(!machine.isConnected || machine.sending.contains(item.id))
+        .task(id: item.id) {
+            try? await Task.sleep(for: .seconds(max(0, item.deadline.timeIntervalSinceNow)))
+            if !Task.isCancelled { machine.attention.removeAll { $0.id == item.id } }
+        }
+    }
+}
+
+struct AttentionInbox: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    Text("Live approvals and questions from connected machines. Open a chat to recover its pending questions.").font(.footnote).foregroundStyle(.secondary)
+                    if store.machines.allSatisfy({ $0.attention.isEmpty }) {
+                        ContentUnavailableView("No pending requests", systemImage: "tray")
+                    }
+                    ForEach(store.machines) { m in
+                        if let error = m.attentionError { Text(error).foregroundStyle(Theme.danger) }
+                        ForEach(m.attention) { item in
+                            VStack(alignment: .leading) {
+                                Text(m.label + " · " + (item.profile ?? "Session")).font(.headline)
+                                Text(item.sid).font(.caption).foregroundStyle(.secondary)
+                                AttentionCard(machine: m, item: item)
+                            }
+                        }
+                    }
+                }.padding()
+            }
+            .navigationTitle("Needs attention")
+            .workspaceBar()
+            .toolbar { Button("Done") { dismiss() } }
+            .task { for m in store.machines { await m.refreshApprovals() } }
+            .refreshable { for m in store.machines { await m.refreshApprovals() } }
+        }
+    }
+}
+
+private struct RosterSettings: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        NavigationStack {
+            List {
+                Text("Favorites appear first on each machine. Hiding a bot only changes the Bots tab on this device.").font(.footnote)
+                ForEach(store.machines.filter(\.isSignedIn)) { m in
+                    Section(m.label) {
+                        ForEach(m.bots) { bot in
+                            HStack {
+                                Button {
+                                    if m.favorites.contains(bot.name) { m.favorites.remove(bot.name) }
+                                    else { m.favorites.insert(bot.name) }
+                                    m.saveRoster()
+                                } label: {
+                                    Image(systemName: m.favorites.contains(bot.name) ? "star.fill" : "star")
+                                }.buttonStyle(.borderless).accessibilityLabel("Toggle favorite for " + bot.displayName)
+                                Toggle(bot.displayName, isOn: Binding(get: { !m.hiddenBots.contains(bot.name) }, set: { visible in
+                                    if visible { m.hiddenBots.remove(bot.name) } else { m.hiddenBots.insert(bot.name) }
+                                    m.saveRoster()
+                                }))
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Organize bots")
+            .workspaceBar()
+            .toolbar { Button("Done") { dismiss() } }
         }
     }
 }
