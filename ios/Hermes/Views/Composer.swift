@@ -44,6 +44,10 @@ struct Composer: View {
                 }
             }
 
+            if let ctx = chat.flowContext {
+                FlowContextChip(card: ctx) { chat.flowContext = nil }
+            }
+
             if !chat.queuedMessages.isEmpty {
                 QueuedList(chat: chat)
             }
@@ -272,6 +276,67 @@ private struct AttachmentChip: View {
         .foregroundStyle(Theme.textSecondary)
         .padding(6)
         .background(Theme.surfaceRaised.opacity(0.6), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+/// The flow-editor handoff card: what Hermes is about to edit, at a glance -
+/// name, one chip per step, mailboxes, enabled state. The JSON never shows here.
+private struct FlowContextChip: View {
+    let card: FlowContextCard
+    let onRemove: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Image(systemName: "flowchart").font(.caption).foregroundStyle(Color.accentColor)
+                Text(card.name).font(.footnote.weight(.semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
+                Spacer(minLength: 8)
+                Text(card.enabled ? "On" : "Off")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(card.enabled ? Theme.success : Theme.textTertiary)
+                Button(action: onRemove) {
+                    Image(systemName: "xmark").font(.caption2.weight(.bold))
+                }
+                .foregroundStyle(Theme.textSecondary)
+                .accessibilityLabel("Remove flow context")
+            }
+            if !card.steps.isEmpty {
+                FlowLayoutCompat(items: card.steps)
+            }
+            Text(subtitle).font(.caption2).foregroundStyle(Theme.textSecondary).lineLimit(1)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.surfaceRaised.opacity(0.6), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private var subtitle: String {
+        var parts: [String] = []
+        if let w = card.watch, !w.isEmpty { parts.append("watch \(w)") }
+        if let r = card.reply, !r.isEmpty { parts.append("reply \(r)") }
+        return parts.isEmpty ? "No mailboxes set" : parts.joined(separator: " · ")
+    }
+}
+
+/// Simple wrapping row for the step chips (flowchart-style context, like the plan bar).
+private struct FlowLayoutCompat: View {
+    let items: [String]
+
+    var body: some View {
+        // Flow layouts need iOS 16+ layout protocol extras; a wrapping HStack via
+        // flexible widths keeps it dependency-free and line-limited.
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(Array(items.enumerated()), id: \.offset) { _, step in
+                    Text(step)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(Theme.textSecondary)
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(Theme.surface, in: Capsule())
+                        .lineLimit(1)
+                }
+            }
+        }
     }
 }
 

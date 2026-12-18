@@ -595,6 +595,30 @@ struct PendingAttachment: Identifiable, Hashable {
     var thumbnail: UIImage? { isImage ? UIImage(data: data) : nil }
 }
 
+/// Structured context for a chat handoff (the flow editor): shown as a card above
+/// the composer - name, step chips, mailboxes, enabled state - while the raw JSON
+/// only rides with the sent message, never in the visible prefill.
+struct FlowContextCard: Hashable {
+    let slug: String
+    let name: String
+    let steps: [String]
+    /// The flow's raw `steps` JSON from the snapshot, carried through untouched.
+    var stepsRaw: String = "[]"
+    let watch: String?
+    let reply: String?
+    let enabled: Bool
+
+    var filename: String { slug.isEmpty ? "context.json" : "\(slug)-config.json" }
+
+    /// The machine-readable half: same shape the old inline prefill carried.
+    var jsonPayload: String {
+        var doc: [String: Any] = ["watch_mailbox": watch ?? "", "reply_mailbox": reply ?? ""]
+        if let raw = try? JSONSerialization.jsonObject(with: Data(stepsRaw.utf8)) { doc["steps"] = raw }
+        let data = try? JSONSerialization.data(withJSONObject: doc, options: [.prettyPrinted, .sortedKeys])
+        return String(data: data ?? Data("{}".utf8), encoding: .utf8) ?? "{}"
+    }
+}
+
 extension Color {
     init?(hexString: String) {
         var s = hexString.trimmingCharacters(in: .whitespaces)

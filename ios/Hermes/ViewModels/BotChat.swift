@@ -46,6 +46,9 @@ final class BotChat: Identifiable {
     /// Bumped on every send, so a dictation result that arrives late can't refill the box.
     @ObservationIgnored private var dictationToken = 0
     var attachments: [PendingAttachment] = []
+    /// Structured handoff context (flow editor): rendered as a card above the
+    /// composer; its JSON rides with the next sent message, then it clears.
+    var flowContext: FlowContextCard?
     /// Messages sent while a reply is streaming. They wait here (oldest first) and go out one at a
     /// time when the current reply ends, or right away after "Send now" interrupts it. Kept on the
     /// phone, like Hermes Desktop's composer queue.
@@ -85,7 +88,8 @@ final class BotChat: Identifiable {
     /// Mid-reply sends are allowed: they're queued (see `queuedMessages`).
     var canSend: Bool {
         !isLoading &&
-            (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
+            (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+             || !attachments.isEmpty || flowContext != nil)
     }
 
     // MARK: Attach / create
@@ -388,7 +392,13 @@ final class BotChat: Identifiable {
     }
 
     func send(_ override: String? = nil) async {
-        let text = (override ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
+        var text = (override ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
+        // Handoff context (flow editor) travels with the message body as JSON -
+        // the visible prefill stays a single human line plus the card.
+        if let ctx = flowContext {
+            text += "\n\nFlow config (JSON):\n\(ctx.jsonPayload)"
+            flowContext = nil
+        }
         guard !text.isEmpty || !attachments.isEmpty, gateway != nil else { return }
         let files = attachments
         draft = ""

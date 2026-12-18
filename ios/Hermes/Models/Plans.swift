@@ -214,7 +214,6 @@ enum PlanParser {
         f.timeZone = .current
         return f.string(from: d)
     }
-
     // MARK: phone edits (the same line edits plan.py makes; plan.py re-renders canonically next write)
 
     /// Sets the header "- state:" line and logs who did it.
@@ -276,4 +275,19 @@ extension ArtifactLogic {
         if !s.expanded { s.unseen = true }
         return (trim(s), true)
     }
+}
+
+/// User-visible times of day. Always the device's timezone and locale - never a
+/// fixed zone, never UTC - so "done 9:12 PM" reads as the user's clock reads.
+enum LocalTime {
+    private static let short: DateFormatter = {
+        let f = DateFormatter()
+        f.timeZone = .current
+        f.locale = .autoupdatingCurrent
+        f.dateStyle = .none
+        f.timeStyle = .short
+        return f
+    }()
+
+    static func time(_ d: Date) -> String { short.string(from: d) }
 }

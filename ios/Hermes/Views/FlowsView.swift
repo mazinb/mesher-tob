@@ -572,6 +572,10 @@ struct FlowsView: View {
     @State private var model = FlowsModel()
     @State private var describeText = ""
     @State private var busySlug: String?
+    /// One-time setup: the checklist card shows only until the agent's machine is
+    /// connected AND a first flow exists; the flag persists, so a later empty flow
+    /// list never brings the checklist back.
+    @AppStorage("flowsOnboardingComplete") private var onboardingDone = false
 
     /// The bot edit/create chats are addressed to (the machine's default).
     private var defaultBot: Bot? {
@@ -582,11 +586,12 @@ struct FlowsView: View {
     var body: some View {
         List {
             if model.loadedOnce {
+                if !onboardingDone { onboardingSection }
                 if !model.captures.isEmpty { capturesSection }
                 if !model.pending.isEmpty { pendingSection }
                 flowsSection
                 if !model.actions.isEmpty { actionsSection }
-                meetingsSection
+                if !model.meetings.isEmpty { meetingsSection }
                 if model.storage != nil { storageSection }
                 describeSection
             } else if !model.loading {
@@ -616,14 +621,6 @@ struct FlowsView: View {
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                NavigationLink {
-                    WorkflowOnboardingView()
-                } label: {
-                    Image(systemName: "checklist").foregroundStyle(Theme.textPrimary)
-                }
-                .accessibilityLabel("Setup checklist")
-            }
-            ToolbarItem(placement: .topBarTrailing) {
                 Button { newFlowWithHermes() } label: {
                     Image(systemName: "plus").foregroundStyle(Theme.textPrimary)
                 }
@@ -635,14 +632,78 @@ struct FlowsView: View {
                 Button("Done") { hideKeyboard() }
             }
         }
-        .refreshable { await model.load(machines: store.machines) }
-        .onAppear { Task { await model.load(machines: store.machines) } }
+        .refreshable {
+            await model.load(machines: store.machines)
+            settleOnboarding()
+        }
+        .onAppear {
+            Task {
+                await model.load(machines: store.machines)
+                settleOnboarding()
+            }
+        }
         .overlay { if model.loading && !model.loadedOnce { ProgressView().tint(Theme.textSecondary) } }
+    }
+
+    /// One-time setup card: only while setup is incomplete, then gone for good.
+    private var onboardingSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Two steps and your mail runs itself.")
+                    .font(.footnote).foregroundStyle(Theme.textSecondary)
+                onboardingRow(done: model.machine != nil,
+                              icon: "desktopcomputer",
+                              title: "Connect the agent's machine",
+                              subtitle: "Sign in to the machine that runs the mail automations.") {
+                    showSettings = true
+                }
+                onboardingRow(done: !model.flows.isEmpty,
+                              icon: "plus.bubble",
+                              title: "Create your first flow",
+                              subtitle: "Hermes builds it with you in chat - watch a mailbox, run steps.") {
+                    newFlowWithHermes()
+                }
+            }
+            .padding(.vertical, 4)
+        } header: {
+            Text("Finish setup")
+        }
+    }
+
+    private func onboardingRow(done: Bool, icon: String, title: String, subtitle: String,
+                               action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: done ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(done ? Theme.success : Theme.textTertiary)
+                    .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.textPrimary).strikethrough(done)
+                    Text(subtitle).font(.caption).foregroundStyle(Theme.textSecondary)
+                }
+                Spacer(minLength: 8)
+                if !done {
+                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
+                        .foregroundStyle(Theme.textTertiary).padding(.top, 4)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(done)
+    }
+
+    /// The checklist's job is done once a signed-in machine answered AND at least
+    /// one flow exists; persisted, so it never comes back.
+    private func settleOnboarding() {
+        if model.loadedOnce, model.machine != nil, !model.flows.isEmpty {
+            onboardingDone = true
+        }
     }
 
     private var flowsSection: some View {
         Section {
-            if model.flows.isEmpty {
+            if model.flows.isEmpty && onboardingDone {
                 Text("No flows yet. Connect a companion Gmail in Settings > Mailboxes, forward mail to it, or tap + to create one.")
                     .font(.footnote).foregroundStyle(Theme.textSecondary)
             }
@@ -701,7 +762,7 @@ struct FlowsView: View {
                         .font(.caption).foregroundStyle(Theme.textSecondary).lineLimit(2)
                     HStack(spacing: 10) {
                         Button {
-                            openChat(prompt: c.prompt, autoSend: true)
+                            enterPasswordWithHermes(c)
                         } label: {
                             Label("Enter password", systemImage: "lock.open")
                                 .font(.footnote.weight(.medium))
@@ -735,6 +796,27 @@ struct FlowsView: View {
         let prompt = """
         Create a new mail flow for me. A flow watches a mailbox, matches messages, and runs steps - ask what this one should watch and do, one question at a time; keep replies under 3 lines. Confirm the watch and reply mailboxes with me before writing anything. Apply the finished flow with a console flow-update request, confirm it in one line, and end with a line "Done editing" followed by the flow's final config as one line of JSON.
         """
+        openChat(prompt, bot: bot)
+    }
+
+    /// Password entry is a dedicated Hermes chat, exactly like Edit/+ - the chat
+    /// IS the editor. The vault (`pdf-passwords` section) is Hermes's to read and
+    /// write; if it is unreachable it says so in chat, so the app keeps no error
+    /// state here. Flow/document context rides along when the tap came from one.
+    private func enterPasswordWithHermes(_ c: FlowsModel.PendingCapture) {
+        guard let bot = defaultBot else { return }
+        var prompt = """
+        Vault: add a PDF password. Section pdf-passwords. Ask me for the document name and password (one question at a time), save the entry, and confirm in one line. I may also ask questions about existing entries - answer from the vault, masked. If the vault is unreachable, say so in one line instead.
+        """
+        var ctx: [String] = []
+        if let fid = c.flowID, let f = model.flows.first(where: { $0.id == fid }) {
+            ctx.append("flow \(f.name) (`\(f.id)`)")
+        }
+        if !c.origSubject.isEmpty { ctx.append("document \"\(c.origSubject)\"") }
+        if !c.origFrom.isEmpty { ctx.append("from \(c.origFrom)") }
+        if !c.encNames.isEmpty { ctx.append("encrypted: \(c.encNames.joined(separator: ", "))") }
+        if !c.secret.isEmpty { ctx.append("suggested name: \(c.secret)") }
+        if !ctx.isEmpty { prompt += "\nContext: \(ctx.joined(separator: "; "))." }
         openChat(prompt, bot: bot)
     }
 
@@ -868,11 +950,7 @@ struct FlowsView: View {
     /// engine run that touched it.
     private var meetingsSection: some View {
         Section {
-            if model.meetings.isEmpty {
-                Text("No meetings yet.")
-                    .font(.footnote).foregroundStyle(Theme.textSecondary)
-            } else {
-                let now = Date()
+            let now = Date()
                 let upcoming = model.meetings.filter { m in
                     guard let d = FlowsModel.date(m.start) else { return false }
                     return d >= now
@@ -897,7 +975,6 @@ struct FlowsView: View {
                         .padding(.top, 4)
                     ForEach(past.reversed()) { meetingRow($0) }
                 }
-            }
         } header: {
             Text("Meetings")
         } footer: {
@@ -1022,10 +1099,8 @@ struct FlowsView: View {
                 Text("No automations found").font(.headline).foregroundStyle(Theme.textPrimary)
                 Text("Connect a machine in Settings, then pull to refresh.")
                     .font(.footnote).foregroundStyle(Theme.textSecondary).multilineTextAlignment(.center)
-                NavigationLink {
-                    WorkflowOnboardingView()
-                } label: {
-                    Label("Setup checklist", systemImage: "checklist")
+                Button { showSettings = true } label: {
+                    Label("Open Settings", systemImage: "gearshape")
                         .font(.footnote.weight(.semibold))
                         .padding(.horizontal, 14).padding(.vertical, 8)
                         .background(Color.accentColor.opacity(0.16), in: Capsule())
@@ -1173,20 +1248,13 @@ struct FlowDetailView: View {
 
     // MARK: Edit with Hermes
 
-    /// The flow's live config as JSON - the context handed to Hermes in chat.
-    private var configJSON: String {
-        guard let flow else { return "{}" }
-        var doc: [String: Any] = ["watch_mailbox": flow.watch ?? "", "reply_mailbox": flow.reply ?? ""]
-        if let b = flow.bot, !b.isEmpty { doc["bot"] = b }
-        if let raw = try? JSONSerialization.jsonObject(with: Data(flow.stepsJSON.utf8)) { doc["steps"] = raw }
-        let data = try? JSONSerialization.data(withJSONObject: doc, options: [.prettyPrinted, .sortedKeys])
-        return String(data: data ?? Data("{}".utf8), encoding: .utf8) ?? "{}"
-    }
+    /// The flow's live config as JSON - now carried by the chat handoff's
+    /// context card (`FlowContextCard.jsonPayload`) instead of the draft.
 
-    /// Edit opens the Hermes chat with a focused, pre-filled brief (the
-    /// instruction channel lives inside the prompt); the user just sends it.
-    /// Hermes proposes changes and applies the accepted ones itself by writing
-    /// console flow-update requests - the app adds no request path here.
+    /// Edit opens the Hermes chat with a one-line human brief plus the flow
+    /// context card (name, step chips, mailboxes, state); the config JSON rides
+    /// with the sent message, never in the visible prefill. Hermes applies the
+    /// accepted changes itself by writing console flow-update requests.
     private func editWithHermes() {
         guard let flow else { return }
         let named = store.machines.compactMap { $0.bot(named: flow.bot ?? "") }.first
@@ -1198,13 +1266,17 @@ struct FlowDetailView: View {
             // First contact with a brand-new flow: two lines of what a flow is.
             prompt += "Quick context: a flow watches a mailbox, matches messages, and runs steps in order - this one is new, so we are shaping it together.\n"
         }
-        prompt += """
-        Editing flow \(flow.name) (`\(flow.id)`). Current config: \(configJSON)
-        Keep replies under 3 lines, focused only on editing this flow; propose the exact config change; ask me a follow-up only when truly ambiguous; confirm each applied change in one line. If the watch or reply mailbox is missing or unclear, confirm it with me before applying. Apply accepted changes with a console flow-update request (action "update", flow `\(flow.id)`). When finished, end with a line "Done editing" followed by the full final config as one line of JSON.
-        """
+        prompt += "Editing flow \(flow.name) (`\(flow.id)`) - tell me what to change. Its current config is in the flow config JSON below. Keep replies under 3 lines, focused only on editing this flow; propose the exact config change; ask me a follow-up only when truly ambiguous; confirm each applied change in one line. If the watch or reply mailbox is missing or unclear, confirm it with me before applying. Apply accepted changes with a console flow-update request (action \"update\", flow `\(flow.id)`). When finished, end with a line \"Done editing\" followed by the full final config as one line of JSON."
         store.openBotChat(bot)
         if let c = store.chat, c.bot.id == bot.id {
             c.draft += (c.draft.isEmpty ? "" : "\n") + prompt
+            c.flowContext = FlowContextCard(slug: flow.id,
+                                            name: flow.name,
+                                            steps: flow.steps,
+                                            stepsRaw: flow.stepsJSON,
+                                            watch: flow.watch,
+                                            reply: flow.reply,
+                                            enabled: model.effectiveEnabled(flow))
         }
         openRoute(.bot(bot))
     }
@@ -1361,7 +1433,7 @@ private struct TraceRunRow: View {
                                       color: stepColor(s.status), opensLeft: false)
                                 .padding(.top, 1)
                             if !s.note.isEmpty {
-                                Text(s.note).font(.caption).foregroundStyle(Theme.textSecondary)
+                                Text(inlineMarkdown(s.note)).font(.caption).foregroundStyle(Theme.textSecondary)
                             }
                         }
                     }
@@ -1422,7 +1494,7 @@ private struct RunRow: View {
                     Text(actions).font(.caption).foregroundStyle(Theme.textSecondary)
                 }
                 if !outcome.isEmpty {
-                    Text(outcome).font(.caption).foregroundStyle(Theme.textSecondary)
+                    Text(inlineMarkdown(outcome)).font(.caption).foregroundStyle(Theme.textSecondary)
                 }
             }
         }
@@ -1466,7 +1538,7 @@ private struct ActionDetailView: View {
             if let item {
                 Section {
                     if let p = detail?.prompt, !p.isEmpty {
-                        Text(p).font(.footnote).foregroundStyle(Theme.textSecondary)
+                        Text(inlineMarkdown(p)).font(.footnote).foregroundStyle(Theme.textSecondary)
                     }
                     if item.confirmDelete {
                         Toggle("Delete old files on this run", isOn: $confirmDelete).tint(Theme.success)
@@ -1513,7 +1585,7 @@ private struct ActionDetailView: View {
                 if let runs = detail?.runs, !runs.isEmpty {
                     Section {
                         ForEach(runs.indices.reversed(), id: \.self) { i in
-                            Text(runs[i]).font(.caption2).foregroundStyle(Theme.textSecondary)
+                            Text(inlineMarkdown(runs[i])).font(.caption2).foregroundStyle(Theme.textSecondary)
                         }
                     } header: {
                         Text("Activity")

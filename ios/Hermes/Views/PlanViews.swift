@@ -141,6 +141,10 @@ struct PlanChecklistView: View {
                 Text("\(plan.doneCount)/\(plan.steps.count)")
                     .font(.caption.monospacedDigit()).foregroundStyle(Theme.textSecondary)
             }
+            if let u = plan.updated {
+                Text("Updated " + LocalTime.time(u))
+                    .font(.caption).foregroundStyle(Theme.textSecondary)
+            }
         }
     }
 
@@ -239,8 +243,8 @@ struct PlanChecklistView: View {
     @ViewBuilder
     private func meta(_ s: PlanStep) -> some View {
         let time: String? = {
-            if let f = s.finished, s.status == .done { return "done " + f.formatted(date: .omitted, time: .shortened) }
-            if let st = s.started, s.status == .running { return "since " + st.formatted(date: .omitted, time: .shortened) }
+            if let f = s.finished, s.status == .done { return "done " + LocalTime.time(f) }
+            if let st = s.started, s.status == .running { return "since " + LocalTime.time(st) }
             return nil
         }()
         let owner = s.status == .running ? s.ownerLabel : nil
@@ -308,6 +312,6 @@ struct PlanChecklistView: View {
         guard let sep = line.range(of: " · ") else { return line }
         let ts = String(line[..<sep.lowerBound])
         guard let d = PlanParser.date(ts) else { return line }
-        return d.formatted(date: .omitted, time: .shortened) + line[sep.lowerBound...]
+        return LocalTime.time(d) + line[sep.lowerBound...]
     }
 }
