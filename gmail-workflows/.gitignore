@@ -1,0 +1,12 @@
+state/
+results/
+snapshots/
+candidates/
+console/
+flows.json
+*.jsonl
+secrets.*
+*.key
+__pycache__/
+.pytest_cache/
+.env
