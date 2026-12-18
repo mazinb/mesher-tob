@@ -53,6 +53,9 @@ if [ -z "$DRY" ]; then
     step "task prompt compile (learn S4)"
     "${PYTHON}" "${HERE}/brain.py" || echo "warn: task prompt compile failed"
 
+    step "learned feed suggest (learn S5)"
+    "${PYTHON}" "${HERE}/suggest.py" || echo "warn: feed suggest failed"
+
     step "history stats -> runlog (learn S2, counts only)"
     "${PYTHON}" "${HERE}/history.py" stats-log || echo "warn: history stats failed"
 fi
