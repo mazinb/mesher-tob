@@ -140,6 +140,8 @@ class SimFortnightTest(unittest.TestCase):
         doc = compact.signals(history.events(), compact._load_counts(), now)
         compact._atomic_write_json(compact.signals_path(), doc)
         text, _ = brain.regenerate(now_dt=now)
+        text_again, _ = brain.regenerate(now_dt=now)   # same inputs, same bytes
+        assert text_again == text, "prompt not byte-identical on recompile"
         with unittest.mock.patch.object(suggest, "vexa_key", lambda: "sim"), \
                 unittest.mock.patch.object(
                     suggest, "vexa_dispatch",
@@ -154,6 +156,8 @@ class SimFortnightTest(unittest.TestCase):
         prev_cards = []
         stale_scores = []
         overrides_seen = 0
+        snap = {}          # day -> (liked imp, noisy imp, prompt bytes)
+        first_flip = None  # first day the record bot rides the learned choice
         for d in range(DAYS):
             now = DAY0 + timedelta(days=d, minutes=5)
             self._seed_day(d, now)
@@ -167,7 +171,8 @@ class SimFortnightTest(unittest.TestCase):
             card = {c["id"]: c for c in top}
             prev_card = {c["id"]: c for c in prev_cards}
 
-            # -- prompt cap, every single day
+            # -- prompt cap + byte-determinism, every single day: the same
+            # state recompiled must give the exact same bytes
             self.assertLessEqual(len(text), brain.PROMPT_MAX,
                                  "day %d: prompt blew the 2KB cap" % d)
             self.assertIn("## Role", text)
@@ -177,8 +182,9 @@ class SimFortnightTest(unittest.TestCase):
             self.assertEqual(len(ids), len(set(ids)),
                              "day %d: duplicate card in feed" % d)
             again = feed.rank(
-                suggest.collect(now=now, snapshot_path=path,
-                                meetings_state={"meetings": meetings}),
+                (cands := suggest.collect(now=now, snapshot_path=path,
+                                          meetings_state={"meetings":
+                                                          meetings})),
                 current=top)
             self.assertEqual([c["id"] for c in again], ids,
                              "day %d: re-rank churned on identical inputs" % d)
@@ -198,8 +204,20 @@ class SimFortnightTest(unittest.TestCase):
                             % (d, add, drop))
 
             # -- learned ordering: liked above noisy once history accrues
+            cand_ids = {c["id"]: c for c in cands if c["kind"] == "mail"}
             liked_id = "mail:mlk%d" % d
             noisy_id = "mail:nse%d" % d
+            if liked_id in cand_ids and noisy_id in cand_ids:
+                # candidate level: the learned direction, every day both run
+                self.assertGreater(
+                    cand_ids[liked_id]["importance"],
+                    cand_ids[noisy_id]["importance"],
+                    "day %d: noisy candidate outranked liked" % d)
+                # the evidence strings must cite the behavior that earned them
+                self.assertIn("approval", cand_ids[liked_id]["evidence"],
+                              "day %d: liked evidence cites no behavior" % d)
+                self.assertIn("dismiss", cand_ids[noisy_id]["evidence"],
+                              "day %d: noisy evidence cites no behavior" % d)
             if d >= 3 and liked_id in card:
                 self.assertGreaterEqual(card[liked_id]["importance"], 0.5)
                 if noisy_id in card:
@@ -227,6 +245,8 @@ class SimFortnightTest(unittest.TestCase):
 
             # -- bot auto-selection: flips for the overridden kind ONLY
             expected = ("hermes" if overrides_seen < 3 else LEARNED_BOT)
+            if expected == LEARNED_BOT and first_flip is None:
+                first_flip = d
             self.assertEqual(suggest.choose_bot(OVERRIDE_KIND), expected,
                              "day %d: record bot flip wrong" % d)
             for kind in OTHER_KINDS:
@@ -241,6 +261,10 @@ class SimFortnightTest(unittest.TestCase):
             # -- stale decay once the sender's last event ages
             stale_scores.append(
                 float((sig["entities"].get(STALE) or {}).get("score", 0.0)))
+            lc = cand_ids.get(liked_id) or {}
+            nc = cand_ids.get(noisy_id) or {}
+            snap[d] = (lc.get("importance"), nc.get("importance"),
+                       len(text), lc.get("evidence", ""))
 
             prev_cards = top
 
@@ -251,6 +275,15 @@ class SimFortnightTest(unittest.TestCase):
         for a, b in zip(tail, tail[1:]):
             self.assertLess(b, a,
                             "stale signal score did not decay day over day")
+
+        # on-the-record summary of the learned shift (day 0 vs day 13)
+        fmt = lambda v: "absent" if v is None else "%.2f" % v
+        (l0, n0, p0, e0), (lN, nN, pN, eN) = snap[0], snap[DAYS - 1]
+        print("sim-fortnight: liked imp %s->%s, noisy %s->%s; "
+              "prompt %d..%d B (cap %d); record-bot flip on day %s; "
+              "liked evidence '%s' -> '%s'"
+              % (fmt(l0), fmt(lN), fmt(n0), fmt(nN),
+                 p0, pN, brain.PROMPT_MAX, first_flip, e0 or "-", eN))
 
         # the final feed persisted, 5 distinct cards, one per thread/group
         with open(os.path.join(self.tmp.name, "state", "feed.json")) as f:
