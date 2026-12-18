@@ -155,7 +155,24 @@ final class FlowsModel {
         var generated: String?
     }
 
+    /// One "Suggested from your inbox" row: a category the engine found in the
+    /// real mail headers (console/suggestions.json -- never bodies), with a
+    /// ready-to-send chat prompt that turns it into a tracked flow.
+    struct InboxSuggestion: Identifiable, Equatable {
+        let id: String
+        let title: String
+        let icon: String
+        let count: Int
+        let subtitle: String
+        let prompt: String
+        /// Flow ids already watching this kind of mail (shown as tracked, not new).
+        let tracked: [String]
+    }
+
     private(set) var actions: [ActionItem] = []
+    private(set) var suggestions: [InboxSuggestion] = []
+    /// The "Something else" free-form prompt, when the engine published one.
+    private(set) var inboxSomethingElse: String?
     private(set) var storage: StorageInfo?
     private(set) var flows: [Flow] = []
     private(set) var pending: [PendingRule] = []
@@ -189,6 +206,7 @@ final class FlowsModel {
     }
     static func meetingsPath(_ base: String) -> String { base + "/gmail-workflows-data/state/meetings.json" }
     static func storagePath(_ base: String) -> String { consoleDir(base) + "/storage.json" }
+    static func suggestionsPath(_ base: String) -> String { consoleDir(base) + "/suggestions.json" }
     static func actionPath(_ base: String, slug: String) -> String { base + "/actions/\(slug).md" }
 
     /// Read the snapshot from the first signed-in machine that has one. The
@@ -230,6 +248,7 @@ final class FlowsModel {
                 loadedOnce = true
                 await loadMeetings(machine: m, profile: profile, base: base)
                 await loadStorage(machine: m, profile: profile, base: base)
+                await loadSuggestions(machine: m, profile: profile, base: base)
                 return
             } catch {
                 lastError = error.localizedDescription
@@ -242,6 +261,8 @@ final class FlowsModel {
             captures = []
             actions = []
             storage = nil
+            suggestions = []
+            inboxSomethingElse = nil
             meetings = []
             meetingRuns = [:]
             meetingTrail = [:]
@@ -366,6 +387,43 @@ final class FlowsModel {
                               usedBytes: fs?["used_bytes"] as? Int ?? 0,
                               freeBytes: fs?["free_bytes"] as? Int ?? 0,
                               generated: doc["generated"] as? String)
+    }
+
+    /// Best-effort read of the engine's inbox-derived flow suggestions
+    /// (flows-polish S6). A missing file just means no suggestions yet -- the
+    /// section hides; headers only, the engine never writes bodies here.
+    private func loadSuggestions(machine m: Machine, profile: String, base: String) async {
+        suggestions = []
+        inboxSomethingElse = nil
+        guard let file = try? await m.readText(path: Self.suggestionsPath(base), profile: profile),
+              !file.binary,
+              let doc = try? JSONSerialization.jsonObject(with: Data(file.text.utf8)) as? [String: Any]
+        else { return }
+        suggestions = ((doc["suggestions"] as? [[String: Any]]) ?? []).compactMap { s in
+            guard let id = s["id"] as? String,
+                  let title = s["title"] as? String,
+                  let prompt = s["prompt"] as? String, !prompt.isEmpty else { return nil }
+            let senders = ((s["examples"] as? [[String: Any]]) ?? []).compactMap {
+                $0["sender"] as? String
+            }
+            // Subtitle stays subtle and real: who it is from + how much mail.
+            var seen: Set<String> = []
+            let pattern = senders.filter { seen.insert($0).inserted }.prefix(2).joined(separator: ", ")
+            let n = s["count"] as? Int ?? senders.count
+            var bits: [String] = []
+            if !pattern.isEmpty { bits.append("from \(pattern)") }
+            if n > 0 { bits.append("\(n) recent") }
+            return InboxSuggestion(id: id,
+                                   title: title,
+                                   icon: s["icon"] as? String ?? "tray.full",
+                                   count: n,
+                                   subtitle: bits.joined(separator: " · "),
+                                   prompt: prompt,
+                                   tracked: (s["trackedFlows"] as? [String]) ?? [])
+        }
+        if let se = doc["somethingElse"] as? [String: Any] {
+            inboxSomethingElse = se["prompt"] as? String
+        }
     }
 
     /// Fetch and parse one action md (`~/.hermes/actions/<slug>.md`):
@@ -654,9 +712,8 @@ struct FlowsView: View {
         List {
             if model.loadedOnce {
                 if !onboardingDone { onboardingSection }
-                if !model.captures.isEmpty { capturesSection }
-                if !model.pending.isEmpty { pendingSection }
-                flowsSection
+                trackingSection
+                if showsSuggestions { suggestedInboxSection }
                 if !model.actions.isEmpty { actionsSection }
                 if !model.meetings.isEmpty { meetingsSection }
                 if model.storage != nil { storageSection }
@@ -783,10 +840,13 @@ struct FlowsView: View {
         }
     }
 
-    private var flowsSection: some View {
+    /// Muse layout: everything the engine is watching, one section -- tracked
+    /// flows with a last-run status dot, then Needs-password captures and
+    /// suggested rules (Approve / Chat / Dismiss) when the engine raised any.
+    private var trackingSection: some View {
         Section {
-            if model.flows.isEmpty && onboardingDone {
-                Text("No flows yet. Connect a mailbox in Settings, or tap + to create one.")
+            if model.flows.isEmpty && model.captures.isEmpty && model.pending.isEmpty {
+                Text("Nothing is being tracked yet.")
                     .font(.footnote).foregroundStyle(Theme.textSecondary)
             }
             ForEach(model.flows) { flow in
@@ -794,45 +854,16 @@ struct FlowsView: View {
                     FlowDetailView(model: model, flowID: flow.id)
                 } label: {
                     HStack(spacing: 12) {
+                        Circle().fill(flowDotColor(flow)).frame(width: 9, height: 9)
+                            .accessibilityLabel(flowStatusLabel(flow))
                         VStack(alignment: .leading, spacing: 3) {
                             Text(flow.name).font(.body.weight(.semibold)).foregroundStyle(Theme.textPrimary)
                             Text(lastRunLine(flow)).font(.caption).foregroundStyle(Theme.textSecondary)
                         }
-                        Spacer(minLength: 8)
-                        Toggle("", isOn: toggleBinding(flow)).labelsHidden().fixedSize()
-                            .accessibilityLabel("Toggle \(flow.name)")
                     }
                     .padding(.vertical, 2)
                 }
             }
-        } header: {
-            Text("Flows")
-        }
-    }
-
-    private func toggleBinding(_ flow: FlowsModel.Flow) -> Binding<Bool> {
-        Binding(
-            get: { model.effectiveEnabled(flow) },
-            set: { on in
-                guard on != model.effectiveEnabled(flow) else { return }
-                Haptics.tap()
-                model.pressToggle(flow, to: on, machines: store.machines)
-            }
-        )
-    }
-
-    private func openChat(prompt: String, autoSend: Bool) {
-        guard let bot = defaultBot, !prompt.isEmpty else { return }
-        Haptics.tap()
-        NotificationCenter.default.post(
-            name: .openHermesPrompt,
-            object: nil,
-            userInfo: ["bot": bot, "prompt": prompt, "autoSend": autoSend]
-        )
-    }
-
-    private var capturesSection: some View {
-        Section("Needs password") {
             ForEach(model.captures) { c in
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
@@ -868,7 +899,111 @@ struct FlowsView: View {
                 }
                 .padding(.vertical, 2)
             }
+            ForEach(model.pending) { p in
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        StatusDot(label: "Suggested", color: Color.accentColor, inline: true)
+                        Text(p.name ?? p.slug).font(.body.weight(.semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
+                    }
+                    Text(suggestedSubtitle(p)).font(.caption).foregroundStyle(Theme.textSecondary).lineLimit(2)
+                    HStack(spacing: 10) {
+                        requestButton("Approve", icon: "checkmark", tint: Theme.success, key: p.slug) {
+                            ["action": "approve", "slug": p.slug]
+                        }
+                        if let prompt = p.prompt, !prompt.isEmpty {
+                            Button {
+                                openChat(prompt: prompt, autoSend: true)
+                            } label: {
+                                Label("Chat", systemImage: "bubble.left")
+                                    .font(.footnote.weight(.medium))
+                                    .padding(.horizontal, 12).padding(.vertical, 7)
+                                    .background(Color.accentColor.opacity(0.14), in: Capsule())
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        requestButton("Dismiss", icon: "xmark", tint: Theme.textSecondary, key: p.slug) {
+                            ["action": "reject", "slug": p.slug]
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        } header: {
+            Text("Tracking")
         }
+    }
+
+    /// Last-run truth, one dot: never run = quiet gray, error = red, a run
+    /// that matched but stalled = accent, a clean run = green.
+    private func flowDotColor(_ flow: FlowsModel.Flow) -> Color {
+        guard let s = flow.lastRun?.status, !s.isEmpty else { return Theme.textTertiary }
+        if s.contains("error") { return Theme.danger }
+        if s == "matched" { return Color.accentColor }
+        return Theme.success
+    }
+
+    private func flowStatusLabel(_ flow: FlowsModel.Flow) -> String {
+        flow.lastRun?.status?.isEmpty == false ? "Last run: \(flow.lastRun!.status!)" : "Never run"
+    }
+
+    /// "Suggested from your inbox": what the engine actually saw in the
+    /// mailboxes, one tap from becoming a tracked flow in chat.
+    private var showsSuggestions: Bool {
+        !model.suggestions.isEmpty || model.inboxSomethingElse != nil
+    }
+
+    private var suggestedInboxSection: some View {
+        Section {
+            ForEach(model.suggestions) { s in
+                Button {
+                    openChat(prompt: s.prompt, autoSend: false)
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: s.icon)
+                            .foregroundStyle(Theme.textSecondary)
+                            .frame(width: 24)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(s.title).font(.body.weight(.semibold)).foregroundStyle(Theme.textPrimary)
+                            Text(s.tracked.isEmpty ? s.subtitle : s.subtitle + " · tracking")
+                                .font(.caption).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                        }
+                        Spacer(minLength: 8)
+                        Image(systemName: s.tracked.isEmpty ? "plus" : "checkmark")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(s.tracked.isEmpty ? Color.accentColor : Theme.textTertiary)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+            if let prompt = model.inboxSomethingElse {
+                Button {
+                    openChat(prompt: prompt, autoSend: false)
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "ellipsis")
+                            .foregroundStyle(Theme.textSecondary)
+                            .frame(width: 24)
+                        Text("Something else").font(.body.weight(.semibold)).foregroundStyle(Theme.textPrimary)
+                        Spacer(minLength: 8)
+                        Image(systemName: "plus").font(.body.weight(.semibold)).foregroundStyle(Color.accentColor)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+        } header: {
+            Text("Suggested from your inbox")
+        }
+    }
+
+    private func openChat(prompt: String, autoSend: Bool) {
+        guard let bot = defaultBot, !prompt.isEmpty else { return }
+        Haptics.tap()
+        NotificationCenter.default.post(
+            name: .openHermesPrompt,
+            object: nil,
+            userInfo: ["bot": bot, "prompt": prompt, "autoSend": autoSend]
+        )
     }
 
     private func captureSubtitle(_ c: FlowsModel.PendingCapture) -> String {
@@ -948,41 +1083,6 @@ struct FlowsView: View {
             c.draft += (c.draft.isEmpty ? "" : "\n") + prompt
         }
         openRoute(.bot(bot))
-    }
-
-    private var pendingSection: some View {
-        Section("Suggested rules") {
-            ForEach(model.pending) { p in
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 8) {
-                        StatusDot(label: "Suggested", color: Color.accentColor, inline: true)
-                        Text(p.name ?? p.slug).font(.body.weight(.semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
-                    }
-                    Text(suggestedSubtitle(p)).font(.caption).foregroundStyle(Theme.textSecondary).lineLimit(2)
-                    HStack(spacing: 10) {
-                        requestButton("Approve", icon: "checkmark", tint: Theme.success, key: p.slug) {
-                            ["action": "approve", "slug": p.slug]
-                        }
-                        if let prompt = p.prompt, !prompt.isEmpty {
-                            Button {
-                                openChat(prompt: prompt, autoSend: true)
-                            } label: {
-                                Label("Chat", systemImage: "bubble.left")
-                                    .font(.footnote.weight(.medium))
-                                    .padding(.horizontal, 12).padding(.vertical, 7)
-                                    .background(Color.accentColor.opacity(0.14), in: Capsule())
-                                    .foregroundStyle(Color.accentColor)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        requestButton("Dismiss", icon: "xmark", tint: Theme.textSecondary, key: p.slug) {
-                            ["action": "reject", "slug": p.slug]
-                        }
-                    }
-                }
-                .padding(.vertical, 2)
-            }
-        }
     }
 
     private func suggestedSubtitle(_ p: FlowsModel.PendingRule) -> String {
