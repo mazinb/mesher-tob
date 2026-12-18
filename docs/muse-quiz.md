@@ -57,3 +57,6 @@ Schema (engine contract; unknown fields are ignored, bad weights are skipped):
   `+0.10 x weight` higher in the feed ranker; the prompt block versioned with
   the rest of `state/task_prompt.*.md`. A missing or corrupt file is a
   silent no-op — the engine never blocks on muse.
+- Re-quiz: rerun this quiz when the muse agent's heuristics materially change
+  (a major muse-a2a update); `generated` in priors.json dates the answers so
+  staleness is visible.
