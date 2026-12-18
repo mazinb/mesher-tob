@@ -235,7 +235,7 @@ struct MailboxesSection: View {
             } label: {
                 AccountRow(icon: "checklist", title: "Setup checklist",
                            status: (agentReady && mainGmailConnected) ? "Ready" : (machine == nil ? "Offline" : "Guide"),
-                           statusColor: (agentReady && mainGmailConnected) ? Theme.success : Theme.accent)
+                           statusColor: (agentReady && mainGmailConnected) ? Theme.success : Color.accentColor)
             }
             NavigationLink {
                 MailboxOnboardingView(initialStep: .agent, agentReady: agentReady, mainGmailConnected: mainGmailConnected) {
@@ -508,7 +508,7 @@ struct WorkflowOnboardingView: View {
             Section {
                 HStack(spacing: 10) {
                     StatusDot(label: allDone ? "Complete" : "\(doneCount)/\(items.count) done",
-                              color: allDone ? Theme.success : Theme.accent, inline: true)
+                              color: allDone ? Theme.success : Color.accentColor, inline: true)
                     Text("\(doneCount) of \(items.count) steps done")
                         .font(.subheadline.weight(.medium)).foregroundStyle(Theme.textPrimary)
                     Spacer()
@@ -523,7 +523,7 @@ struct WorkflowOnboardingView: View {
                         .padding(.vertical, 6)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(Theme.accent)
+                .tint(Color.accentColor)
                 .disabled(defaultBot == nil)
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))

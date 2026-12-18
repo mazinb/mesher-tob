@@ -298,7 +298,7 @@ struct RootView: View {
         store.openBotChat(bot)
         if autoSend {
             for _ in 0..<15 {
-                if let c = store.chat, c.bot.id == bot.id, c.gateway != nil {
+                if let c = store.chat, c.bot.id == bot.id, store.machine(bot.machineID)?.isConnected == true {
                     await c.send(prompt)
                     return
                 }

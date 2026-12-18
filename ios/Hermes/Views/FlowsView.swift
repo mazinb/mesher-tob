@@ -475,8 +475,8 @@ struct FlowsView: View {
                             Label("Enter password", systemImage: "lock.open")
                                 .font(.footnote.weight(.medium))
                                 .padding(.horizontal, 12).padding(.vertical, 7)
-                                .background(Theme.accent.opacity(0.16), in: Capsule())
-                                .foregroundStyle(Theme.accent)
+                                .background(Color.accentColor.opacity(0.16), in: Capsule())
+                                .foregroundStyle(Color.accentColor)
                         }
                         .buttonStyle(.plain)
                         requestButton("Dismiss", icon: "xmark", tint: Theme.textSecondary, key: "cap-" + c.id) {
@@ -502,7 +502,7 @@ struct FlowsView: View {
             ForEach(model.pending) { p in
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
-                        StatusDot(label: "Suggested", color: Theme.accent, inline: true)
+                        StatusDot(label: "Suggested", color: Color.accentColor, inline: true)
                         Text(p.name ?? p.slug).font(.body.weight(.semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
                     }
                     Text(suggestedSubtitle(p)).font(.caption).foregroundStyle(Theme.textSecondary).lineLimit(2)
@@ -517,8 +517,8 @@ struct FlowsView: View {
                                 Label("Chat", systemImage: "bubble.left")
                                     .font(.footnote.weight(.medium))
                                     .padding(.horizontal, 12).padding(.vertical, 7)
-                                    .background(Theme.accent.opacity(0.14), in: Capsule())
-                                    .foregroundStyle(Theme.accent)
+                                    .background(Color.accentColor.opacity(0.14), in: Capsule())
+                                    .foregroundStyle(Color.accentColor)
                             }
                             .buttonStyle(.plain)
                         }
@@ -707,8 +707,8 @@ struct FlowsView: View {
                     Label("Setup checklist", systemImage: "checklist")
                         .font(.footnote.weight(.semibold))
                         .padding(.horizontal, 14).padding(.vertical, 8)
-                        .background(Theme.accent.opacity(0.16), in: Capsule())
-                        .foregroundStyle(Theme.accent)
+                        .background(Color.accentColor.opacity(0.16), in: Capsule())
+                        .foregroundStyle(Color.accentColor)
                 }
                 .buttonStyle(.plain)
                 .padding(.top, 4)
