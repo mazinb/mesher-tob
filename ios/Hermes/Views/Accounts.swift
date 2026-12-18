@@ -224,6 +224,16 @@ struct MailboxesSection: View {
     @State private var agentReady = false
     @State private var mainGmailConnected = false
     @State private var loaded = false
+    /// One row per connected mailbox, from the engine's console/mailboxes.json
+    /// snapshot (flows-polish S1). Empty/nil -> fall back to the static rows.
+    @State private var mailboxes: [MailboxEntry] = []
+
+    struct MailboxEntry: Identifiable {
+        let id: String
+        let title: String
+        let kind: String
+        let health: String
+    }
 
     private var machine: Machine? { store.machines.first(where: \.isShownConnected) }
     private var defaultBot: Bot? { machine?.bots.first(where: \.isDefault) ?? machine?.bots.first }
@@ -237,23 +247,15 @@ struct MailboxesSection: View {
                            status: (agentReady && mainGmailConnected) ? "Ready" : (machine == nil ? "Offline" : "Guide"),
                            statusColor: (agentReady && mainGmailConnected) ? Theme.success : Color.accentColor)
             }
-            NavigationLink {
-                MailboxOnboardingView(initialStep: .agent, agentReady: agentReady, mainGmailConnected: mainGmailConnected) {
-                    Task { await refresh() }
+            if mailboxes.isEmpty {
+                mailboxFallbackRows
+            } else {
+                ForEach(mailboxes) { mb in
+                    AccountRow(icon: mb.kind == "agent" ? "paperplane.fill" : "envelope",
+                               title: mb.title,
+                               status: statusText(mb.health),
+                               statusColor: statusColor(mb.health))
                 }
-            } label: {
-                AccountRow(icon: "paperplane.fill", title: "Agent mailbox",
-                           status: agentReady ? "Connected" : (machine == nil ? "Offline" : "Set up"),
-                           statusColor: agentReady ? Theme.success : Theme.textTertiary)
-            }
-            NavigationLink {
-                MailboxOnboardingView(initialStep: .main, agentReady: agentReady, mainGmailConnected: mainGmailConnected) {
-                    Task { await refresh() }
-                }
-            } label: {
-                AccountRow(icon: "envelope", title: "Main Gmail",
-                           status: mainGmailConnected ? "Connected" : (machine == nil ? "Offline" : "Set up"),
-                           statusColor: mainGmailConnected ? Theme.success : Theme.textTertiary)
             }
             NavigationLink {
                 MailboxOnboardingView(initialStep: .agent, agentReady: agentReady, mainGmailConnected: mainGmailConnected) {
@@ -266,14 +268,57 @@ struct MailboxesSection: View {
         .task(id: machine?.id) { await refresh() }
     }
 
+    /// The pre-snapshot rows (agent + main Gmail), kept as the fallback when
+    /// console/mailboxes.json is missing or empty.
+    @ViewBuilder private var mailboxFallbackRows: some View {
+        NavigationLink {
+            MailboxOnboardingView(initialStep: .agent, agentReady: agentReady, mainGmailConnected: mainGmailConnected) {
+                Task { await refresh() }
+            }
+        } label: {
+            AccountRow(icon: "paperplane.fill", title: "Agent mailbox",
+                       status: agentReady ? "Connected" : (machine == nil ? "Offline" : "Set up"),
+                       statusColor: agentReady ? Theme.success : Theme.textTertiary)
+        }
+        NavigationLink {
+            MailboxOnboardingView(initialStep: .main, agentReady: agentReady, mainGmailConnected: mainGmailConnected) {
+                Task { await refresh() }
+            }
+        } label: {
+            AccountRow(icon: "envelope", title: "Main Gmail",
+                       status: mainGmailConnected ? "Connected" : (machine == nil ? "Offline" : "Set up"),
+                       statusColor: mainGmailConnected ? Theme.success : Theme.textTertiary)
+        }
+    }
+
+    private func statusText(_ health: String) -> String {
+        switch health {
+        case "ok": return "Connected"
+        case "stale": return "Stale"
+        case "error": return "Error"
+        default: return "Unknown"
+        }
+    }
+
+    private func statusColor(_ health: String) -> Color {
+        switch health {
+        case "ok": return Theme.success
+        case "stale": return Theme.warning
+        case "error": return Theme.danger
+        default: return Theme.textTertiary
+        }
+    }
+
     private func refresh() async {
         guard let m = machine, let bot = defaultBot else {
             agentReady = false
             mainGmailConnected = false
+            mailboxes = []
             loaded = true
             return
         }
-        let path = (bot.path.isEmpty ? "~/.hermes" : bot.path) + "/gmail-workflows-data/console/flows.json"
+        let base = bot.path.isEmpty ? "~/.hermes" : bot.path
+        let path = base + "/gmail-workflows-data/console/flows.json"
         if let f = try? await m.readText(path: path, profile: bot.name), !f.binary, !f.text.isEmpty {
             agentReady = true
         } else {
@@ -284,7 +329,31 @@ struct MailboxesSection: View {
         } else {
             mainGmailConnected = false
         }
+        mailboxes = await Self.loadMailboxes(m, bot: bot, base: base)
         loaded = true
+    }
+
+    /// Read + parse console/mailboxes.json (same channel as flows.json).
+    static func loadMailboxes(_ machine: Machine, bot: Bot, base: String) async -> [MailboxEntry] {
+        let path = base + "/gmail-workflows-data/console/mailboxes.json"
+        guard
+            let f = try? await machine.readText(path: path, profile: bot.name),
+            !f.binary,
+            let data = f.text.data(using: .utf8),
+            let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+            let arr = obj["mailboxes"] as? [[String: Any]]
+        else { return [] }
+        var out: [MailboxEntry] = []
+        for entry in arr {
+            guard let id = entry["id"] as? String, !id.isEmpty else { continue }
+            let address = entry["address"] as? String ?? ""
+            let label = entry["label"] as? String ?? id
+            out.append(MailboxEntry(id: id,
+                                    title: address.isEmpty ? label : address,
+                                    kind: entry["kind"] as? String ?? "unknown",
+                                    health: entry["health"] as? String ?? "unknown"))
+        }
+        return out
     }
 }
 
