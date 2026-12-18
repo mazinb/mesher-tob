@@ -49,12 +49,35 @@ def att(name="stmt.pdf"):
 
 
 class MatchTest(unittest.TestCase):
-    def test_or_across_keys_subject_only(self):
-        self.assertTrue(matches(SBI, msg(subject="Your statement"), atts=[att()]))
+    def test_and_across_keys_subject_only_is_not_enough(self):
+        # SBI specifies both subject and from: subject alone must not match
+        self.assertFalse(matches(SBI, msg(subject="Your statement"), atts=[att()]))
 
-    def test_or_across_keys_from_only(self):
+    def test_and_across_keys_from_only_is_not_enough(self):
         m = msg(**{"from": "alerts@sbi.co.in", "subject": "x"})
+        self.assertFalse(matches(SBI, m, atts=[att()]))
+
+    def test_and_across_keys_both_hit(self):
+        m = msg(**{"from": "alerts@sbi.co.in", "subject": "Your statement"})
         self.assertTrue(matches(SBI, m, atts=[att()]))
+
+    def test_single_key_flow_still_matches_on_that_key(self):
+        f = {"name": "n", "match": {"subject": ["statement"], "from": []}}
+        self.assertTrue(matches(f, msg(subject="Your statement")))
+        f = {"name": "n", "match": {"from": ["sbi"], "subject": []}}
+        self.assertTrue(matches(f, msg(**{"from": "alerts@sbi.co.in"})))
+
+    def test_gmailer_roundtrip_does_not_match_forwarded_sbi(self):
+        g = {"name": "Gmailer roundtrip",
+             "match": {"subject": ["gmailer"], "from": ["mazin.biviji1"], "participant": []}}
+        m = msg(**{"from": "mazin.biviji1@gmail.com",
+                   "subject": "Fwd: Statement of Account for Folio No. XXXXX177 in SBI Mutual Fund"})
+        self.assertFalse(matches(g, m))
+        e = {"name": "e2e-ping-v4",
+             "match": {"from": ["mazin.biviji1"], "participant": [], "subject": ["e2e-ping-v4"]}}
+        self.assertFalse(matches(e, m))
+        self.assertTrue(matches(e, msg(**{"from": "mazin.biviji1@gmail.com",
+                                          "subject": "e2e-ping-v4 trigger check"})))
 
     def test_and_within_key(self):
         f = {"name": "n", "match": {"from": ["sbi", "state bank"]}}
@@ -72,7 +95,7 @@ class MatchTest(unittest.TestCase):
         self.assertFalse(matches(f, msg(**{"participants": []})))
 
     def test_case_insensitive_and_pure(self):
-        m = msg(subject="STATEMENT")
+        m = msg(**{"from": "SBI@example.com", "subject": "STATEMENT"})
         self.assertTrue(matches(SBI, m, atts=[att()]))
         self.assertEqual(m["subject"], "STATEMENT")  # matcher never mutates
 

@@ -173,42 +173,63 @@ def poll(dry_run=False, flows_path=trigger.DEFAULT_FLOWS, limit=20,
     if dry_run:
         return runs, already
 
-    ok_ids = {r["message_id"] for r in runs}
-    matched_ids = set(matched)
     now = runlog.now()
-    # If an enabled flow matched a message but failed (e.g. unlock step missing/wrong secret),
-    # surface it in capture_pending + push notification so Mazin can enter it in chat.
-    failed_ids = matched_ids - ok_ids
-    if failed_ids:
-        try:
-            import capture as _capture
-            items_by_id = {}
-            for m in msgs:
-                items_by_id.setdefault(str(m.get("id") or ""), m)
-            runs_map = engine_state.get("runs") or {}
-            for rmid in sorted(failed_ids):
-                item = items_by_id.get(rmid)
-                if not item or not rules_email.allowlisted(item.get("from")):
-                    continue
-                atts = (reads.get(rmid) or {}).get("attachments") or item.get("attachments") or []
-                for fl in flows:
-                    unlock_step = next((s for s in fl.get("steps", []) if s.get("type") == "unlock"), None)
-                    if not unlock_step:
-                        continue
-                    rkey = engine.run_key(fl["id"], rmid)
-                    rinfo = runs_map.get(rkey)
-                    if rinfo and rinfo.get("status") != "done":
-                        _capture.record_flow_password_needed(
-                            item, fl, unlock_step["secret"], atts, dry_run=dry_run
-                        )
-                        break
-        except Exception:
-            pass
-    for mid in sorted({m["id"] for m in msgs}):
-        if mid in ok_ids or mid not in matched_ids:
-            # completed, or matched no flow: seen (no endless re-match);
-            # matched-but-failed stays unseen so the run resumes next cycle
+    # Per-(flow, message) outcome. A message is only "done" when EVERY flow
+    # that matched it finished; one unrelated flow succeeding must not hide a
+    # different flow whose unlock failed (e.g. sbi-statement on a forward).
+    items_by_id, views_by_id = {}, {}
+    for m in msgs:
+        mid = str(m.get("id") or "")
+        items_by_id.setdefault(mid, m)
+        views_by_id.setdefault(mid, []).append(m)
+    runs_map = engine_state.get("runs") or {}
+    waiting_ids = set()
+    for mid in sorted(items_by_id):
+        item = items_by_id[mid]
+        matched_flows = []
+        for raw in flows:
+            hit = False
+            for view in views_by_id[mid]:
+                flow = raw
+                participants = None
+                if pdoc is not None:
+                    participants = people.participants(view, pdoc)
+                    flow = people.expand_participants(raw, pdoc, participants)
+                if engine.matches(flow, view, participants=participants):
+                    hit = True
+                    break
+            if hit:
+                matched_flows.append(raw)
+        if not matched_flows:
             seen[mid] = now
+            continue
+        unfinished = []
+        for fl in matched_flows:
+            rinfo = runs_map.get(engine.run_key(fl["id"], mid)) or {}
+            if rinfo.get("status") != "done":
+                unfinished.append(fl)
+        if not unfinished:
+            seen[mid] = now
+            continue
+        # unfinished matched flow(s): keep the message unseen so it resumes
+        for fl in unfinished:
+            unlock_step = next((st for st in fl.get("steps", [])
+                                if st.get("type") == "unlock"), None)
+            if not unlock_step:
+                continue
+            if not rules_email.allowlisted(item.get("from")):
+                continue
+            atts = (reads.get(mid) or {}).get("attachments") or item.get("attachments") or []
+            try:
+                import capture as _capture
+                _capture.record_flow_password_needed(
+                    item, fl, unlock_step["secret"], atts, dry_run=dry_run
+                )
+                waiting_ids.add(mid)
+            except Exception as e:  # never break the cycle, but do not hide it
+                print("router: could not park needs-password for %s/%s: %s"
+                      % (fl["id"], mid, e))
+            break
     save_seen(seen_state, seen_path)
     engine.save_engine_state(engine_state, engine_state_path
                              if engine_state_path else engine.ENGINE_STATE)
