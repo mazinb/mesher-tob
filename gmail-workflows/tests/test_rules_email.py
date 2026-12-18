@@ -401,3 +401,32 @@ def test_proposal_flags_missing_secrets_but_still_arms(env, monkeypatch):
     _poll2 = _poll(env, monkeypatch, [rule_mail("m3", RULE_BODY)])
     md3 = [r for r in env["replies"] if r[0] == "m3"][0][1]
     assert "not in the engine store" not in md3
+
+
+# ------------------------------------------------------------------- state
+
+def test_default_save_seen_targets_seen_file(tmp_path, monkeypatch):
+    # regression (S6 E2E): save_seen used save_pending's PENDING_FILE
+    # fallback, so path=None seen-writes landed in the pending file --
+    # clobbering pending entries and never persisting seen ids, and every
+    # poll re-proposed the same rule mail.
+    pend = tmp_path / "rules_pending.json"
+    seen = tmp_path / "rules_seen.json"
+    monkeypatch.setattr(rules_email, "PENDING_FILE", str(pend))
+    monkeypatch.setattr(rules_email, "SEEN_FILE", str(seen))
+    rules_email.save_pending({"pending": {"s": {"flow": {}}}})
+    rules_email.save_seen({"seen": {"m1": "2026-12-18T00:00:00+00:00"}})
+    assert json.loads(seen.read_text()) == \
+        {"seen": {"m1": "2026-12-18T00:00:00+00:00"}}
+    # the pending doc is untouched by the seen-save
+    assert json.loads(pend.read_text()) == {"pending": {"s": {"flow": {}}}}
+
+
+def test_poll_twice_dedupe_and_pending_survives(env, monkeypatch):
+    mails = [rule_mail("m1", RULE_BODY)]
+    _poll(env, monkeypatch, mails)
+    _poll(env, monkeypatch, mails)  # same inbox: second pass is a no-op
+    assert len(env["replies"]) == 1  # exactly one proposal reply
+    doc = json.load(open(env["pending"]))
+    assert "sbi-statement" in doc["pending"]  # pending entry not clobbered
+    assert json.load(open(env["seen"]))["seen"]["m1"]

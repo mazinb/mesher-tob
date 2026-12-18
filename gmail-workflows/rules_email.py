@@ -228,7 +228,11 @@ def load_seen(path=None):
 
 
 def save_seen(state, path=None):
-    save_pending(state, path)
+    # default here, not inside save_pending: save_pending falls back to
+    # PENDING_FILE, which would route seen-writes into the pending file
+    # (clobbering pending entries and never persisting seen ids -> every
+    # poll re-proposes the same rule mail).
+    save_pending(state, path if path is not None else SEEN_FILE)
 
 
 def _now():
