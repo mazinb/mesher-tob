@@ -132,16 +132,82 @@ def fetch_attachments(msg_id, manifest):
                     "arguments": {"id": str(msg_id), "index": index,
                                   "format": "file"}},
                    req_id=5)
-        data = json.loads(_result(obj)["content"][0]["text"])
-        b64 = (data.get("b64") or data.get("content_b64")
-               or data.get("content_base64") or data.get("content"))
+        b64 = attachment_b64(_result(obj))
         if not b64:
             out.append({"name": att.get("name"), "error": "no content"})
             continue
-        if isinstance(b64, dict) and "b64" in b64:  # defensive: nested form
-            b64 = b64["b64"]
         out.append({"name": att.get("name"), "b64": b64})
     return out
+
+
+_B64_KEYS = ("b64", "content_b64", "content_base64", "blob", "data", "content")
+
+
+def _b64_from_dict(d):
+    if not isinstance(d, dict):
+        return None
+    for k in _B64_KEYS:
+        v = d.get(k)
+        if isinstance(v, str) and v:
+            return v
+        if isinstance(v, dict):
+            got = _b64_from_dict(v)
+            if got:
+                return got
+    return None
+
+
+def _b64_from_text(text):
+    """A text block: JSON payload with a base64 field, or raw base64."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return text.strip() if " " not in text.strip() else None
+    if isinstance(data, str):
+        return data or None
+    return _b64_from_dict(data)
+
+
+def attachment_b64(result):
+    """Base64 attachment bytes from a tools/call result, any MCP content shape.
+
+    Handles text blocks (JSON payload), embedded resource blocks
+    (resource.blob / resource.text, as returned by agent-mail-gateway
+    get_attachment), image/audio blocks (data), plain blob/data fields,
+    and structuredContent. Returns None when nothing usable is found.
+    """
+    if not isinstance(result, dict):
+        return None
+    got = _b64_from_dict(result.get("structuredContent"))
+    if got:
+        return got
+    content = result.get("content")
+    if isinstance(content, dict):
+        content = [content]
+    for block in content or []:
+        if isinstance(block, str):
+            got = _b64_from_text(block)
+        elif isinstance(block, dict):
+            got = None
+            res = block.get("resource")
+            if isinstance(res, dict):
+                blob = res.get("blob")
+                if isinstance(blob, str) and blob:
+                    got = blob
+                else:
+                    got = _b64_from_text(res.get("text"))
+            if not got and isinstance(block.get("text"), str):
+                got = _b64_from_text(block["text"])
+            if not got:
+                got = _b64_from_dict({k: v for k, v in block.items()
+                                      if k in ("blob", "data", "b64")})
+        else:
+            got = None
+        if got:
+            return got
+    return None
 
 
 def load_seen(path=None):
