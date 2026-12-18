@@ -606,7 +606,7 @@ struct FlowsView: View {
     private var meetingsSection: some View {
         Section {
             if model.meetings.isEmpty {
-                Text("No meetings seen in the mail yet.")
+                Text("No meetings yet.")
                     .font(.footnote).foregroundStyle(Theme.textSecondary)
             } else {
                 let now = Date()
@@ -638,14 +638,14 @@ struct FlowsView: View {
         } header: {
             Text("Meetings")
         } footer: {
-            Text("Invitations and events the agent saw in the mailbox. Nothing is created until a meeting is approved.")
+            Text("Nothing is created until a meeting is approved.")
         }
     }
 
     private func meetingRow(_ m: FlowsModel.Meeting) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
-                Circle().fill(meetingTint(m.status)).frame(width: 7, height: 7)
+                StatusDot(label: m.status.isEmpty ? "draft" : m.status, color: meetingTint(m.status), size: 7, inline: true)
                 Text(m.title).font(.body).foregroundStyle(Theme.textPrimary).lineLimit(1)
             }
             Text(meetingSubtitle(m)).font(.caption).foregroundStyle(Theme.textSecondary)
@@ -731,7 +731,7 @@ struct FlowsView: View {
         } header: {
             Text("Describe a change")
         } footer: {
-            Text("Tell the agent what the flows should do differently. It lands as a proposal and waits for approval like any other change.")
+            Text("Lands as a suggested rule, approved like any other change.")
         }
     }
 
@@ -757,7 +757,7 @@ struct FlowsView: View {
             VStack(spacing: 10) {
                 Image(systemName: "checklist").font(.system(size: 36, weight: .light)).foregroundStyle(Theme.textTertiary)
                 Text("No automations found").font(.headline).foregroundStyle(Theme.textPrimary)
-                Text("Connect a machine that runs the mail agent in Settings, then pull to refresh.")
+                Text("Connect a machine in Settings, then pull to refresh.")
                     .font(.footnote).foregroundStyle(Theme.textSecondary).multilineTextAlignment(.center)
                 NavigationLink {
                     WorkflowOnboardingView()
@@ -821,7 +821,12 @@ struct FlowDetailView: View {
                 actionSection
                 Section("Last run") {
                     if let r = flow.lastRun {
-                        LabeledContent("Status", value: r.status ?? "unknown")
+                        HStack {
+                            Text("Status")
+                            Spacer()
+                            StatusDot(label: r.status?.isEmpty == false ? r.status! : "unknown",
+                                      color: runStatusColor(r.status))
+                        }
                         if let d = FlowsModel.date(r.updated) {
                             LabeledContent("When", value: d.formatted(.dateTime.day().month(.abbreviated).hour().minute()))
                         } else if let u = r.updated, !u.isEmpty {
@@ -829,7 +834,7 @@ struct FlowDetailView: View {
                         }
                         LabeledContent("Steps done", value: "\(r.stepsDone)")
                     } else {
-                        Text("This flow has not run yet.").font(.footnote).foregroundStyle(Theme.textSecondary)
+                        Text("Not run yet.").font(.footnote).foregroundStyle(Theme.textSecondary)
                     }
                 }
 
@@ -863,7 +868,7 @@ struct FlowDetailView: View {
                     }
                 }
             } else {
-                Text("This flow is gone from the snapshot. Pull to refresh.").font(.footnote).foregroundStyle(Theme.textSecondary)
+                Text("Gone from the snapshot. Pull to refresh.").font(.footnote).foregroundStyle(Theme.textSecondary)
             }
         }
         .listRowBackground(Theme.surface)
@@ -875,6 +880,12 @@ struct FlowDetailView: View {
         .refreshable { await load() }
         .task { await load() }
         .overlay { if logLoading && log.isEmpty && (trace?.isEmpty ?? true) { ProgressView().tint(Theme.textSecondary) } }
+    }
+
+    private func runStatusColor(_ s: String?) -> Color {
+        guard let s, !s.isEmpty else { return Theme.textTertiary }
+        if s.contains("error") { return Theme.danger }
+        return Theme.success
     }
 
     private func load() async {
@@ -912,7 +923,7 @@ struct FlowDetailView: View {
         } header: {
             Text("Try it")
         } footer: {
-            Text("Test dry-runs this rule on its most recent matching mail: nothing is saved or sent. Re-run executes it for real on that mail.")
+            Text("Test = dry-run on the latest matching mail, nothing saved or sent. Re-run = execute for real.")
         }
     }
 
@@ -964,7 +975,7 @@ struct FlowDetailView: View {
         }
         busyAction = nil
         timedOutAction = key
-        actionNote = "No new trace entry yet - the engine applies requests on its next cycle. Pull to refresh."
+        actionNote = "No new trace entry yet. Pull to refresh."
     }
 }
 
@@ -1023,7 +1034,7 @@ private struct TraceRunRow: View {
                         }
                     }
                     if run.steps.isEmpty {
-                        Text("No step detail recorded for this run.")
+                        Text("No step detail.")
                             .font(.caption).foregroundStyle(Theme.textTertiary)
                     }
                 }

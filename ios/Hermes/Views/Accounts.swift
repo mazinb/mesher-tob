@@ -577,9 +577,7 @@ struct WorkflowOnboardingView: View {
             Section {
                 HStack(spacing: 10) {
                     StatusDot(label: allDone ? "Complete" : "\(doneCount)/\(items.count) done",
-                              color: allDone ? Theme.success : Color.accentColor, inline: true)
-                    Text("\(doneCount) of \(items.count) steps done")
-                        .font(.subheadline.weight(.medium)).foregroundStyle(Theme.textPrimary)
+                              color: allDone ? Theme.success : Color.accentColor, size: 10, inline: true)
                     Spacer()
                     if saving { ProgressView().controlSize(.small) }
                 }
@@ -607,7 +605,7 @@ struct WorkflowOnboardingView: View {
             } else {
                 Section("Steps") {
                     if items.isEmpty {
-                        Text("No checklist items. Tap Edit to add - [ ] steps.")
+                        Text("No items. Tap Edit to add steps.")
                             .font(.footnote).foregroundStyle(Theme.textSecondary)
                     } else {
                         ForEach(items) { item in

@@ -130,7 +130,6 @@ struct AddMachineSheet: View {
                         .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                     if let endpoint = ServerSettings.normalize(urlText) {
                         Text("Connecting to " + endpoint.absoluteString).font(.caption)
-                        Text("HTTPS tunnels normally use port 443. For a direct Webapp connection, check port 9120.").font(.footnote)
                     }
                     TextField("Name (e.g. Mac Studio, VPS)", text: $label)
                     if useToken { SecureField("Access token", text: $token) }
@@ -138,7 +137,7 @@ struct AddMachineSheet: View {
                     Text("Webapp address")
                 } footer: {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Use HTTPS or Tailscale. Bare addresses use HTTPS. For an unencrypted LAN server, enter its full http:// address and port.")
+                        Text("Bare addresses use HTTPS; add http:// and the port for an unencrypted LAN server.")
                         Button { showGuide = true } label: {
                             Label("How do I get the address and sign-in?", systemImage: "questionmark.circle")
                                 .font(.footnote.weight(.semibold))
@@ -152,7 +151,7 @@ struct AddMachineSheet: View {
                 }
                 Section {
                     if ServerSettings.normalize(urlText)?.scheme == "http" {
-                        Toggle("Allow unencrypted HTTP. Others on the network could read my token and control this machine.", isOn: $allowHTTP)
+                        Toggle("Allow unencrypted HTTP", isOn: $allowHTTP)
                     }
                     Button { Task { await add() } } label: {
                         HStack {
@@ -163,7 +162,7 @@ struct AddMachineSheet: View {
                     }
                     .disabled((ServerSettings.normalize(urlText)?.scheme == "http" && !allowHTTP) || busy || urlText.isEmpty || (useToken && token.isEmpty))
                 } footer: {
-                    if !useToken { Text("A browser sheet opens: sign in with your Nous account, or the username and password set with `hermes dashboard password`.") }
+                    if !useToken { Text("Sign in with your Nous account, or the username and password from `hermes dashboard password`.") }
                 }
                 if let error { Text(error).font(.footnote).foregroundStyle(Theme.danger) }
             }
@@ -239,11 +238,11 @@ struct MachineDetailView: View {
                         Label("Vault", systemImage: "lock.shield")
                     }
                 } footer: {
-                    Text("Logins, cards and addresses your bots can fill without the model seeing them. Opens with \(DeviceAuth.biometryName).")
+                    Text("Logins and cards your bots can fill. Opens with \(DeviceAuth.biometryName).")
                 }
             }
             if !ServerSettings.permits(machine.saved) {
-                Toggle("Allow unencrypted HTTP to this machine. Others on the network could read my token and control it.", isOn: $acceptHTTP)
+                Toggle("Allow unencrypted HTTP", isOn: $acceptHTTP)
             }
             Section {
                 Button {
@@ -264,7 +263,7 @@ struct MachineDetailView: View {
                         .confirmationDialog("Sign out of this machine?", isPresented: $confirmSignOut, titleVisibility: .visible) {
                             Button("Sign out", role: .destructive) { token = ""; machine.signOut() }
                         } message: {
-                            Text("This clears local bot details, chat previews and cached artifacts. Files and chats on the machine stay intact.")
+                            Text("Clears local bot details and caches. Nothing is deleted on the machine.")
                         }
                 }
             }
