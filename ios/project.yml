@@ -11,9 +11,11 @@ targets:
     platform: watchOS
     sources:
       - path: HermesWatch
+      - path: Hermes/Models/Artifacts.swift
       - path: Hermes/Models/Plans.swift
       - path: Hermes/Models/JSONValue.swift
       - path: Hermes/Networking/GatewayClient.swift
+      - path: Hermes/Networking/WatchRelayMessages.swift
     info:
       path: HermesWatch/Info.plist
       properties:

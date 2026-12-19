@@ -592,7 +592,10 @@ struct PendingAttachment: Identifiable, Hashable {
     let data: Data
     var mime: String = "image/jpeg"
     var isImage: Bool { mime.hasPrefix("image/") }
+    #if canImport(UIKit)
+    /// Watch target compiles this file too, where UIKit is absent; the thumbnail is phone-only.
     var thumbnail: UIImage? { isImage ? UIImage(data: data) : nil }
+    #endif
 }
 
 /// Structured context for a chat handoff (the flow editor): shown as a card above

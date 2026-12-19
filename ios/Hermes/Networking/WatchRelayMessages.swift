@@ -1,0 +1,69 @@
+import Foundation
+
+// MARK: - Watch⇄phone relay contract (compiled into BOTH the iOS app and the watch app)
+//
+// WatchConnectivity envelopes can never drift: both sides type-check the same Codable shapes.
+// Transport, retry and reachability policy live in each side's WCSession delegate — only the wire
+// shapes live here. Design of record: docs/watch-companion-architecture.md §1–§2.
+
+/// What a relay message carries. Audio itself rides as a WCSession `file`; these describe it.
+enum WatchRelayKind: String, Codable {
+    /// watch → phone: user voice captured on the watch, awaiting transcription + agent reply.
+    case voiceClip
+    /// phone → watch: final transcript plus the agent's reply for the live transcript view.
+    case agentReply
+    /// phone → watch: glance snapshot (today's tasks, pinned-plan checklist) via applicationContext.
+    case glance
+}
+
+/// Envelope for `sendMessage` / `sendMessageData` / application-context payloads.
+struct WatchRelayMessage: Codable, Equatable {
+    var id: UUID
+    var kind: WatchRelayKind
+    var text: String?
+    var createdAt: Date
+
+    init(kind: WatchRelayKind, text: String? = nil) {
+        self.id = UUID()
+        self.kind = kind
+        self.text = text
+        self.createdAt = Date()
+    }
+}
+
+/// Glance payload published in `updateApplicationContext`. Versioned so the watch can discard
+/// stale snapshots it cannot decode; the watch renders the last known snapshot stale-but-present.
+struct WatchGlanceSnapshot: Codable, Equatable {
+    static let currentVersion = 1
+
+    var version: Int
+    var generatedAt: Date
+    var tasks: [Task]
+    var plans: [Plan]
+
+    init(tasks: [Task] = [], plans: [Plan] = []) {
+        self.version = Self.currentVersion
+        self.generatedAt = Date()
+        self.tasks = tasks
+        self.plans = plans
+    }
+
+    struct Task: Codable, Equatable, Identifiable {
+        var id: String
+        var title: String
+        var done: Bool
+    }
+
+    struct Plan: Codable, Equatable, Identifiable {
+        var id: String            // plan slug
+        var title: String
+        var state: String         // hermes-plan state: active | paused | blocked | done
+        var steps: [Step]
+
+        struct Step: Codable, Equatable, Identifiable {
+            var id: String        // S1, S2, …
+            var title: String
+            var status: String    // PlanStepStatus raw value (todo/running/done/…)
+        }
+    }
+}
