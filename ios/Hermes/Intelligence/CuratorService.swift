@@ -263,8 +263,9 @@ extension CuratorTier {
 
 #if compiler(>=6.4)
     /// Xcode 27+ / iOS 27 SDK: the dedicated PCC language model exists.
-    @available(iOS 27.0, *)
+    @available(iOS 26.0, *)
     private static func pccSession(instructions: String) -> LanguageModelSession? {
+        guard #available(iOS 27.0, *) else { return nil }
         let pcc = PrivateCloudComputeLanguageModel()
         return LanguageModelSession(model: pcc, instructions: instructions)
     }
