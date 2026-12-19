@@ -87,7 +87,7 @@ final class GatewayClient {
         // and who we are (attribution only; `mobile` is a known client kind).
         _ = try await request("client.capabilities", ["server_requests": true])
         _ = try? await request("client.capabilities",
-                               ["client": ["name": "hermes-ios", "version": ServerSettings.appVersion, "kind": "mobile"]])
+                               ["client": ["name": "hermes-ios", "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown", "kind": "mobile"]])
         guard generation == connectionGeneration, socket != nil else { throw CancellationError() }
         state = .ready
         startPinging(generation: generation)
