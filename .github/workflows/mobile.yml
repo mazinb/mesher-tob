@@ -18,5 +18,18 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      # FoundationModels (iOS 26 SDK) ships with Xcode 26+; prefer the newest
+      # installed toolchain so the FM curator compiles on CI. Falls back to the
+      # default Xcode (the curator's canImport guards keep the build green).
+      - name: Use newest installed Xcode
+        run: |
+          best=/Applications/Xcode.app
+          best_v=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$best/Contents/Info.plist" 2>/dev/null || echo 0)
+          for d in /Applications/Xcode*.app; do
+            v=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$d/Contents/Info.plist" 2>/dev/null || echo 0)
+            if [ "$(printf '%s\n%s\n' "$best_v" "$v" | sort -V | tail -1)" = "$v" ]; then best="$d"; best_v="$v"; fi
+          done
+          sudo xcode-select -s "$best/Contents/Developer"
+          xcodebuild -version
       - run: bash tests/swift_checks.sh
       - run: xcodebuild -project ios/Hermes.xcodeproj -scheme Hermes -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build

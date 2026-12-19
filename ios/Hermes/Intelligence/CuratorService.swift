@@ -263,7 +263,9 @@ extension CuratorTier {
     }
 }
 
-// MARK: - The service
+#endif
+
+// MARK: - The service (plain Foundation surface; FM internals gated below)
 
 enum CuratorService {
     /// Settings toggle key ("Apple Intelligence curation", default on).
@@ -338,6 +340,7 @@ enum CuratorService {
 
     // MARK: FM session
 
+#if canImport(FoundationModels)
     @available(iOS 26.0, *)
     private static func fmCurate(snapshot: CandidatesSnapshot) async -> CuratedOrder? {
         let poolSlice = CuratorPolicy.poolForPrompt(snapshot.pool.items)
@@ -371,6 +374,7 @@ enum CuratorService {
             return nil
         }
     }
+#endif
 
     private static func instructions(for pool: CandidatePool) -> String {
         var text = """
@@ -407,5 +411,3 @@ enum CuratorService {
         return lines.joined(separator: "\n")
     }
 }
-
-#endif
