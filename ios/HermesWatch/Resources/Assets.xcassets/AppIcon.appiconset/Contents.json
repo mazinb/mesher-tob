@@ -2,18 +2,9 @@
   "images" : [
     {
       "filename" : "AppIcon.png",
-      "idiom" : "watch",
-      "screen-width" : "<=145"
-    },
-    {
-      "filename" : "AppIcon.png",
-      "idiom" : "watch",
-      "screen-width" : "146<=w<=165"
-    },
-    {
-      "filename" : "AppIcon.png",
-      "idiom" : "watch",
-      "screen-width" : "166<=w"
+      "idiom" : "universal",
+      "platform" : "watchos",
+      "size" : "1024x1024"
     }
   ],
   "info" : {
