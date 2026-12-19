@@ -14,6 +14,10 @@ trap 'rm -rf "$tmp"' EXIT
   echo 'import CryptoKit'
   sed -n '/^func digest(/,/^}/p' ios/Hermes/App/Alerts.swift
   sed -n '/^struct PulseItem:/,/^@MainActor/{ /^@MainActor/!p; }' ios/Hermes/App/Pulse.swift
+  # FM curator pure logic (P2): pool contract, invariants, tier ladder.
+  for sym in CuratorCandidate CandidatePool CuratorPick CuratedOrder CuratorPolicy CuratorInvariants CuratorTier; do
+    sed -E -n "/^(struct|enum) $sym[ :]/,/^}/p" ios/Hermes/Intelligence/CuratorService.swift
+  done
 } >> "$tmp/Types.swift"
 cp tests/mobile.swift "$tmp/main.swift"
 swiftc "$tmp/main.swift" "$tmp/Types.swift" ios/Hermes/Models/{JSONValue,Artifacts,Plans}.swift ios/Hermes/App/ServerSettings.swift -o "$tmp/check"

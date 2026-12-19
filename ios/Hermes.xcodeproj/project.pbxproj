@@ -11,6 +11,7 @@
 		0D6A18E9147A1C18BEA4A30F /* MicrophoneGuard.m in Sources */ = {isa = PBXBuildFile; fileRef = 7EEC765FFE4393FA90C0FCC6 /* MicrophoneGuard.m */; };
 		0E199AA0C738F157A489242D /* Alerts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C96C5E8067007816F9ACE36 /* Alerts.swift */; };
 		14C9E69133B3F91CF94FC58B /* BotChat.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8833E7143DCB345F22E31E82 /* BotChat.swift */; };
+		149D439536B3216FDAEEB975 /* CuratorService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4C123B1612DD272D1371C17 /* CuratorService.swift */; };
 		276FEE573A926F3D35B76C3B /* WorkspaceMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29B59B5DE654FE76364FD851 /* WorkspaceMenu.swift */; };
 		2828C0FE37EB86FDEFDD8732 /* Providers.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACD67A123CD003A2CE2CD3FA /* Providers.swift */; };
 		2C5A2C7518B1916FB2B72B5B /* ProvidersView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54B8612B815473FF0E301EDF /* ProvidersView.swift */; };
@@ -57,6 +58,7 @@
 /* Begin PBXFileReference section */
 		0363A9A7F9E07CC524F69A16 /* BrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserView.swift; sourceTree = "<group>"; };
 		04979BD4E268FCBFA8BF5D85 /* Voice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Voice.swift; sourceTree = "<group>"; };
+		A4C123B1612DD272D1371C17 /* CuratorService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CuratorService.swift; sourceTree = "<group>"; };
 		0A473043A390CB11530CF580 /* HermesApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HermesApp.swift; sourceTree = "<group>"; };
 		0B01C7E99A6B67974F729118 /* Vault.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Vault.swift; sourceTree = "<group>"; };
 		16E4296A43753AB9028AF0E4 /* Hermes.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Hermes.entitlements; sourceTree = "<group>"; };
@@ -148,6 +150,14 @@
 			path = Networking;
 			sourceTree = "<group>";
 		};
+		729FAE923D5A4FD12AABFE22 /* Intelligence */ = {
+			isa = PBXGroup;
+			children = (
+				A4C123B1612DD272D1371C17 /* CuratorService.swift */,
+			);
+			path = Intelligence;
+			sourceTree = "<group>";
+		};
 		95E88543C7F3FF8CFBDCDCAD /* Resources */ = {
 			isa = PBXGroup;
 			children = (
@@ -163,6 +173,7 @@
 				16E4296A43753AB9028AF0E4 /* Hermes.entitlements */,
 				A4AE3E2AA72F5E704E81395E /* Info.plist */,
 				71D84CC3240709534FFC2849 /* App */,
+				729FAE923D5A4FD12AABFE22 /* Intelligence */,
 				CF95327A8342AF8646A5767C /* Models */,
 				910B88749B9FB9F315AEC0FD /* Networking */,
 				95E88543C7F3FF8CFBDCDCAD /* Resources */,
@@ -313,6 +324,7 @@
 				644307AEEA0AEFF157E7380A /* CarPlay.swift in Sources */,
 				FFB825A5AF2442836F657014 /* ChatsView.swift in Sources */,
 				EF89BFC048D081F12D1BE525 /* Composer.swift in Sources */,
+				149D439536B3216FDAEEB975 /* CuratorService.swift in Sources */,
 				3A9401366EEC1F8AE6FE7356 /* FeedView.swift in Sources */,
 				86D7455952C63A188F34E3E1 /* GatewayClient.swift in Sources */,
 				8254A562C767BAB23C73940E /* GroupChat.swift in Sources */,

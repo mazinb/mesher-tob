@@ -375,6 +375,7 @@ struct FeedView: View {
     let capabilities: () -> Void
 
     @AppStorage(MuseConsoleIO.defaultBotKey) private var rememberedBotID = ""
+    @AppStorage(CuratorService.settingsKey) private var aiCuration = true
     @State private var query = ""
     @State private var items: [MuseFeedItem] = []
     @State private var prefs = IdeasPrefs()
@@ -561,7 +562,7 @@ struct FeedView: View {
         if rememberedBotID.isEmpty {
             rememberedBotID = bot.id
         }
-        let path = MuseConsoleIO.basePath(for: bot) + "/feed.json"
+        let console = MuseConsoleIO.basePath(for: bot)
         let fb = await MuseConsoleIO.loadFeedback(machine: machine, bot: bot)
         if let remotePrefs = await MuseConsoleIO.loadPrefs(machine: machine, bot: bot) {
             prefs = remotePrefs
@@ -569,22 +570,51 @@ struct FeedView: View {
         let deleted = Set(fb.deleted)
         let hearted = Set(fb.hearted)
 
+        func deliver(_ raw: [MuseFeedItem]) {
+            items = raw
+                .filter { !deleted.contains($0.id) }
+                .map { item -> MuseFeedItem in
+                    var copy = item
+                    if hearted.contains(copy.id) { copy.hearted = true }
+                    return copy
+                }
+        }
+
+        // P2: on-device FM curation straight from the raw candidate pool.
+        if aiCuration,
+           let cf = try? await machine.readText(path: console + "/candidates.json", profile: bot.name),
+           !cf.binary,
+           let poolSnap = CuratorService.decodeSnapshot(cf.text) {
+            CandidateCache.store(cf.text) // last good pool, for offline rendering
+            if let order = await CuratorService.curate(snapshot: poolSnap) {
+                deliver(CuratorService.render(order, cards: poolSnap.cards))
+                return
+            }
+            // FM unavailable/failed -> fall through to today's exact rendering.
+        }
+
+        let path = console + "/feed.json"
         guard let f = try? await machine.readText(path: path, profile: bot.name),
               !f.binary,
               let data = f.text.data(using: .utf8),
               let snap = try? JSONDecoder().decode(MuseFeedSnapshot.self, from: data) else {
+            // P3-lite: relay unreachable -> curate the last good cached pool.
+            if let cached = CandidateCache.load(),
+               let poolSnap = CuratorService.decodeSnapshot(cached) {
+                let order: CuratedOrder
+                if aiCuration, let fmOrder = await CuratorService.curate(snapshot: poolSnap) {
+                    order = fmOrder
+                } else {
+                    order = CuratorInvariants.resolve(picks: nil, pool: poolSnap.pool)
+                }
+                deliver(CuratorService.render(order, cards: poolSnap.cards))
+            }
             return
         }
         if let p = snap.prefs, prefs.pagePrompt.isEmpty {
             prefs = p
         }
-        items = snap.items
-            .filter { !deleted.contains($0.id) }
-            .map { item in
-                var copy = item
-                if hearted.contains(copy.id) { copy.hearted = true }
-                return copy
-            }
+        deliver(snap.items)
     }
 
     private func toggleHeart(_ item: MuseFeedItem) {

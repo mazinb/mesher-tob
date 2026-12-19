@@ -14,6 +14,7 @@ struct SettingsView: View {
     @State private var confirmClearBrowser = false
     @State private var browserCleared = false
     @AppStorage("appearance") private var appearance: AppearanceMode = .system
+    @AppStorage(CuratorService.settingsKey) private var aiCuration = true
 
     var body: some View {
         NavigationStack {
@@ -48,6 +49,15 @@ struct SettingsView: View {
                 }.sheet(item:$briefing) { request in
                     PulseHub(request:request) { _,_ in }
                 }
+                Section("Ideas") {
+                    Toggle("Apple Intelligence curation", isOn: $aiCuration).tint(Theme.success)
+                    if aiCuration, !CuratorService.onDeviceAvailable {
+                        Text("Turn on Apple Intelligence in iOS Settings to curate the Ideas feed on this device.")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.textTertiary)
+                    }
+                }
+
                 Section("Appearance") {
                     Picker("Appearance", selection: $appearance) {
                         ForEach(AppearanceMode.allCases) { Text($0.label).tag($0) }

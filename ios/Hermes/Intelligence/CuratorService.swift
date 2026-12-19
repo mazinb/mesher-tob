@@ -1,0 +1,411 @@
+import Foundation
+
+// P2 of docs/apple-intelligence-curation-plan.md: on-device Foundation Models
+// curator for the Ideas feed. The server (gmail-workflows, P1) emits
+// console/candidates.json = raw un-capped pool + learned prompt context; this
+// file re-ranks it with the on-device model and enforces the feed invariants
+// (max 6 cards, known ids only, no duplicates, id-stable fallback to the
+// server order). Every failure path returns nil/empty so FeedView falls back
+// to today's exact feed.json rendering.
+//
+// The structs/enums below the marker are pure Foundation logic with no
+// SwiftUI/FoundationModels dependency: tests/swift_checks.sh sed-extracts them
+// verbatim, so keep every closing brace at column 0 and no top-level braces
+// inside string literals.
+
+// MARK: - Candidate pool contract (server P1: console/candidates.json)
+
+struct CuratorCandidate: Decodable, Equatable {
+    let id: String
+    let title: String
+    let body: String
+    let importance: Double
+    let kind: String
+    let topic: String
+    let audience: String
+    let timestamp: String
+}
+
+extension CuratorCandidate {
+    struct CodingKeys: String, CodingKey {
+        case id, title, body, importance, kind, topic, audience, timestamp
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = (try? c.decode(String.self, forKey: .title)) ?? ""
+        body = (try? c.decode(String.self, forKey: .body)) ?? ""
+        importance = (try? c.decode(Double.self, forKey: .importance)) ?? 0.5
+        kind = (try? c.decode(String.self, forKey: .kind)) ?? "feed"
+        topic = (try? c.decode(String.self, forKey: .topic)) ?? ""
+        audience = (try? c.decode(String.self, forKey: .audience)) ?? "both"
+        timestamp = (try? c.decode(String.self, forKey: .timestamp)) ?? ""
+    }
+}
+
+struct CandidatePool: Decodable, Equatable {
+    let generated: String
+    let learnedPrompt: String
+    let focus: String
+    let serverTopIDs: [String]
+    let items: [CuratorCandidate]
+
+    static let empty = CandidatePool(generated: "", learnedPrompt: "", focus: "both", serverTopIDs: [], items: [])
+}
+
+extension CandidatePool {
+    struct CodingKeys: String, CodingKey {
+        case generated
+        case learnedPrompt = "learned_prompt"
+        case focus
+        case serverTopIDs = "server_top_ids"
+        case items
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        generated = (try? c.decode(String.self, forKey: .generated)) ?? ""
+        learnedPrompt = (try? c.decode(String.self, forKey: .learnedPrompt)) ?? ""
+        focus = (try? c.decode(String.self, forKey: .focus)) ?? "both"
+        serverTopIDs = (try? c.decode([String].self, forKey: .serverTopIDs)) ?? []
+        items = (try? c.decode([CuratorCandidate].self, forKey: .items)) ?? []
+    }
+}
+
+// MARK: - One model pick + the sanitized result
+
+/// A single model proposal: candidate id plus optional rewritten headline and
+/// one-clause evidence for why it ranked.
+struct CuratorPick: Equatable {
+    var id: String
+    var title: String
+    var evidence: String
+}
+
+/// The invariant-checked result the feed renders.
+struct CuratedOrder: Equatable {
+    var ids: [String]
+    var titles: [String: String]
+    var evidence: [String: String]
+}
+
+// MARK: - Pure policy constants + shapers
+
+enum CuratorPolicy {
+    static let maxCards = 6
+    static let maxPoolSent = 40
+    static let maxTitleWords = 12
+    static let maxEvidenceCharacters = 140
+    static let maxBodySnippetCharacters = 160
+    static let maxLearnedPromptCharacters = 600
+    /// On-device FM context is ~4-8K tokens (Apple); PCC raises it to 32K.
+    /// ~24K characters keeps the on-device prompt comfortably inside 4K tokens.
+    static let onDeviceContextCharacters = 24_000
+
+    /// Rewritten headline: collapsed whitespace, at most `maxTitleWords` words.
+    static func clampTitle(_ raw: String) -> String? {
+        let words = raw.split(whereSeparator: { $0.isWhitespace }).prefix(maxTitleWords)
+        let joined = words.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        return joined.isEmpty ? nil : joined
+    }
+
+    static func clampEvidence(_ raw: String) -> String? {
+        let flat = raw.replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !flat.isEmpty else { return nil }
+        if flat.count <= maxEvidenceCharacters { return flat }
+        return String(flat.prefix(maxEvidenceCharacters - 1)) + "…"
+    }
+
+    /// The pool slice actually sent to the model: strongest `cap` by importance,
+    /// stable on ties (server order preserved) so prompts are deterministic.
+    static func poolForPrompt(_ items: [CuratorCandidate], cap: Int = maxPoolSent) -> [CuratorCandidate] {
+        let indexed = items.enumerated().sorted { a, b in
+            a.element.importance != b.element.importance
+                ? a.element.importance > b.element.importance
+                : a.offset < b.offset
+        }
+        return indexed.prefix(cap).map { $0.element }
+    }
+
+    /// Rough prompt size used to pick the model tier (see `CuratorTier.bestTier`).
+    static func estimatedPromptCharacters(items: [CuratorCandidate], instructions: String) -> Int {
+        let perItem = items.reduce(0) { acc, item in
+            acc + item.id.count + item.title.count
+                + min(item.body.count, maxBodySnippetCharacters)
+                + item.kind.count + item.topic.count + 24
+        }
+        return instructions.count + perItem + 128
+    }
+}
+
+// MARK: - Feed invariants (the hard rules enforced on any FM output)
+
+enum CuratorInvariants {
+    /// FM picks -> safe ordering. Unknown ids dropped, duplicates collapsed,
+    /// capped at `CuratorPolicy.maxCards`, rewrites clamped. Garbage in
+    /// (nothing valid) falls back to the server-ranked order, so the feed is
+    /// never empty or scrambled just because the model misbehaved.
+    static func resolve(picks: [CuratorPick]?, pool: CandidatePool) -> CuratedOrder {
+        let validIDs = Set(pool.items.map { $0.id })
+        var seen = Set<String>()
+        var ids: [String] = []
+        var titles: [String: String] = [:]
+        var evidence: [String: String] = [:]
+
+        for pick in picks ?? [] {
+            let id = pick.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard validIDs.contains(id), !seen.contains(id) else { continue }
+            seen.insert(id)
+            ids.append(id)
+            if let title = CuratorPolicy.clampTitle(pick.title) { titles[id] = title }
+            if let why = CuratorPolicy.clampEvidence(pick.evidence) { evidence[id] = why }
+            if ids.count == CuratorPolicy.maxCards { break }
+        }
+        if ids.isEmpty {
+            ids = fallbackOrder(pool).prefix(CuratorPolicy.maxCards).map { $0 }
+        }
+        return CuratedOrder(ids: ids, titles: titles, evidence: evidence)
+    }
+
+    /// Server-ranked id order, sanitized; ultimate fallback is importance order.
+    static func fallbackOrder(_ pool: CandidatePool) -> [String] {
+        let validIDs = Set(pool.items.map { $0.id })
+        var seen = Set<String>()
+        var ids: [String] = []
+        for id in pool.serverTopIDs where validIDs.contains(id) && !seen.contains(id) {
+            seen.insert(id)
+            ids.append(id)
+        }
+        if ids.isEmpty {
+            ids = CuratorPolicy.poolForPrompt(pool.items, cap: CuratorPolicy.maxCards).map { $0.id }
+        }
+        return ids
+    }
+}
+
+// MARK: - Model tier ladder (on-device -> Private Cloud Compute)
+
+enum CuratorTier: String {
+    case onDevice
+    case privateCloudCompute
+
+    /// PCC only when the request would not comfortably fit the on-device
+    /// context window; the curator stays on-device otherwise.
+    static func bestTier(inputCharacterCount: Int,
+                         onDeviceBudget: Int = CuratorPolicy.onDeviceContextCharacters) -> CuratorTier {
+        inputCharacterCount <= onDeviceBudget ? .onDevice : .privateCloudCompute
+    }
+}
+
+// MARK: - Offline cache (P3-lite: last good candidates.json)
+
+enum CandidateCache {
+    static var fileURL: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("cached-candidates.json")
+    }
+
+    static func store(_ text: String) {
+        let url = fileURL
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                 withIntermediateDirectories: true)
+        guard let data = text.data(using: .utf8) else { return }
+        try? data.write(to: url, options: .atomic)
+    }
+
+    static func load() -> String? {
+        guard let data = try? Data(contentsOf: fileURL) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+}
+
+#if canImport(FoundationModels)
+import FoundationModels
+
+// MARK: - Foundation Models types (iOS 26+; compiled only when the SDK has them)
+
+@available(iOS 26.0, *)
+@Generable
+struct CuratorFMFeed {
+    @Guide(description: "The 6 strongest candidate ids, best first. Copy ids exactly from the list.")
+    var picks: [CuratorFMPick]
+}
+
+@available(iOS 26.0, *)
+@Generable
+struct CuratorFMPick {
+    @Guide(description: "Candidate id, copied character-for-character from the list.")
+    var id: String
+    @Guide(description: "Rewritten headline of at most 12 words, or empty to keep the original.")
+    var title: String
+    @Guide(description: "One short clause grounded in the item saying why it matters, or empty.")
+    var evidence: String
+}
+
+extension CuratorTier {
+    /// Session factory per tier. NOTE(entitlement): Private Cloud Compute
+    /// requires the `com.apple.developer.private-cloud-compute` entitlement in
+    /// ios/Hermes/Hermes.entitlements (target Signing & Capabilities) and the
+    /// capability registered on the App ID. TODO(pbxproj): not added in P2 —
+    /// provisioning changes belong in a signing-capabilities pass; until then
+    /// PCC sessions fail at runtime and every caller falls back on-device.
+    @available(iOS 27.0, *)
+    static func makeSession(tier: CuratorTier, instructions: String) -> LanguageModelSession? {
+        switch tier {
+        case .onDevice:
+            return LanguageModelSession(instructions: instructions)
+        case .privateCloudCompute:
+            let pcc = PrivateCloudComputeLanguageModel()
+            return LanguageModelSession(model: pcc, instructions: instructions)
+        }
+    }
+}
+
+// MARK: - The service
+
+enum CuratorService {
+    /// Settings toggle key ("Apple Intelligence curation", default on).
+    static let settingsKey = "appleIntelligenceCuration"
+
+    struct CandidatesSnapshot {
+        let pool: CandidatePool
+        /// Full cards decoded from the same document, for rendering.
+        let cards: [MuseFeedItem]
+    }
+
+    static func decodeSnapshot(_ text: String) -> CandidatesSnapshot? {
+        guard let data = text.data(using: .utf8),
+              let pool = try? JSONDecoder().decode(CandidatePool.self, from: data),
+              !pool.items.isEmpty else { return nil }
+        struct CardsDoc: Decodable { let items: [MuseFeedItem] }
+        let cards = (try? JSONDecoder().decode(CardsDoc.self, from: data).items) ?? []
+        return CandidatesSnapshot(pool: pool, cards: cards)
+    }
+
+    /// True only when the on-device Apple Foundation Model is usable right now
+    /// (iOS 26+ and `SystemLanguageModel.availability == .available`; covers
+    /// deviceNotEligible / appleIntelligenceNotEnabled / modelStillReady states).
+    static var onDeviceAvailable: Bool {
+        #if canImport(FoundationModels)
+        if #available(iOS 26.0, *) {
+            if case .available = SystemLanguageModel.default.availability { return true }
+        }
+        #endif
+        return false
+    }
+
+    /// Nil on any availability gap or model error: the caller then renders
+    /// today's exact feed.json result instead.
+    static func curate(snapshot: CandidatesSnapshot) async -> CuratedOrder? {
+        #if canImport(FoundationModels)
+        if #available(iOS 26.0, *) {
+            return await fmCurate(snapshot: snapshot)
+        }
+        #endif
+        return nil
+    }
+
+    /// Maps a sanitized order back onto full cards, applying clamped rewrites.
+    static func render(_ order: CuratedOrder, cards: [MuseFeedItem]) -> [MuseFeedItem] {
+        let byID = Dictionary(cards.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return order.ids.compactMap { id in
+            guard let base = byID[id] else { return nil }
+            return MuseFeedItem(
+                id: base.id,
+                icon: base.icon,
+                title: order.titles[id] ?? base.title,
+                body: base.body,
+                bullets: base.bullets,
+                reason: order.evidence[id] ?? base.reason,
+                timestamp: base.timestamp,
+                kind: base.kind,
+                topic: base.topic,
+                audience: base.audience,
+                hearted: base.hearted,
+                discussPrompt: base.discussPrompt,
+                configured: base.configured,
+                statusLabel: base.statusLabel,
+                stepsMarkdown: base.stepsMarkdown,
+                questions: base.questions,
+                actions: base.actions,
+                pickerMode: base.pickerMode,
+                authorBot: base.authorBot
+            )
+        }
+    }
+
+    // MARK: FM session
+
+    @available(iOS 26.0, *)
+    private static func fmCurate(snapshot: CandidatesSnapshot) async -> CuratedOrder? {
+        let poolSlice = CuratorPolicy.poolForPrompt(snapshot.pool.items)
+        guard !poolSlice.isEmpty else { return nil }
+        let instructions = Self.instructions(for: snapshot.pool)
+        let prompt = Self.prompt(items: poolSlice)
+        do {
+            let tier = CuratorTier.bestTier(
+                inputCharacterCount: CuratorPolicy.estimatedPromptCharacters(items: poolSlice,
+                                                                             instructions: instructions))
+            let session: LanguageModelSession
+            switch tier {
+            case .onDevice:
+                session = LanguageModelSession(instructions: instructions)
+            case .privateCloudCompute:
+                if #available(iOS 27.0, *),
+                   let pccSession = CuratorTier.makeSession(tier: .privateCloudCompute,
+                                                            instructions: instructions) {
+                    session = pccSession
+                } else {
+                    session = LanguageModelSession(instructions: instructions)
+                }
+            }
+            let response = try await session.respond(to: prompt, generating: CuratorFMFeed.self)
+            let picks = response.content.picks.map {
+                CuratorPick(id: $0.id, title: $0.title, evidence: $0.evidence)
+            }
+            return CuratorInvariants.resolve(picks: picks, pool: snapshot.pool)
+        } catch {
+            // Availability races, entitlement gaps, rate limits, malformed runs…
+            return nil
+        }
+    }
+
+    private static func instructions(for pool: CandidatePool) -> String {
+        var text = """
+        You rank entries for the Ideas screen of the user's personal assistant. \
+        Choose the candidates that most deserve the user's attention right now. \
+        Return the \(CuratorPolicy.maxCards) strongest candidate ids, most important first. \
+        Copy each id exactly; never invent ids. Keep titles at most \
+        \(CuratorPolicy.maxTitleWords) words and ground every evidence clause in the entry itself.
+        """
+        let learned = pool.learnedPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !learned.isEmpty {
+            let clipped = learned.count > CuratorPolicy.maxLearnedPromptCharacters
+                ? String(learned.prefix(CuratorPolicy.maxLearnedPromptCharacters))
+                : learned
+            text += "\nLearned preferences for this user: \(clipped)"
+        }
+        let focus = pool.focus.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if focus == "work" || focus == "personal" {
+            text += "\nFavor \(focus == "work" ? "work" : "personal") items."
+        }
+        return text
+    }
+
+    private static func prompt(items: [CuratorCandidate]) -> String {
+        var lines = ["Candidates (id | importance | kind/topic | title | body):"]
+        for item in items {
+            let body = item.body.replacingOccurrences(of: "\n", with: " ")
+            let clipped = body.count > CuratorPolicy.maxBodySnippetCharacters
+                ? String(body.prefix(CuratorPolicy.maxBodySnippetCharacters))
+                : body
+            let topic = item.topic.isEmpty ? item.kind : item.topic
+            lines.append("\(item.id) | \(String(format: "%.2f", item.importance)) | \(item.kind)/\(topic) | \(item.title) | \(clipped)")
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
+#endif

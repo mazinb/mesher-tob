@@ -105,7 +105,7 @@ class MobileChecks(unittest.TestCase):
                       'CapabilitiesButton { searching = false; capabilities() }', '.accessibilityAddTraits'):
             self.assertIn(token,home)
         self.assertEqual(root.count("selectTab:selectHomeTab"),2)
-        self.assertIn("choose(selected == .bots ? .bots : .chats)",root)
+        self.assertIn("case .bots: choose(.bots)",root)
         home=(android/"ui/BotsHome.kt").read_text()
         chats=(android/"ui/ChatsScreen.kt").read_text()
         self.assertIn('HomeDock(query,{ query=it },Nav.Tab.BOTS',home)
@@ -350,12 +350,23 @@ class MobileChecks(unittest.TestCase):
             self.assertIn("installedByBot", source.split(guard)[1].split(call)[0])
 
     def test_session_only_models(self):
-        for path in [ios / "ViewModels/BotChat.swift", android / "vm/BotChat.kt"]:
-            method = path.read_text().split(" switchModel(", 1)[1].split("    private ", 1)[0]
-            for token in ['"config.set"', '"session_id"', '"scope"', '--session', '"reset"', '"confirm_expensive_model"', '"confirm_required"']:
-                self.assertIn(token, method)
-            self.assertNotIn("configure(", method)
-            self.assertNotIn("--global", method)
+        # Android still speaks the legacy session-scoped `config.set` dialect;
+        # iOS moved to the revision-fenced `session.mutate` (the gateway
+        # refuses legacy `config.set` model writes there).
+        kotlin = (android / "vm/BotChat.kt").read_text()
+        method = kotlin.split(" switchModel(", 1)[1].split("    private ", 1)[0]
+        for token in ['"config.set"', '"session_id"', '"scope"', '--session', '"reset"', '"confirm_expensive_model"', '"confirm_required"']:
+            self.assertIn(token, method)
+        self.assertNotIn("configure(", method)
+        self.assertNotIn("--global", method)
+        swift = (ios / "ViewModels/BotChat.swift").read_text()
+        method = swift.split(" switchModel(", 1)[1].split("    private ", 1)[0]
+        method += swift.split("func mutateSessionModel(", 1)[1].split("\n    private func", 1)[0]
+        for token in ['"session.mutate"', '"session.resume"', '"session_id"', '"expected_revision"',
+                      '"model": "reset"', '"confirmation_required"', '"confirm"']:
+            self.assertIn(token, method)
+        self.assertNotIn("configure(", method)
+        self.assertNotIn("--global", method)
 
     def test_authority_prompt_fields(self):
         for f, legacy in [(ios/"ViewModels/Machine.swift", 'if !gateway.canonical'),
