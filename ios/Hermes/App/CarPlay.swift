@@ -225,9 +225,15 @@ final class CarSession: NSObject, CPInterfaceControllerDelegate {
         let name = currentBot?.displayName ?? "Hermes"
         func state(_ p: Phase, _ titles: [String], _ symbol: String, repeats: Bool, button: (String, () -> Void)?) -> CPVoiceControlState {
             let s = CPVoiceControlState(identifier: p.rawValue, titleVariants: titles, image: Self.symbol(symbol, size: 96), repeats: repeats)
+            // actionButtons ships in the iOS 26.4 CarPlay additions; the member
+            // only exists in Xcode 27+ SDKs, so gate the symbol too.
+#if compiler(>=6.4)
             if #available(iOS 26.4, *), let (icon, action) = button, let image = Self.symbol(icon) {
                 s.actionButtons = [CPButton(image: image) { _ in MainActor.assumeIsolated { action() } }]
             }
+#else
+            _ = button
+#endif
             return s
         }
         let states = [
@@ -243,6 +249,7 @@ final class CarSession: NSObject, CPInterfaceControllerDelegate {
                   button: ("mic.fill", { [weak self] in Task { await self?.listen() } })),
         ]
         let t = CPVoiceControlTemplate(voiceControlStates: states)
+#if compiler(>=6.4)
         if #available(iOS 26.4, *) {
             t.leadingNavigationBarButtons = [CPBarButton(title: "Done") { [weak self] _ in
                 MainActor.assumeIsolated {
@@ -251,6 +258,7 @@ final class CarSession: NSObject, CPInterfaceControllerDelegate {
                 }
             }]
         }
+#endif
         return t
     }
 
