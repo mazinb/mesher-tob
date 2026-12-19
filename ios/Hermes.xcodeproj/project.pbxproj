@@ -14,7 +14,6 @@
 		0D6A18E9147A1C18BEA4A30F /* MicrophoneGuard.m in Sources */ = {isa = PBXBuildFile; fileRef = 7EEC765FFE4393FA90C0FCC6 /* MicrophoneGuard.m */; };
 		0E199AA0C738F157A489242D /* Alerts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C96C5E8067007816F9ACE36 /* Alerts.swift */; };
 		14C9E69133B3F91CF94FC58B /* BotChat.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8833E7143DCB345F22E31E82 /* BotChat.swift */; };
-		1B4540C75D698111C8793D4A /* WatchState.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4EFACDC5AB5AB6CE2565840 /* WatchState.swift */; };
 		276FEE573A926F3D35B76C3B /* WorkspaceMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29B59B5DE654FE76364FD851 /* WorkspaceMenu.swift */; };
 		2828C0FE37EB86FDEFDD8732 /* Providers.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACD67A123CD003A2CE2CD3FA /* Providers.swift */; };
 		2C5A2C7518B1916FB2B72B5B /* ProvidersView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54B8612B815473FF0E301EDF /* ProvidersView.swift */; };
@@ -145,7 +144,6 @@
 		CA7300215777EC5793BDA26A /* ChatsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatsView.swift; sourceTree = "<group>"; };
 		CDB6165A4A9C1636AF1BE1C4 /* MicrophoneGuard.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MicrophoneGuard.h; sourceTree = "<group>"; };
 		CF9EE6D2E5659615A2C9586B /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
-		D4EFACDC5AB5AB6CE2565840 /* WatchState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchState.swift; sourceTree = "<group>"; };
 		D6D02224C00257AD3011D4BB /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
 		E1DC78D6FAD92117DC55368E /* BotEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotEditorView.swift; sourceTree = "<group>"; };
 		E3DB265BAA5CA52D3768D17A /* PlanViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlanViews.swift; sourceTree = "<group>"; };
@@ -173,7 +171,6 @@
 				EEF53783D0EDB0D8B3B99C97 /* Info.plist */,
 				D6D02224C00257AD3011D4BB /* RootView.swift */,
 				496E850CBB23C4C45FCD2302 /* TalkView.swift */,
-				D4EFACDC5AB5AB6CE2565840 /* WatchState.swift */,
 				7E7B622E8E681666DC39B6E6 /* WatchStore.swift */,
 			);
 			path = HermesWatch;
@@ -405,7 +402,6 @@
 				916DBA4943385435221D79DC /* TalkView.swift in Sources */,
 				983520D21EE3CD4737611746 /* ToolActivity.swift in Sources */,
 				CE40391D67FF91530F8D86B9 /* WatchRelayMessages.swift in Sources */,
-				1B4540C75D698111C8793D4A /* WatchState.swift in Sources */,
 				01FE29F51EEE1747C5EFC3E2 /* WatchStore.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

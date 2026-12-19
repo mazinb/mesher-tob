@@ -18,6 +18,8 @@
 	<string>1.0</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Push-to-talk voice for Hermes; the clip relays to your phone for transcription.</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>WKApplication</key>
