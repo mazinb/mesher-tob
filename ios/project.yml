@@ -38,7 +38,7 @@ targets:
         TARGETED_DEVICE_FAMILY: "4"
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
-        PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]: WatchKitApp AppStore CI
+        PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]: Local Agent Watch AppStore CI
   Hermes:
     type: application
     platform: iOS
