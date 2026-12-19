@@ -1,19 +1,16 @@
 import SwiftUI
 
-/// S2 placeholder shell. The real surfaces — push-to-talk, live transcript / agent reply,
-/// quick task capture, tasks + pinned-plan glance — land in S3 (plan `hermes-watch-companion`).
+/// Watch root: page through Talk / Quick task / Glance. Injects the shared state;
+/// S4 mounts the WatchRelayCenter and swaps seeded state for live relay data.
 struct RootView: View {
-    var body: some View {
-        VStack(spacing: 6) {
-            Image(systemName: "waveform.circle.fill")
-                .font(.system(size: 44))
-                .foregroundStyle(.green)
-            Text("Hermes")
-                .font(.headline)
-        }
-    }
-}
+    @State private var state = WatchState()
 
-#Preview {
-    RootView()
+    var body: some View {
+        TabView {
+            NavigationStack { TalkView().navigationTitle("Hermes") }
+            NavigationStack { QuickCaptureView() }
+            NavigationStack { GlanceView().navigationTitle("Today") }
+        }
+        .environment(state)
+    }
 }
