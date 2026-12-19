@@ -48,8 +48,6 @@ targets:
       - path: Hermes
     dependencies:
       - target: Hermes Watch
-    info:
-      path: Hermes/Info.plist
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.getzoro.localagent
