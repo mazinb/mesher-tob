@@ -62,11 +62,13 @@ elapsed); the authoritative transcript arrives from the box. The phone's existin
 
 - New watchOS app target `Hermes Watch` in `ios/project.yml` (`type: application`, `platform:
   watchOS`, companion) — standalone-capable storyboard-less SwiftUI app, `watchOS 10` floor.
-- **Shared by source membership, not frameworks:** `Hermes/Models/` (`Models.swift`, `Plans.swift`,
-  `JSONValue.swift`) and pure-logic slices of `Networking/` join both targets. `GatewayClient`'s
-  connection state and `NativeSignIn` stay iPhone-only in v1; the watch speaks the relay message
-  schema instead (new `WatchRelayMessages.swift`, shared, so both sides type-check the same
-  `Codable` envelope).
+- **Shared by source membership, not frameworks (as built in S2):** the watch target compiles
+  `Hermes/Models/{Artifacts,ToolActivity,Plans,JSONValue}.swift`, `Hermes/Networking/GatewayClient.swift`
+  and the shared relay contract `Hermes/Networking/WatchRelayMessages.swift`. `Models.swift` stays
+  iPhone-only for now (its dependency closure drags WebKit/CarPlay via BrowserProtocol); `ToolActivity`
+  was extracted from it into its own shared file. `GatewayClient`'s connection state and `NativeSignIn`
+  stay iPhone-only in v1; the watch speaks the relay message schema (both sides type-check the same
+  `Codable` envelope). iOS target embeds the watch app (`dependencies: - target: Hermes Watch`).
 - Watch app keeps no secrets: no gateway token on the wrist in v1.
 - **Known regen hazard (from repo ops history): xcodegen regen clobbers hand-maintained Info.plist
   keys** — after the S2 regen, diff `Hermes/Info.plist` and restore background-modes/URL-type keys
