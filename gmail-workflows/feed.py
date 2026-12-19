@@ -578,6 +578,21 @@ def build_feed_snapshot(console_dir=None, state_dir=None, feedback_file=None,
         result = [x for x in result if x.get("kind") == "idea"]
     result = [x for x in result if _audience_matches(x.get("audience", "both"), prefs["focus"])]
     result.sort(key=lambda x: (-x["importance"], str(x.get("timestamp") or ""), x["id"]))
+    # FM-curator contract (apple-intelligence plan P1): full un-capped pool plus
+    # learning context, so the on-device model can re-rank semantically. The
+    # server-ranked order is preserved; clients enforce feed invariants (cap,
+    # displacement, id stability) on whatever order they render.
+    candidates_doc = {
+        "generated": ts_now,
+        "learned_prompt": str(prefs.get("learned_prompt") or prefs.get("page_prompt") or ""),
+        "focus": str(prefs.get("focus") or "both"),
+        "server_top_ids": [x["id"] for x in result[:MAX_CONSOLE_FEED]],
+        "items": result,
+    }
+    try:
+        _atomic_write(os.path.join(cdir, "candidates.json"), candidates_doc)
+    except OSError:
+        pass
     return {
         "generated": ts_now,
         "prefs": prefs,

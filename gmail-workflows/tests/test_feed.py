@@ -239,6 +239,42 @@ class MuseFeedIdeasTest(unittest.TestCase):
         self.assertEqual(len(meet["bullets"]), 2)
         self.assertIn("Vexa", meet["reason"])
 
+    def test_candidates_snapshot_full_pool_for_fm_curator(self):
+        self._write(os.path.join(self.sdir, "meetings.json"), {
+            "meetings": {
+                str(i): {"title": "M%d" % i, "status": "approved",
+                         "start": "2026-12-19T10:0%d:00+07:00" % i,
+                         "recording": {"segment_count": 1, "segments": [
+                             {"speaker": "A", "text": "x"}]}}
+                for i in range(8)
+            }
+        })
+        doc = feed.build_feed_snapshot(console_dir=self.cdir, state_dir=self.sdir)
+        cpath = os.path.join(self.cdir, "candidates.json")
+        self.assertTrue(os.path.exists(cpath))
+        with open(cpath) as f:
+            cand = json.load(f)
+        # pool is a superset of the capped feed (equal when pool <= cap)
+        feed_ids = [it["id"] for it in doc["items"]]
+        cand_ids = [it["id"] for it in cand["items"]]
+        self.assertGreaterEqual(len(cand_ids), len(feed_ids))
+        for iid in feed_ids:
+            self.assertIn(iid, cand_ids)
+        # contract fields for the on-device curator
+        self.assertEqual(cand["server_top_ids"][:2], feed_ids[:2])
+        self.assertIsInstance(cand["learned_prompt"], str)
+        self.assertIn("focus", cand)
+        # every candidate carries the fields FM needs to re-rank
+        for it in cand["items"]:
+            for k in ("id", "title", "importance", "kind", "topic"):
+                self.assertIn(k, it)
+        # deterministic across rebuild (id-stable pool, no churn)
+        doc2 = feed.build_feed_snapshot(console_dir=self.cdir, state_dir=self.sdir)
+        with open(cpath) as f:
+            cand2 = json.load(f)
+        self.assertEqual([x["id"] for x in cand2["items"]], cand_ids)
+        self.assertEqual(sorted(x["id"] for x in cand2["items"]), sorted(cand_ids))
+
     def test_feedback_heart_unheart_delete_and_affinity(self):
         self._write(os.path.join(self.sdir, "feed.json"), {
             "feed": [
