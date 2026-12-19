@@ -221,11 +221,8 @@ extension Notification.Name {
 
 struct MailboxesSection: View {
     @Environment(AppStore.self) private var store
-    @State private var agentReady = false
     @State private var mainGmailConnected = false
     @State private var loaded = false
-    /// One row per connected mailbox, from the engine's console/mailboxes.json
-    /// snapshot (flows-polish S1). Empty/nil -> fall back to the static rows.
     @State private var mailboxes: [MailboxEntry] = []
 
     struct MailboxEntry: Identifiable {
@@ -240,55 +237,33 @@ struct MailboxesSection: View {
 
     var body: some View {
         Section("Mailboxes") {
-            NavigationLink {
-                WorkflowOnboardingView()
-            } label: {
-                AccountRow(icon: "checklist", title: "Setup checklist",
-                           status: (agentReady && mainGmailConnected) ? "Ready" : (machine == nil ? "Offline" : "Guide"),
-                           statusColor: (agentReady && mainGmailConnected) ? Theme.success : Color.accentColor)
-            }
             if mailboxes.isEmpty {
-                mailboxFallbackRows
+                NavigationLink {
+                    MailboxOnboardingView(mainGmailConnected: mainGmailConnected) {
+                        Task { await refresh() }
+                    }
+                } label: {
+                    AccountRow(icon: "envelope", title: "Main Gmail",
+                               status: mainGmailConnected ? "Connected" : (machine == nil ? "Offline" : "Set up"),
+                               statusColor: mainGmailConnected ? Theme.success : Theme.textTertiary)
+                }
             } else {
                 ForEach(mailboxes) { mb in
-                    AccountRow(icon: mb.kind == "agent" ? "paperplane.fill" : "envelope",
+                    AccountRow(icon: "envelope",
                                title: mb.title,
                                status: statusText(mb.health),
                                statusColor: statusColor(mb.health))
                 }
             }
             NavigationLink {
-                MailboxOnboardingView(initialStep: .agent, agentReady: agentReady, mainGmailConnected: mainGmailConnected) {
+                MailboxOnboardingView(mainGmailConnected: mainGmailConnected) {
                     Task { await refresh() }
                 }
             } label: {
-                AddRow(title: "Add mailbox")
+                AddRow(title: "Connect Gmail")
             }
         }
         .task(id: machine?.id) { await refresh() }
-    }
-
-    /// The pre-snapshot rows (agent + main Gmail), kept as the fallback when
-    /// console/mailboxes.json is missing or empty.
-    @ViewBuilder private var mailboxFallbackRows: some View {
-        NavigationLink {
-            MailboxOnboardingView(initialStep: .agent, agentReady: agentReady, mainGmailConnected: mainGmailConnected) {
-                Task { await refresh() }
-            }
-        } label: {
-            AccountRow(icon: "paperplane.fill", title: "Agent mailbox",
-                       status: agentReady ? "Connected" : (machine == nil ? "Offline" : "Set up"),
-                       statusColor: agentReady ? Theme.success : Theme.textTertiary)
-        }
-        NavigationLink {
-            MailboxOnboardingView(initialStep: .main, agentReady: agentReady, mainGmailConnected: mainGmailConnected) {
-                Task { await refresh() }
-            }
-        } label: {
-            AccountRow(icon: "envelope", title: "Main Gmail",
-                       status: mainGmailConnected ? "Connected" : (machine == nil ? "Offline" : "Set up"),
-                       statusColor: mainGmailConnected ? Theme.success : Theme.textTertiary)
-        }
     }
 
     private func statusText(_ health: String) -> String {
@@ -311,19 +286,12 @@ struct MailboxesSection: View {
 
     private func refresh() async {
         guard let m = machine, let bot = defaultBot else {
-            agentReady = false
             mainGmailConnected = false
             mailboxes = []
             loaded = true
             return
         }
         let base = bot.path.isEmpty ? "~/.hermes" : bot.path
-        let path = base + "/gmail-workflows-data/console/flows.json"
-        if let f = try? await m.readText(path: path, profile: bot.name), !f.binary, !f.text.isEmpty {
-            agentReady = true
-        } else {
-            agentReady = false
-        }
         if let state = try? await m.connectorStates(bot) {
             mainGmailConnected = state.connected.contains("gmail")
         } else {
@@ -333,52 +301,40 @@ struct MailboxesSection: View {
         loaded = true
     }
 
-    /// Read + parse console/mailboxes.json (same channel as flows.json).
     static func loadMailboxes(_ machine: Machine, bot: Bot, base: String) async -> [MailboxEntry] {
         let path = base + "/gmail-workflows-data/console/mailboxes.json"
         guard
             let f = try? await machine.readText(path: path, profile: bot.name),
             !f.binary,
             let data = f.text.data(using: .utf8),
-            let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-            let arr = obj["mailboxes"] as? [[String: Any]]
+            let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let list = root["mailboxes"] as? [[String: Any]]
         else { return [] }
-        var out: [MailboxEntry] = []
-        for entry in arr {
-            guard let id = entry["id"] as? String, !id.isEmpty else { continue }
-            let address = entry["address"] as? String ?? ""
-            let label = entry["label"] as? String ?? id
-            out.append(MailboxEntry(id: id,
-                                    title: address.isEmpty ? label : address,
-                                    kind: entry["kind"] as? String ?? "unknown",
-                                    health: entry["health"] as? String ?? "unknown"))
+        return list.compactMap { row in
+            guard let id = row["id"] as? String else { return nil }
+            let kind = (row["kind"] as? String) ?? "connector"
+            if kind == "agent" { return nil }
+            let label = (row["label"] as? String) ?? id
+            let address = (row["address"] as? String) ?? ""
+            let title = address.isEmpty ? label : address
+            let health = (row["health"] as? String) ?? "unknown"
+            return MailboxEntry(id: id, title: title, kind: kind, health: health)
         }
-        return out
     }
 }
 
 struct MailboxOnboardingView: View {
-    enum Step: String, CaseIterable, Identifiable {
-        case agent = "1. Agent Gmail"
-        case main = "2. Main Gmail"
-        var id: String { rawValue }
-    }
-
     @Environment(AppStore.self) private var store
     @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
 
-    @State private var step: Step
-    @State private var agentReady: Bool
     @State private var mainGmailConnected: Bool
     @State private var busy = false
     @State private var statusText: String?
     @State private var errorText: String?
     var onChanged: (() -> Void)? = nil
 
-    init(initialStep: Step, agentReady: Bool, mainGmailConnected: Bool, onChanged: (() -> Void)? = nil) {
-        _step = State(initialValue: initialStep)
-        _agentReady = State(initialValue: agentReady)
+    init(mainGmailConnected: Bool, onChanged: (() -> Void)? = nil) {
         _mainGmailConnected = State(initialValue: mainGmailConnected)
         self.onChanged = onChanged
     }
@@ -388,80 +344,40 @@ struct MailboxOnboardingView: View {
 
     var body: some View {
         Form {
-            Section {
-                Picker("Step", selection: $step) {
-                    ForEach(Step.allCases) { Text($0.rawValue).tag($0) }
+            Section("Main Gmail") {
+                HStack {
+                    Text("Gmail")
+                    Spacer()
+                    StatusDot(label: mainGmailConnected ? "Connected" : "Not connected",
+                              color: mainGmailConnected ? Theme.success : Theme.textTertiary)
                 }
-                .pickerStyle(.segmented)
-                .listRowBackground(Color.clear)
-            }
-
-            if step == .agent {
-                Section("Agent Gmail") {
+                Button {
+                    Task { await connectGmailViaNous() }
+                } label: {
                     HStack {
-                        Text("Status")
+                        Label("Connect in Safari", systemImage: "safari")
                         Spacer()
-                        StatusDot(label: agentReady ? "Connected" : "Not connected",
-                                  color: agentReady ? Theme.success : Theme.textTertiary)
+                        if busy { ProgressView().controlSize(.small) }
                     }
-                    Button {
-                        if let url = URL(string: "https://accounts.google.com/AddSession?service=mail") {
-                            openURL(url)
-                        }
-                    } label: {
-                        Label("Sign in to Gmail in Safari", systemImage: "safari")
-                    }
-                    Button {
-                        Task { await connectGmailViaNous() }
-                    } label: {
-                        HStack {
-                            Label("Connect via Nous in Safari", systemImage: "link")
-                            Spacer()
-                            if busy { ProgressView().controlSize(.small) }
-                        }
-                    }
-                    .disabled(busy || machine == nil || defaultBot == nil)
                 }
-            } else {
-                Section("Main Gmail") {
-                    HStack {
-                        Text("Nous Gmail")
-                        Spacer()
-                        StatusDot(label: mainGmailConnected ? "Connected" : "Not connected",
-                                  color: mainGmailConnected ? Theme.success : Theme.textTertiary)
-                    }
-                    Button {
-                        Task { await connectGmailViaNous() }
-                    } label: {
-                        HStack {
-                            Label("Connect in Safari", systemImage: "safari")
-                            Spacer()
-                            if busy { ProgressView().controlSize(.small) }
-                        }
-                    }
-                    .disabled(busy || machine == nil || defaultBot == nil)
+                .disabled(busy || machine == nil || defaultBot == nil)
 
-                    Button {
-                        openMainGmailPrompt()
-                    } label: {
-                        Label("Connect with Hermes prompt", systemImage: "bubble.left.and.text.bubble.right")
-                    }
-                    .disabled(defaultBot == nil)
+                Button {
+                    openMainGmailPrompt()
+                } label: {
+                    Label("Connect with Hermes", systemImage: "bubble.left.and.text.bubble.right")
                 }
+                .disabled(defaultBot == nil)
             }
 
             if let statusText {
-                Section {
-                    Text(statusText).font(.footnote).foregroundStyle(Theme.textSecondary)
-                }
+                Section { Text(statusText).font(.footnote).foregroundStyle(Theme.textSecondary) }
             }
             if let errorText {
-                Section {
-                    Text(errorText).font(.footnote).foregroundStyle(Theme.danger)
-                }
+                Section { Text(errorText).font(.footnote).foregroundStyle(Theme.danger) }
             }
         }
-        .navigationTitle("Mailboxes")
+        .navigationTitle("Gmail")
         .navigationBarTitleDisplayMode(.inline)
     }
 
@@ -472,7 +388,7 @@ struct MailboxOnboardingView: View {
         }
         busy = true
         errorText = nil
-        statusText = "Starting Nous connector…"
+        statusText = "Starting Gmail connection…"
         defer { busy = false }
         do {
             var op = try await m.connectApp("gmail", bot: bot)
@@ -486,7 +402,7 @@ struct MailboxOnboardingView: View {
                     return
                 }
                 if ["failed", "expired", "skipped"].contains(op.state) {
-                    errorText = op.detail ?? "Gmail didn't connect. Try again."
+                    errorText = op.detail ?? "Gmail did not connect. Try again."
                     statusText = nil
                     return
                 }
@@ -506,7 +422,7 @@ struct MailboxOnboardingView: View {
                 Haptics.success()
                 onChanged?()
             } else if !opened {
-                errorText = op.detail ?? "Gmail connector needs Nous sign-in in Capabilities."
+                errorText = op.detail ?? "Gmail connector needs sign-in in Capabilities."
                 statusText = nil
             }
         } catch {
@@ -517,279 +433,8 @@ struct MailboxOnboardingView: View {
 
     private func openMainGmailPrompt() {
         guard let bot = defaultBot else { return }
-        let prompt = "Connect my main Gmail using the Nous Gmail connector (open Safari OAuth link if needed), confirm the connected account, and refresh the gmail-workflows mailbox snapshot."
+        let prompt = "Connect my main Gmail using the Gmail connector (open Safari OAuth link if needed), confirm the connected account, and refresh my mailbox status."
         NotificationCenter.default.post(name: .openHermesPrompt, object: nil, userInfo: ["bot": bot, "prompt": prompt])
         dismiss()
     }
-}
-
-
-// MARK: - Agent-driven Markdown Workflow Onboarding Checklist
-
-struct WorkflowOnboardingView: View {
-    @Environment(AppStore.self) private var store
-    @Environment(\.openURL) private var openURL
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var markdown = WorkflowOnboardingView.defaultChecklist
-    @State private var editing = false
-    @State private var loading = true
-    @State private var saving = false
-    @State private var busySafari = false
-    @State private var statusText: String?
-    @State private var errorText: String?
-
-    private var machine: Machine? { store.machines.first(where: \.isShownConnected) ?? store.machines.first }
-    private var defaultBot: Bot? { machine?.bots.first(where: \.isDefault) ?? machine?.bots.first }
-    private var checklistPath: String {
-        let base = (defaultBot?.path.isEmpty ?? true) ? "~/.hermes" : defaultBot!.path
-        return base + "/gmail-workflows-data/onboarding.md"
-    }
-
-    struct ChecklistLine: Identifiable {
-        let id: Int
-        let lineIndex: Int
-        let checked: Bool
-        let title: String
-    }
-
-    private var items: [ChecklistLine] {
-        var out: [ChecklistLine] = []
-        let lines = markdown.components(separatedBy: "\n")
-        for (idx, line) in lines.enumerated() {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("- [ ] ") {
-                out.append(ChecklistLine(id: idx, lineIndex: idx, checked: false,
-                                         title: String(trimmed.dropFirst(6))))
-            } else if trimmed.hasPrefix("- [x] ") || trimmed.hasPrefix("- [X] ") {
-                out.append(ChecklistLine(id: idx, lineIndex: idx, checked: true,
-                                         title: String(trimmed.dropFirst(6))))
-            }
-        }
-        return out
-    }
-
-    private var doneCount: Int { items.filter(\.checked).count }
-    private var allDone: Bool { !items.isEmpty && doneCount == items.count }
-
-    var body: some View {
-        List {
-            Section {
-                HStack(spacing: 10) {
-                    StatusDot(label: allDone ? "Complete" : "\(doneCount)/\(items.count) done",
-                              color: allDone ? Theme.success : Color.accentColor, size: 10, inline: true)
-                    Spacer()
-                    if saving { ProgressView().controlSize(.small) }
-                }
-                Button {
-                    Task { await runWithHermes() }
-                } label: {
-                    Label("Run with Hermes", systemImage: "sparkles")
-                        .font(.body.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(Color.accentColor)
-                .disabled(defaultBot == nil)
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-            }
-
-            if editing {
-                Section("Markdown") {
-                    TextEditor(text: $markdown)
-                        .font(.system(.footnote, design: .monospaced))
-                        .frame(minHeight: 320)
-                }
-            } else {
-                Section("Steps") {
-                    if items.isEmpty {
-                        Text("No items. Tap Edit to add steps.")
-                            .font(.footnote).foregroundStyle(Theme.textSecondary)
-                    } else {
-                        ForEach(items) { item in
-                            Button {
-                                toggleItem(item)
-                            } label: {
-                                HStack(alignment: .top, spacing: 10) {
-                                    Image(systemName: item.checked ? "checkmark.circle.fill" : "circle")
-                                        .foregroundStyle(item.checked ? Theme.success : Theme.textTertiary)
-                                        .padding(.top, 2)
-                                    Text(item.title)
-                                        .font(.subheadline)
-                                        .foregroundStyle(item.checked ? Theme.textSecondary : Theme.textPrimary)
-                                        .strikethrough(item.checked)
-                                        .multilineTextAlignment(.leading)
-                                }
-                                .padding(.vertical, 2)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-            }
-
-            Section("Safari shortcuts") {
-                Button {
-                    Task { await openGmailSafari() }
-                } label: {
-                    HStack {
-                        Label("Connect Gmail in Safari", systemImage: "safari")
-                        Spacer()
-                        if busySafari { ProgressView().controlSize(.small) }
-                    }
-                }
-                .disabled(busySafari || machine == nil)
-
-                NavigationLink {
-                    MailboxOnboardingView(initialStep: .agent, agentReady: false, mainGmailConnected: false)
-                } label: {
-                    Label("Mailbox sign-in options", systemImage: "envelope")
-                }
-            }
-
-            if let s = statusText {
-                Section { Text(s).font(.footnote).foregroundStyle(Theme.textSecondary) }
-            }
-            if let e = errorText {
-                Section { Text(e).font(.footnote).foregroundStyle(Theme.danger) }
-            }
-        }
-        .scrollContentBackground(.hidden)
-        .background(Theme.background.ignoresSafeArea())
-        .navigationTitle("Setup checklist")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button(editing ? "Save" : "Edit") {
-                    if editing {
-                        editing = false
-                        Task { await save() }
-                    } else {
-                        editing = true
-                    }
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Button("Reload from machine") { Task { await load() } }
-                    Button("Reset to default", role: .destructive) {
-                        markdown = Self.defaultChecklist
-                        Task { await save() }
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                }
-            }
-        }
-        .task { await load() }
-    }
-
-    private func toggleItem(_ item: ChecklistLine) {
-        var lines = markdown.components(separatedBy: "\n")
-        guard item.lineIndex < lines.count else { return }
-        let line = lines[item.lineIndex]
-        if item.checked {
-            lines[item.lineIndex] = line.replacingOccurrences(of: "- [x] ", with: "- [ ] ")
-                .replacingOccurrences(of: "- [X] ", with: "- [ ] ")
-        } else {
-            lines[item.lineIndex] = line.replacingOccurrences(of: "- [ ] ", with: "- [x] ")
-        }
-        markdown = lines.joined(separator: "\n")
-        Haptics.tap()
-        Task { await save() }
-    }
-
-    private func load() async {
-        loading = true
-        defer { loading = false }
-        guard let m = machine, let bot = defaultBot else { return }
-        do {
-            let f = try await m.readText(path: checklistPath, profile: bot.name)
-            if !f.binary, !f.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                markdown = f.text
-                errorText = nil
-                return
-            }
-        } catch {
-            // File does not exist yet — initialize with default template below.
-        }
-        markdown = Self.defaultChecklist
-        await save(silent: true)
-    }
-
-    private func save(silent: Bool = false) async {
-        guard let m = machine, let bot = defaultBot else { return }
-        saving = true
-        defer { saving = false }
-        do {
-            try await m.writeText(path: checklistPath, text: markdown, profile: bot.name)
-            errorText = nil
-            if !silent { statusText = "Saved." }
-        } catch {
-            if !silent { errorText = error.localizedDescription }
-        }
-    }
-
-    private func runWithHermes() async {
-        guard let bot = defaultBot else { return }
-        if editing { editing = false }
-        await save(silent: true)
-        let prompt = """
-        Guide me through my email workflow setup checklist step by step.
-
-        Checklist file on head: \(checklistPath)
-
-        Current checklist:
-        \(markdown)
-
-        Instructions:
-        - Walk through each unchecked - [ ] step in order.
-        - For Gmail steps, use the Nous Gmail connector (opening Safari OAuth links when needed so my existing Google cookies work).
-        - Verify each step on the machine before marking it - [x] in \(checklistPath).
-        - Finish with the end-to-end test (forward an email, capture & save any PDF password, approve the suggested rule, and verify an idempotent re-run).
-        """
-        Haptics.tap()
-        NotificationCenter.default.post(
-            name: .openHermesPrompt,
-            object: nil,
-            userInfo: ["bot": bot, "prompt": prompt, "autoSend": true]
-        )
-        dismiss()
-    }
-
-    private func openGmailSafari() async {
-        guard let m = machine, let bot = defaultBot else { return }
-        busySafari = true
-        errorText = nil
-        statusText = "Starting Safari sign-in…"
-        defer { busySafari = false }
-        do {
-            let op = try await m.connectApp("gmail", bot: bot)
-            if let url = op.connectURL {
-                statusText = "Finish signing in in Safari."
-                openURL(url)
-            } else if op.state == "connected" {
-                statusText = "Gmail is already connected."
-            } else {
-                errorText = op.detail ?? "Sign in to Nous in Capabilities first."
-                statusText = nil
-            }
-        } catch {
-            errorText = error.localizedDescription
-            statusText = nil
-        }
-    }
-
-    static let defaultChecklist = """
-    # Email Workflow Setup Checklist
-
-    - [ ] **Agent mailbox**: Sign in to the dedicated agent Gmail in Safari and connect it via the Nous connector (serverless).
-    - [ ] **Main Gmail**: Connect main Gmail in Safari via the Nous connector for on-demand reads.
-    - [ ] **Security & allowlist**: Confirm only my address can create or approve flows and all saves stay inside results/.
-    - [ ] **Forward & password capture**: Verify forwarded email detection, encrypted PDF check, and chat password capture (attach.py).
-    - [ ] **Timer & push alerts**: Confirm the 3-minute gmail-workflows.timer is active and this device is registered for APNs push alerts.
-    - [ ] **End-to-end test**: Forward an SBI or test email to the agent mailbox, capture & save the password in chat, unlock & save the PDF, approve the suggested rule, and re-run run_once.sh to verify idempotency.
-    """
 }

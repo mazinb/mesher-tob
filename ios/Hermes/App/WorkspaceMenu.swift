@@ -20,7 +20,7 @@ extension Machine {
     }
 }
 enum WorkspaceChoice {
-    case bots, chats, flows, attention, settings, capabilities, add, close
+    case feed, bots, chats, attention, settings, capabilities, add, close
     case machine(Machine), hub(HubRequest)
 }
 
@@ -49,7 +49,6 @@ extension EnvironmentValues {
 
 struct WorkspaceMenu: View {
     @Environment(AppStore.self) private var store
-    @AppStorage("flowsEnabled") private var flowsEnabled = true
     let active: RootView.Tab
     let current: HubRequest?
     let choose: (WorkspaceChoice) -> Void
@@ -114,11 +113,9 @@ struct WorkspaceMenu: View {
                     }.padding(.leading,14)
                     ScrollView {
                         VStack(alignment:.leading,spacing:3) {
-                            row("Bots","person.2",.bots,selected:current == nil && active == .bots)
+                            row("Feed","newspaper",.feed,selected:current == nil && active == .feed)
                             row("Chats","bubble.left.and.bubble.right",.chats,selected:current == nil && active == .chats)
-                            if flowsEnabled {
-                                row("Tasks","checklist",.flows,selected:current == nil && active == .flows)
-                            }
+                            row("Bots","person.2",.bots,selected:current == nil && active == .bots)
                             row("Needs attention","tray",.attention,store.machines.flatMap(\.attention).count)
                             row("Capabilities","square.grid.2x2",.capabilities)
                             Divider().padding(.vertical,10)

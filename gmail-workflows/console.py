@@ -44,6 +44,7 @@ import history
 import paths
 import rules_email
 import runlog
+import feed
 import storage
 import vault_store
 
@@ -407,10 +408,14 @@ def snapshot(flows_path=None, engine_state_path=None, pending_path=None,
         except Exception:
             pass
     # best effort: the storage breakdown must never break the flows snapshot
+    console_dir = os.path.dirname(out_path or SNAPSHOT_FILE)
     try:
-        storage.snapshot(out_path=os.path.join(
-            os.path.dirname(out_path or SNAPSHOT_FILE), "storage.json"))
+        storage.snapshot(out_path=os.path.join(console_dir, "storage.json"))
     except OSError:
+        pass
+    try:
+        feed.write_console_snapshots(console_dir=console_dir)
+    except Exception:
         pass
     return doc
 
@@ -470,6 +475,22 @@ def apply_request(req, flows_path=None, pending_path=None):
         history.emit("edit", fid, actor="mazin",
                      meta={"fields": sorted(patch)})
         return True, "flow %s updated: %s" % (fid, ", ".join(sorted(patch)))
+    if action == "feed-feedback":
+        iid = str(req.get("id") or "")
+        fb_act = str(req.get("feedback") or req.get("verb") or "")
+        try:
+            feed.record_feedback(
+                iid, fb_act,
+                kind=str(req.get("kind") or ""),
+                topic=str(req.get("topic") or ""),
+            )
+            history.emit("feedback", iid, actor="mazin",
+                         meta={"action": fb_act,
+                               "kind": str(req.get("kind") or ""),
+                               "topic": str(req.get("topic") or "")})
+            return True, "feed-feedback %s on %s" % (fb_act, iid)
+        except ValueError as e:
+            return False, "feed-feedback: %s" % e
     if action == "dismiss-capture":
         cid = str(req.get("id") or "")
         cap = capture.load_pending()
@@ -691,7 +712,7 @@ def apply(dry_run=False, flows_path=None, pending_path=None,
                                            "describe", "test", "rerun",
                                            "update", "dismiss-capture",
                                            "run-action", "answer-action",
-                                           "pdf-password-set") and isinstance(req, dict)
+                                           "pdf-password-set", "feed-feedback") and isinstance(req, dict)
                 detail = "dry-run: request looks %s" % \
                     ("valid" if ok else "INVALID")
             else:

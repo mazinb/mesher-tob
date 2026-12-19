@@ -11,10 +11,10 @@
 		0D6A18E9147A1C18BEA4A30F /* MicrophoneGuard.m in Sources */ = {isa = PBXBuildFile; fileRef = 7EEC765FFE4393FA90C0FCC6 /* MicrophoneGuard.m */; };
 		0E199AA0C738F157A489242D /* Alerts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C96C5E8067007816F9ACE36 /* Alerts.swift */; };
 		14C9E69133B3F91CF94FC58B /* BotChat.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8833E7143DCB345F22E31E82 /* BotChat.swift */; };
-		19853C43E3D66C4236B5C4F5 /* FlowsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F94B20170B168796A5D15C13 /* FlowsView.swift */; };
 		276FEE573A926F3D35B76C3B /* WorkspaceMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29B59B5DE654FE76364FD851 /* WorkspaceMenu.swift */; };
 		2828C0FE37EB86FDEFDD8732 /* Providers.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACD67A123CD003A2CE2CD3FA /* Providers.swift */; };
 		2C5A2C7518B1916FB2B72B5B /* ProvidersView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54B8612B815473FF0E301EDF /* ProvidersView.swift */; };
+		3A9401366EEC1F8AE6FE7356 /* FeedView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A598DF22255BDC7A5D49497 /* FeedView.swift */; };
 		3E30F8008AE910A8ED1F3E12 /* BrowserAgent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 218A4EFCD172508EE30FC257 /* BrowserAgent.swift */; };
 		42DD1031D269F8A0D2F5FDAE /* HermesApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A473043A390CB11530CF580 /* HermesApp.swift */; };
 		4848904980E0BE8F777F07BA /* MarkdownText.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D3614C037B5C18861EEF425 /* MarkdownText.swift */; };
@@ -66,6 +66,7 @@
 		218A4EFCD172508EE30FC257 /* BrowserAgent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserAgent.swift; sourceTree = "<group>"; };
 		2603EB78DDC4A9A12C79DEFA /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		29B59B5DE654FE76364FD851 /* WorkspaceMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceMenu.swift; sourceTree = "<group>"; };
+		2A598DF22255BDC7A5D49497 /* FeedView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedView.swift; sourceTree = "<group>"; };
 		2F70D2743D42D4D1EB2E5220 /* AppStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStore.swift; sourceTree = "<group>"; };
 		316D7F131BFFC355D0C3CCAB /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
 		3387B5FEB05D6AF80B5516F4 /* ArtifactViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtifactViews.swift; sourceTree = "<group>"; };
@@ -102,7 +103,6 @@
 		E1DC78D6FAD92117DC55368E /* BotEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotEditorView.swift; sourceTree = "<group>"; };
 		E3DB265BAA5CA52D3768D17A /* PlanViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlanViews.swift; sourceTree = "<group>"; };
 		EEB6AA680DEA96B08BEBB2E4 /* Artifacts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Artifacts.swift; sourceTree = "<group>"; };
-		F94B20170B168796A5D15C13 /* FlowsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlowsView.swift; sourceTree = "<group>"; };
 		FEA24D442AC1FA3DEA0D41F4 /* BotChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotChatView.swift; sourceTree = "<group>"; };
 		FEC5F4B9751A92ACA6FC9E83 /* Plans.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Plans.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -212,7 +212,7 @@
 				80AA602D57B5CF0478CF4B0A /* CapabilitiesView.swift */,
 				CA7300215777EC5793BDA26A /* ChatsView.swift */,
 				AA135F256FAE94D1AD82DAB7 /* Composer.swift */,
-				F94B20170B168796A5D15C13 /* FlowsView.swift */,
+				2A598DF22255BDC7A5D49497 /* FeedView.swift */,
 				C11BA5249CC50500B11D7E5F /* GroupChatView.swift */,
 				1D3614C037B5C18861EEF425 /* MarkdownText.swift */,
 				4FC24B22988A8056A761BCA4 /* MediaViews.swift */,
@@ -313,7 +313,7 @@
 				644307AEEA0AEFF157E7380A /* CarPlay.swift in Sources */,
 				FFB825A5AF2442836F657014 /* ChatsView.swift in Sources */,
 				EF89BFC048D081F12D1BE525 /* Composer.swift in Sources */,
-				19853C43E3D66C4236B5C4F5 /* FlowsView.swift in Sources */,
+				3A9401366EEC1F8AE6FE7356 /* FeedView.swift in Sources */,
 				86D7455952C63A188F34E3E1 /* GatewayClient.swift in Sources */,
 				8254A562C767BAB23C73940E /* GroupChat.swift in Sources */,
 				7D8EC3D56A2A37F39032EA5B /* GroupChatView.swift in Sources */,
@@ -414,7 +414,7 @@
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Hermes/CarPlay.simulator.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 29;
+				CURRENT_PROJECT_VERSION = 30;
 				GCC_ENABLE_OBJC_EXCEPTIONS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Hermes/Info.plist;
@@ -441,7 +441,7 @@
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Hermes/CarPlay.simulator.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 29;
+				CURRENT_PROJECT_VERSION = 30;
 				GCC_ENABLE_OBJC_EXCEPTIONS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Hermes/Info.plist;

@@ -102,7 +102,7 @@ private final class PrivacyCover: UIView {}
 
 /// Each drawer destination retains its own conversation history.
 struct RootView: View {
-    enum Tab: Hashable { case bots, chats, flows }
+    enum Tab: Hashable { case bots, chats, feed }
 
     @Environment(AppStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
@@ -116,14 +116,15 @@ struct RootView: View {
     #if DEBUG
     private static let startupTab: Tab = {
         switch UserDefaults.standard.string(forKey: "StartScreen") {
-        case "flows", "flowDetail": return .flows
-        default: return .bots
+        case "chats": return .chats
+        case "bots": return .bots
+        default: return .feed
         }
     }()
     private static let startupSettings = UserDefaults.standard.string(forKey: "StartScreen") == "settings"
         || UserDefaults.standard.string(forKey: "StartScreen") == "mailboxes"
     #else
-    private static let startupTab: Tab = .bots
+    private static let startupTab: Tab = .feed
     private static let startupSettings = false
     #endif
     @State private var drawer = false
@@ -136,7 +137,7 @@ struct RootView: View {
         switch choice {
         case .bots: hub = nil; tab = .bots
         case .chats: hub = nil; tab = .chats
-        case .flows: hub = nil; tab = .flows
+        case .feed: hub = nil; tab = .feed
         case .settings: showSettings = true
         case .add: adding = true
         case .machine(let m): device = m
@@ -228,7 +229,14 @@ struct RootView: View {
         
             .sheet(isPresented: $showCapabilities) { CapabilitiesSheet() }
             .sheet(isPresented: $showSettings) { SettingsView().modifier(LiveAppearance()) }
-            .onAppear { if UIApplication.shared.isProtectedDataAvailable && !store.anySignedIn { showSettings = true } }
+            .onAppear {
+                #if DEBUG
+                let hasStart = UserDefaults.standard.string(forKey: "StartScreen") != nil
+                if UIApplication.shared.isProtectedDataAvailable && !store.anySignedIn && !hasStart { showSettings = true }
+                #else
+                if UIApplication.shared.isProtectedDataAvailable && !store.anySignedIn { showSettings = true }
+                #endif
+            }
             .onChange(of: store.machines.filter(\.isSignedIn).map(\.id)) { _, ids in
                 func signedOut(_ route: ChatRoute) -> Bool {
                     switch route {
@@ -262,24 +270,22 @@ struct RootView: View {
 
     @ViewBuilder private var tabs: some View {
         switch tab {
-        case .bots: botsTab
+        case .feed: feedTab
         case .chats: chatsTab
-        case .flows: flowsTab
+        case .bots: botsTab
         }
     }
 
-    private var flowsTab: some View {
+    private var feedTab: some View {
         NavigationStack {
-            FlowsView(showSettings: $showSettings, menu: menu, selectTab: selectHomeTab,
-                      capabilities: { showCapabilities = true })
+            FeedView(showSettings: $showSettings, menu: menu, selectTab: selectHomeTab)
         }
-        // Chat handoffs from the flows tab land on the bots stack (the only
-        // one with chat destinations).
         .environment(\.openChatRoute, { route in
             tab = .bots
             if botsPath != [route] { botsPath = [route] }
         })
     }
+
 
     private func openPushFocus() async {
         guard let focus = push.pendingFocus else { return }
@@ -353,13 +359,13 @@ struct RootView: View {
         switch selected {
         case .bots: choose(.bots)
         case .chats: choose(.chats)
-        case .flows: choose(.flows)
+        case .feed: choose(.feed)
         }
     }
 
     /// Re-attach the chat on top of the tab you switch to (only one chat is live at a time).
     private func tabChanged(_ newTab: Tab) {
-        guard newTab != .flows else { return }
+        guard newTab == .bots || newTab == .chats else { return }
         let top: ChatRoute? = (newTab == .bots ? botsPath : chatsPath).last
         reopen(top)
     }
