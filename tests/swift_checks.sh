@@ -18,6 +18,8 @@ trap 'rm -rf "$tmp"' EXIT
   for sym in CuratorCandidate CandidatePool CuratorPick CuratedOrder CuratorPolicy CuratorInvariants CuratorTier; do
     sed -E -n "/^(struct|enum) $sym[ :]/,/^}/p" ios/Hermes/Intelligence/CuratorService.swift
   done
+  # snake_case Decodable inits live in extensions; the smoke must decode the real contract.
+  sed -E -n '/^extension (CuratorCandidate|CandidatePool)/,/^}/p' ios/Hermes/Intelligence/CuratorService.swift
 } >> "$tmp/Types.swift"
 cp tests/mobile.swift "$tmp/main.swift"
 swiftc "$tmp/main.swift" "$tmp/Types.swift" ios/Hermes/Models/{JSONValue,Artifacts,Plans}.swift ios/Hermes/App/ServerSettings.swift -o "$tmp/check"
