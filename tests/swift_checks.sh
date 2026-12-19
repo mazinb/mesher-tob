@@ -14,8 +14,8 @@ trap 'rm -rf "$tmp"' EXIT
   echo 'import CryptoKit'
   sed -n '/^func digest(/,/^}/p' ios/Hermes/App/Alerts.swift
   sed -n '/^struct PulseItem:/,/^@MainActor/{ /^@MainActor/!p; }' ios/Hermes/App/Pulse.swift
-  # FM curator pure logic (P2): pool contract, invariants, tier ladder.
-  for sym in CuratorCandidate CandidatePool CuratorPick CuratedOrder CuratorPolicy CuratorInvariants CuratorTier; do
+  # FM curator pure logic (P2): pool contract, invariants, tier ladder, telemetry schema.
+  for sym in CuratorCandidate CandidatePool CuratorPick CuratedOrder CuratorPolicy CuratorInvariants CuratorTier CuratorTelemetryEvent CuratorTelemetry; do
     sed -E -n "/^(struct|enum) $sym[ :]/,/^}/p" ios/Hermes/Intelligence/CuratorService.swift
   done
   # snake_case Decodable inits live in extensions; the smoke must decode the real contract.

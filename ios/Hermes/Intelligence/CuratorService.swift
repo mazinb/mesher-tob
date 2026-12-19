@@ -90,6 +90,15 @@ struct CuratedOrder: Equatable {
     var evidence: [String: String]
 }
 
+/// Outcome of one curate attempt: the sanitized order when the model pass
+/// completed, plus what actually ran (telemetry) and why it failed otherwise.
+struct CuratorAttempt {
+    var order: CuratedOrder? = nil
+    /// True only when the completed pass ran on PrivateCloudComputeLanguageModel.
+    var usedPCC: Bool = false
+    var error: String? = nil
+}
+
 // MARK: - Pure policy constants + shapers
 
 enum CuratorPolicy {
@@ -199,6 +208,110 @@ enum CuratorTier: String {
     }
 }
 
+// MARK: - Execution telemetry (pure schema; file I/O wrappers live below)
+
+/// One feed-render decision, per the curator telemetry contract. Exactly one
+/// event per FeedView render decision; `err` omitted from the JSON when nil.
+struct CuratorTelemetryEvent: Equatable {
+    var ts: String
+    var mode: String
+    var ok: Bool
+    var itemsIn: Int
+    var itemsOut: Int
+    var ms: Int
+    var fmAvailable: Bool
+    var toggle: Bool
+    var err: String?
+
+    enum CodingKeys: String, CodingKey {
+        case ts, mode, ok
+        case itemsIn = "items_in"
+        case itemsOut = "items_out"
+        case ms
+        case fmAvailable = "fm_available"
+        case toggle, err
+    }
+
+    init(ts: String, mode: String, ok: Bool, itemsIn: Int, itemsOut: Int,
+         ms: Int, fmAvailable: Bool, toggle: Bool, err: String? = nil) {
+        self.ts = ts
+        self.mode = mode
+        self.ok = ok
+        self.itemsIn = itemsIn
+        self.itemsOut = itemsOut
+        self.ms = ms
+        self.fmAvailable = fmAvailable
+        self.toggle = toggle
+        self.err = err
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ts = (try? c.decode(String.self, forKey: .ts)) ?? ""
+        mode = (try? c.decode(String.self, forKey: .mode)) ?? "fallback"
+        ok = (try? c.decode(Bool.self, forKey: .ok)) ?? false
+        itemsIn = (try? c.decode(Int.self, forKey: .itemsIn)) ?? 0
+        itemsOut = (try? c.decode(Int.self, forKey: .itemsOut)) ?? 0
+        ms = (try? c.decode(Int.self, forKey: .ms)) ?? 0
+        fmAvailable = (try? c.decode(Bool.self, forKey: .fmAvailable)) ?? false
+        toggle = (try? c.decode(Bool.self, forKey: .toggle)) ?? false
+        err = try? c.decodeIfPresent(String.self, forKey: .err)
+    }
+
+    /// One JSON line, keys stable (sorted); nil for malformed values never
+    /// happens in practice but callers treat it as best-effort.
+    func jsonLine() -> String? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        guard let data = try? encoder.encode(self) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+}
+
+enum CuratorTelemetry {
+    static let maxLines = 500
+    static let localFileName = "CuratorEvents.jsonl"
+
+    /// Ring trim: keep the newest `cap` lines, order preserved.
+    static func trimmed(_ lines: [String], cap: Int = maxLines) -> [String] {
+        guard cap > 0 else { return [] }
+        return lines.count <= cap ? lines : Array(lines.suffix(cap))
+    }
+
+    static func parseLines(_ text: String) -> [String] {
+        text.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+    }
+
+    static func parseTimestamp(_ raw: String) -> Date? {
+        let frac = ISO8601DateFormatter()
+        frac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = frac.date(from: raw) { return date }
+        return ISO8601DateFormatter().date(from: raw)
+    }
+
+    /// Human label for the Settings footnote.
+    static func modeLabel(_ mode: String) -> String {
+        switch mode {
+        case "fm": return "on-device"
+        case "pcc": return "cloud"
+        case "fallback": return "server"
+        case "offline_cache": return "offline cache"
+        case "legacy": return "legacy"
+        default: return mode
+        }
+    }
+
+    static func ageLabel(_ event: CuratorTelemetryEvent, now: Date = Date()) -> String {
+        guard let ts = parseTimestamp(event.ts) else { return "" }
+        let secs = max(0, now.timeIntervalSince(ts))
+        if secs < 10 { return String(format: "%.1fs ago", secs) }
+        if secs < 60 { return "\(Int(secs))s ago" }
+        if secs < 3600 { return "\(Int(secs / 60))m ago" }
+        if secs < 86400 { return "\(Int(secs / 3600))h ago" }
+        return "\(Int(secs / 86400))d ago"
+    }
+}
+
 // MARK: - Offline cache (P3-lite: last good candidates.json)
 
 enum CandidateCache {
@@ -218,6 +331,33 @@ enum CandidateCache {
     static func load() -> String? {
         guard let data = try? Data(contentsOf: fileURL) else { return nil }
         return String(data: data, encoding: .utf8)
+    }
+}
+
+extension CuratorTelemetry {
+    /// Local ring file, next to CandidateCache in app support.
+    static var localFileURL: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(localFileName)
+    }
+
+    /// Best-effort local append; never throws, caps the file at `maxLines`.
+    static func appendLocal(_ line: String) {
+        let url = localFileURL
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                 withIntermediateDirectories: true)
+        var lines = (try? String(contentsOf: url, encoding: .utf8)).map(parseLines) ?? []
+        lines = trimmed(lines + [line])
+        guard let data = lines.joined(separator: "\n").appending("\n").data(using: .utf8) else { return }
+        try? data.write(to: url, options: .atomic)
+    }
+
+    /// Most recent local event, for the Settings footnote.
+    static func lastLocalEvent() -> CuratorTelemetryEvent? {
+        guard let text = try? String(contentsOf: localFileURL, encoding: .utf8),
+              let last = parseLines(text).last,
+              let data = last.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(CuratorTelemetryEvent.self, from: data)
     }
 }
 
@@ -315,15 +455,15 @@ enum CuratorService {
         return false
     }
 
-    /// Nil on any availability gap or model error: the caller then renders
-    /// today's exact feed.json result instead.
-    static func curate(snapshot: CandidatesSnapshot) async -> CuratedOrder? {
+    /// `order == nil` on any availability gap or model error: the caller then
+    /// renders today's exact feed.json result instead.
+    static func curate(snapshot: CandidatesSnapshot) async -> CuratorAttempt {
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {
             return await fmCurate(snapshot: snapshot)
         }
         #endif
-        return nil
+        return CuratorAttempt(error: "fm_unavailable")
     }
 
     /// Maps a sanitized order back onto full cards, applying clamped rewrites.
@@ -359,11 +499,12 @@ enum CuratorService {
 
 #if canImport(FoundationModels)
     @available(iOS 26.0, *)
-    private static func fmCurate(snapshot: CandidatesSnapshot) async -> CuratedOrder? {
+    private static func fmCurate(snapshot: CandidatesSnapshot) async -> CuratorAttempt {
         let poolSlice = CuratorPolicy.poolForPrompt(snapshot.pool.items)
-        guard !poolSlice.isEmpty else { return nil }
+        guard !poolSlice.isEmpty else { return CuratorAttempt(error: "empty_pool") }
         let instructions = Self.instructions(for: snapshot.pool)
         let prompt = Self.prompt(items: poolSlice)
+        var usedPCC = false
         do {
             let tier = CuratorTier.bestTier(
                 inputCharacterCount: CuratorPolicy.estimatedPromptCharacters(items: poolSlice,
@@ -377,6 +518,7 @@ enum CuratorService {
                    let pccSession = CuratorTier.makeSession(tier: .privateCloudCompute,
                                                             instructions: instructions) {
                     session = pccSession
+                    usedPCC = true
                 } else {
                     session = LanguageModelSession(instructions: instructions)
                 }
@@ -385,10 +527,12 @@ enum CuratorService {
             let picks = response.content.picks.map {
                 CuratorPick(id: $0.id, title: $0.title, evidence: $0.evidence)
             }
-            return CuratorInvariants.resolve(picks: picks, pool: snapshot.pool)
+            return CuratorAttempt(order: CuratorInvariants.resolve(picks: picks, pool: snapshot.pool),
+                                  usedPCC: usedPCC)
         } catch {
             // Availability races, entitlement gaps, rate limits, malformed runs…
-            return nil
+            let message = error.localizedDescription
+            return CuratorAttempt(error: message.count > 120 ? String(message.prefix(120)) : message)
         }
     }
 #endif

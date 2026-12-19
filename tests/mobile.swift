@@ -196,3 +196,33 @@ precondition(curatorDecoded.items[0].audience == "both" && curatorDecoded.items[
 precondition(CuratorTier.bestTier(inputCharacterCount: 100) == .onDevice)
 precondition(CuratorTier.bestTier(inputCharacterCount: CuratorPolicy.onDeviceContextCharacters + 1)
     == .privateCloudCompute)
+
+// FM execution telemetry: exact contract keys, nil-err omitted, ring cap, roundtrip.
+let telClean = CuratorTelemetryEvent(ts: "2026-12-20T00:00:00Z", mode: "fm", ok: true,
+                                     itemsIn: 12, itemsOut: 6, ms: 340,
+                                     fmAvailable: true, toggle: true)
+let telLine = telClean.jsonLine()!
+precondition(telLine.contains(#""items_in":12"#) && telLine.contains(#""items_out":6"#))
+precondition(telLine.contains(#""fm_available":true"#) && telLine.contains(#""mode":"fm""#))
+precondition(!telLine.contains("err") && telLine.hasPrefix("{") && telLine.hasSuffix("}"))
+let telErr = CuratorTelemetryEvent(ts: "2026-12-19T23:59:00.250Z", mode: "fallback", ok: false,
+                                   itemsIn: 0, itemsOut: 5, ms: 0,
+                                   fmAvailable: false, toggle: true, err: "fm_unavailable")
+precondition(telErr.jsonLine()!.contains(#""err":"fm_unavailable""#))
+let telBack = try JSONDecoder().decode(CuratorTelemetryEvent.self,
+                                       from: Data(telErr.jsonLine()!.utf8))
+precondition(telBack == telErr && telBack.mode == "fallback" && telBack.err == "fm_unavailable")
+precondition(CuratorTelemetryEvent(ts: "t", mode: "m", ok: false, itemsIn: 0, itemsOut: 0, ms: 0,
+                                   fmAvailable: false, toggle: false)
+    .jsonLine()!.contains(#""toggle":false"#))
+precondition(CuratorTelemetry.modeLabel("fm") == "on-device"
+             && CuratorTelemetry.modeLabel("pcc") == "cloud"
+             && CuratorTelemetry.modeLabel("offline_cache") == "offline cache")
+precondition(CuratorTelemetry.trimmed(["a", "b", "c"], cap: 2) == ["b", "c"])
+precondition(CuratorTelemetry.trimmed(["a"], cap: 500) == ["a"])
+precondition(CuratorTelemetry.trimmed(["a", "b"], cap: 0).isEmpty)
+precondition(CuratorTelemetry.parseLines("x\n\ny\n") == ["x", "y"])
+precondition(CuratorTelemetry.parseTimestamp("2026-12-20T00:00:00Z") != nil)
+precondition(CuratorTelemetry.parseTimestamp("2026-12-20T00:00:00.500Z") != nil)
+let telAged = CuratorTelemetry.ageLabel(telClean, now: Date(timeIntervalSince1970: 1_763_600_000))
+precondition(!telAged.isEmpty)

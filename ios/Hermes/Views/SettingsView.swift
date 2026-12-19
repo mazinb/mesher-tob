@@ -51,6 +51,11 @@ struct SettingsView: View {
                 }
                 Section("Ideas") {
                     Toggle("Apple Intelligence curation", isOn: $aiCuration).tint(Theme.success)
+                    if let last = CuratorTelemetry.lastLocalEvent() {
+                        Text("Last: \(CuratorTelemetry.modeLabel(last.mode)), \(CuratorTelemetry.ageLabel(last))")
+                            .font(.caption2)
+                            .foregroundStyle(Theme.textTertiary)
+                    }
                     if aiCuration, !CuratorService.onDeviceAvailable {
                         Text("Turn on Apple Intelligence in iOS Settings to curate the Ideas feed on this device.")
                             .font(.footnote)

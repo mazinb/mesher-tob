@@ -317,6 +317,26 @@ enum MuseConsoleIO {
         }
     }
 
+    /// FM curator telemetry: local ring append always; machine mirror
+    /// (console/curator_events.jsonl) via the same read-modify-write
+    /// whole-file transport as feed_feedback.json. Best-effort both ways:
+    /// never blocks the UI, never surfaces a failure.
+    static func recordCuratorEvent(in store: AppStore, event: CuratorTelemetryEvent) {
+        guard let line = event.jsonLine() else { return }
+        CuratorTelemetry.appendLocal(line)
+        guard let (machine, bot) = primaryMachineAndBot(in: store) else { return }
+        let path = basePath(for: bot) + "/curator_events.jsonl"
+        Task {
+            var lines: [String] = []
+            if let f = try? await machine.readText(path: path, profile: bot.name), !f.binary {
+                lines = CuratorTelemetry.parseLines(f.text)
+            }
+            lines = CuratorTelemetry.trimmed(lines + [line])
+            let text = lines.joined(separator: "\n") + "\n"
+            try? await machine.writeText(path: path, text: text, profile: bot.name)
+        }
+    }
+
     static func loadPrefs(machine: Machine, bot: Bot) async -> IdeasPrefs? {
         let path = basePath(for: bot) + "/ideas_prefs.json"
         guard let f = try? await machine.readText(path: path, profile: bot.name),
@@ -570,15 +590,22 @@ struct FeedView: View {
         let deleted = Set(fb.deleted)
         let hearted = Set(fb.hearted)
 
-        func deliver(_ raw: [MuseFeedItem]) {
-            items = raw
+        func deliver(_ raw: [MuseFeedItem]) -> Int {
+            let rendered = raw
                 .filter { !deleted.contains($0.id) }
                 .map { item -> MuseFeedItem in
                     var copy = item
                     if hearted.contains(copy.id) { copy.hearted = true }
                     return copy
                 }
+            items = rendered
+            return rendered.count
         }
+
+        // FM execution telemetry state (one event per render decision).
+        var curatorError: String? = nil
+        var poolCount = 0
+        var curateMs = 0
 
         // P2: on-device FM curation straight from the raw candidate pool.
         if aiCuration,
@@ -586,11 +613,18 @@ struct FeedView: View {
            !cf.binary,
            let poolSnap = CuratorService.decodeSnapshot(cf.text) {
             CandidateCache.store(cf.text) // last good pool, for offline rendering
-            if let order = await CuratorService.curate(snapshot: poolSnap) {
-                deliver(CuratorService.render(order, cards: poolSnap.cards))
+            poolCount = poolSnap.pool.items.count
+            let curateStart = Date()
+            let attempt = await CuratorService.curate(snapshot: poolSnap)
+            curateMs = Int(Date().timeIntervalSince(curateStart) * 1000)
+            if let order = attempt.order {
+                let out = deliver(CuratorService.render(order, cards: poolSnap.cards))
+                logCuratorEvent(mode: attempt.usedPCC ? "pcc" : "fm", ok: true,
+                                itemsIn: poolCount, itemsOut: out, ms: curateMs, err: nil)
                 return
             }
             // FM unavailable/failed -> fall through to today's exact rendering.
+            curatorError = attempt.error ?? "fm_unavailable"
         }
 
         let path = console + "/feed.json"
@@ -601,20 +635,50 @@ struct FeedView: View {
             // P3-lite: relay unreachable -> curate the last good cached pool.
             if let cached = CandidateCache.load(),
                let poolSnap = CuratorService.decodeSnapshot(cached) {
-                let order: CuratedOrder
-                if aiCuration, let fmOrder = await CuratorService.curate(snapshot: poolSnap) {
-                    order = fmOrder
+                var order: CuratedOrder
+                var offlineMode = "offline_cache"
+                var offlineErr = curatorError
+                if aiCuration {
+                    let offlineStart = Date()
+                    let attempt = await CuratorService.curate(snapshot: poolSnap)
+                    curateMs = Int(Date().timeIntervalSince(offlineStart) * 1000)
+                    if let fmOrder = attempt.order {
+                        order = fmOrder
+                        offlineMode = attempt.usedPCC ? "pcc" : "fm"
+                        offlineErr = nil
+                    } else {
+                        order = CuratorInvariants.resolve(picks: nil, pool: poolSnap.pool)
+                        offlineErr = offlineErr ?? attempt.error
+                    }
                 } else {
                     order = CuratorInvariants.resolve(picks: nil, pool: poolSnap.pool)
                 }
-                deliver(CuratorService.render(order, cards: poolSnap.cards))
+                let out = deliver(CuratorService.render(order, cards: poolSnap.cards))
+                logCuratorEvent(mode: offlineMode, ok: true, itemsIn: poolSnap.pool.items.count,
+                                itemsOut: out, ms: curateMs, err: offlineErr)
             }
             return
         }
         if let p = snap.prefs, prefs.pagePrompt.isEmpty {
             prefs = p
         }
-        deliver(snap.items)
+        let out = deliver(snap.items)
+        if aiCuration {
+            // Toggle on but the FM pass did not render: server order it is.
+            logCuratorEvent(mode: "fallback", ok: false, itemsIn: poolCount, itemsOut: out,
+                            ms: curateMs, err: curatorError ?? "no_candidates")
+        } else {
+            logCuratorEvent(mode: "legacy", ok: true, itemsIn: 0, itemsOut: out, ms: 0, err: nil)
+        }
+    }
+
+    /// Exactly one telemetry line per render decision; fire-and-forget.
+    private func logCuratorEvent(mode: String, ok: Bool, itemsIn: Int, itemsOut: Int, ms: Int, err: String?) {
+        let event = CuratorTelemetryEvent(
+            ts: ISO8601DateFormatter().string(from: Date()),
+            mode: mode, ok: ok, itemsIn: itemsIn, itemsOut: itemsOut, ms: ms,
+            fmAvailable: CuratorService.onDeviceAvailable, toggle: aiCuration, err: err)
+        MuseConsoleIO.recordCuratorEvent(in: store, event: event)
     }
 
     private func toggleHeart(_ item: MuseFeedItem) {
