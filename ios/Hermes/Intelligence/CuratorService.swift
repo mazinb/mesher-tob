@@ -212,7 +212,7 @@ enum CuratorTier: String {
 
 /// One feed-render decision, per the curator telemetry contract. Exactly one
 /// event per FeedView render decision; `err` omitted from the JSON when nil.
-struct CuratorTelemetryEvent: Equatable {
+struct CuratorTelemetryEvent: Codable, Equatable {
     var ts: String
     var mode: String
     var ok: Bool
