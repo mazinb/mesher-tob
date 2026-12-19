@@ -23,7 +23,31 @@ final class WatchStore: NSObject, ObservableObject {
     override init() {
         super.init()
         link.store = self
+        seedGlance()
         link.activate()
+    }
+
+    /// S3 renders seeded rows so every surface is visible on the simulator; the S4
+    /// relay replaces them via apply(glance:) the first time the phone publishes.
+    private func seedGlance() {
+        glance = WatchGlanceSnapshot(
+            tasks: [
+                .init(id: "t1", title: "Reply to builder quote", done: false),
+                .init(id: "t2", title: "Renew passport photo slot", done: false),
+                .init(id: "t3", title: "Water the citrus", done: true),
+            ],
+            plans: [
+                .init(
+                    id: "hermes-watch-companion",
+                    title: "Hermes watch companion",
+                    state: "active",
+                    steps: [
+                        .init(id: "S1", title: "Design", status: "done"),
+                        .init(id: "S2", title: "XcodeGen target", status: "done"),
+                        .init(id: "S3", title: "Watch UI v1", status: "running"),
+                        .init(id: "S4", title: "Voice end to end", status: "todo"),
+                    ]),
+            ])
     }
 
     // MARK: push-to-talk
@@ -50,6 +74,9 @@ final class WatchStore: NSObject, ObservableObject {
         clipStarted = Date()
         clipReady = false
         clipSeconds = 0
+        transcript = ""
+        reply = ""
+        waitingForReply = false
         recording = true
     }
 
@@ -90,12 +117,25 @@ final class WatchStore: NSObject, ObservableObject {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let task = WatchGlanceSnapshot.Task(id: UUID().uuidString, title: trimmed, done: false)
-        pendingTasks.append(task)
+        pendingTasks.insert(task, at: 0)
         link.sendTask(title: trimmed)
     }
 
-    func toggleTask(_ id: String, in plan: String) {
-        link.sendTaskToggle(taskID: id, plan: plan)
+    /// Optimistic local toggle; the relay call below is the S4 seam (queued until
+    /// the phone side listens).
+    func toggleTask(_ id: String) {
+        if let i = pendingTasks.firstIndex(where: { $0.id == id }) {
+            pendingTasks[i].done.toggle()
+        } else if let i = glance.tasks.firstIndex(where: { $0.id == id }) {
+            glance.tasks[i].done.toggle()
+        }
+        link.sendTaskToggle(taskID: id)
+    }
+
+    /// Panel line: live placeholder while waiting, prompt before the first clip.
+    var transcriptLine: String {
+        if waitingForReply { return transcript.isEmpty ? "…" : transcript }
+        return transcript.isEmpty ? "Hold the mic and talk." : transcript
     }
 }
 
@@ -124,8 +164,8 @@ final class WatchLink: NSObject, WCSessionDelegate {
         session?.sendMessageData(data, replyHandler: nil, errorHandler: nil)
     }
 
-    func sendTaskToggle(taskID: String, plan: String) {
-        let msg = WatchRelayMessage(kind: .taskToggle, text: "\(plan)\u{1F}\(taskID)")
+    func sendTaskToggle(taskID: String) {
+        let msg = WatchRelayMessage(kind: .taskToggle, text: taskID)
         guard let data = try? JSONEncoder().encode(msg) else { return }
         session?.sendMessageData(data, replyHandler: nil, errorHandler: nil)
     }
