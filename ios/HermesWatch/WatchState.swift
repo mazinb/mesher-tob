@@ -37,6 +37,10 @@ final class WatchState {
                     .init(id: "S4", title: "Voice end to end", status: "todo"),
                 ]),
         ]
+        // Seeded so the full talk flow is visible before the S4 relay goes live.
+        transcript = "Hey Hermes, what's on today?"
+        reply = "3 open tasks, 1 plan running (watch UI). Next: dentist 14:30."
+        pendingReply = true
     }
 
     var transcriptLine: String {
