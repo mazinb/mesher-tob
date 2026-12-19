@@ -46,6 +46,17 @@ struct BotChatView: View {
                 .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
                 .onTapGesture { composerFocused = false }
+                // Big floating bot avatar + name pill, centred between < and …, drawn over the messages.
+                .overlay(alignment: .top) {
+                    ZStack(alignment: .top) {
+                        // Soft fade behind the floating avatar so text passing underneath doesn't look cluttered.
+                        ChatTopScrim()
+                        ChatFloatingBadge(bot: currentBot, activity: badgeActivity)
+                            .offset(y: 4 - navBarHeight)
+                    }
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                }
 
                 bottomStack(chat)
             } else {
@@ -70,28 +81,27 @@ struct BotChatView: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
-        .workspaceBar()
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                Button { showEditor = true } label: {
-                    HStack(spacing: 8) {
-                        BotAvatar(bot: currentBot, size: 28)
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(isSideChat ? (chat?.title ?? initialTitle ?? "New chat") : currentBot.displayName)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(Theme.textPrimary)
-                                .lineLimit(1)
-                            Text(subtitle)
-                                .font(.caption2)
-                                .foregroundStyle(Theme.textTertiary)
-                                .lineLimit(1)
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
+        // Transparent bar so messages can glide underneath the floating avatar.
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .background {
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { topInset = geo.safeAreaInsets.top }
+                    .onChange(of: geo.safeAreaInsets.top) { _, v in topInset = v }
             }
+        }
+        // The transcript ignores the top safe area, so its padding is measured from the screen top.
+        .environment(\.chatTopClearance, topInset + badgeClearance)
+        .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    if isSideChat {
+                        Section(chat?.title ?? initialTitle ?? "New chat") {
+                            if !subtitle.isEmpty { Text(subtitle) }
+                        }
+                    } else if !subtitle.isEmpty {
+                        Section(subtitle) { }
+                    }
                     Button { pulseRequest = HubRequest(.threads, bot:bot) } label: { Label("Follow-ups",systemImage:"rectangle.stack") }
                     Button { showRoutines = true } label: { Label("Routines", systemImage: "clock.arrow.circlepath") }
                     Button { showSideChats = true } label: { Label("Chats with \(currentBot.displayName)", systemImage: "bubble.left.and.bubble.right") }
@@ -133,6 +143,28 @@ struct BotChatView: View {
             voice.cancelListening()
             voice.stopSpeaking()
         }
+    }
+
+    @State private var topInset: CGFloat = 0
+
+    /// Inline navigation bar height (the bar itself is transparent here).
+    private var navBarHeight: CGFloat { 44 }
+
+    /// Space at the top of the transcript, measured from the top of the content area (just under
+    /// the bar), so the first message starts below the floating pill.
+    private var badgeClearance: CGFloat {
+        // Badge: 6pt below the bar's top, avatar 72 + 4 gap + ~30pt pill.
+        4 - navBarHeight + 72 + 4 + 34 + 16
+    }
+
+    private var badgeActivity: ChatBadgeActivity {
+        guard let chat, chat.isStreaming else { return .idle }
+        if let last = chat.messages.last, last.role == .assistant, last.isStreaming,
+           !last.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           chat.statusLine == nil {
+            return .typing
+        }
+        return .thinking
     }
 
     private var currentBot: Bot { store.bot(bot) }
@@ -234,6 +266,7 @@ private struct VoiceConversationBar: View {
 
 private struct BotEmptyState: View {
     let bot: Bot
+    @Environment(\.chatTopClearance) private var topClearance
     var isSideChat = false
     let onPick: (String) -> Void
 
@@ -252,7 +285,7 @@ private struct BotEmptyState: View {
     var body: some View {
         VStack(spacing: 18) {
             Spacer()
-            BotAvatar(bot: bot, size: 84)
+            Color.clear.frame(height: max(0, topClearance))
             VStack(spacing: 6) {
                 Text(isSideChat ? "New chat with \(bot.displayName)" : bot.displayName)
                     .font(.system(size: 26, weight: .semibold))
@@ -289,8 +322,92 @@ private struct BotEmptyState: View {
     }
 }
 
+/// Extra top padding so the transcript starts below the floating avatar badge.
+private struct ChatTopClearanceKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 0
+}
+
+extension EnvironmentValues {
+    var chatTopClearance: CGFloat {
+        get { self[ChatTopClearanceKey.self] }
+        set { self[ChatTopClearanceKey.self] = newValue }
+    }
+}
+
+enum ChatBadgeActivity: Equatable { case idle, thinking, typing }
+
+/// The bot's big avatar with a rounded name pill tucked under it. Idle shows the bot's name;
+/// while the bot works the pill switches to a softer grey "Thinking…" / "Typing…" with a gentle pulse.
+struct ChatFloatingBadge: View {
+    let bot: Bot
+    let activity: ChatBadgeActivity
+
+    private let avatarSize: CGFloat = 72
+
+    private var label: String {
+        switch activity {
+        case .idle: bot.displayName
+        case .thinking: "Thinking…"
+        case .typing: "Typing…"
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 4) {
+            BotAvatar(bot: bot, size: avatarSize)
+                .shadow(color: .black.opacity(0.10), radius: 8, y: 3)
+            // Hugs the label, at least as wide as the avatar, capped so it never crowds < and …;
+            // a long name scales down inside the cap instead of stretching the pill.
+            CapWidth(maxW: avatarSize * 2.6) {
+            TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: activity == .idle)) { ctx in
+                let t = ctx.date.timeIntervalSinceReferenceDate
+                let pulse = activity == .idle ? 1.0 : 0.62 + 0.38 * (0.5 + 0.5 * cos(t * 2.4))
+                Text(label)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(activity == .idle ? Theme.textPrimary : Theme.textSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+                    .contentTransition(.opacity)
+                    .opacity(pulse)
+                    .padding(.horizontal, 16)
+                    .frame(height: 34)
+                    // Keep the pill in proportion with the icon: at least as wide as the avatar,
+                    // and never so wide that it crowds the < and … buttons.
+                    .frame(minWidth: avatarSize + 8)
+                    .floatingSurface(Capsule())
+            }
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: activity)
+        .animation(.easeInOut(duration: 0.25), value: label)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(activity == .idle ? bot.displayName : "\(bot.displayName), \(label)")
+    }
+}
+
+/// Soft fade behind the floating avatar so text passing underneath doesn't look cluttered.
+private struct ChatTopScrim: View {
+    var body: some View {
+        GeometryReader { geo in
+            // From the very top of the screen down to just below the pill, then a short fade.
+            let top = geo.safeAreaInsets.top
+            let solid = top + 4 + 72 + 4 + 30 + 6
+            LinearGradient(stops: [
+                .init(color: Theme.background, location: 0),
+                .init(color: Theme.background.opacity(0.97), location: (solid - 10) / (solid + 34)),
+                .init(color: Theme.background.opacity(0.75), location: solid / (solid + 34)),
+                .init(color: Theme.background.opacity(0), location: 1),
+            ], startPoint: .top, endPoint: .bottom)
+            .frame(height: solid + 34)
+            .offset(y: -top)
+        }
+        .allowsHitTesting(false)
+    }
+}
+
 private struct MessageList: View {
     let chat: BotChat
+    @Environment(\.chatTopClearance) private var topClearance
     @State private var pinnedToBottom = true
     @State private var followTask: Task<Void, Never>?
 
@@ -326,13 +443,15 @@ private struct MessageList: View {
                     Color.clear.frame(height: 1).id("bottom")
                 }
                 .padding(.horizontal, 18)
-                .padding(.top, 8)
+                .padding(.top, 8 + topClearance)
                 .padding(.bottom, 16)
                 .frame(maxWidth: Theme.maxContentWidth)
                 .frame(maxWidth: .infinity)
             }
             .scrollDismissesKeyboard(.interactively)
             .defaultScrollAnchor(.bottom)
+            // Let messages slide up underneath the transparent bar and the floating avatar.
+            .ignoresSafeArea(.container, edges: .top)
             .onScrollGeometryChangeCompat { pinned in pinnedToBottom = pinned }
             // Anything that makes the last reply taller: text, tool steps, thinking, the typing dots.
             .onChange(of: followSignature) { _, _ in
@@ -380,5 +499,25 @@ extension View {
         } else {
             self
         }
+    }
+}
+
+/// Sizes its child to the child's ideal width, but never wider than maxW; the child is
+/// then proposed that width, so a single-line Text scales down (minimumScaleFactor) to fit.
+struct CapWidth: Layout {
+    var maxW: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let v = subviews.first else { return .zero }
+        let ideal = v.sizeThatFits(.unspecified)
+        let w = min(ideal.width, maxW)
+        let fitted = v.sizeThatFits(ProposedViewSize(width: w, height: nil))
+        return CGSize(width: w, height: fitted.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let v = subviews.first else { return }
+        v.place(at: CGPoint(x: bounds.midX, y: bounds.midY), anchor: .center,
+                proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
     }
 }
