@@ -20,6 +20,9 @@ targets:
     info:
       path: HermesWatch/Info.plist
       properties:
+        CFBundleDisplayName: Hermes
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
         WKApplication: true
         WKCompanionAppBundleIdentifier: com.example.hermes
         WKRunsIndependentlyOfCompanionApp: true
