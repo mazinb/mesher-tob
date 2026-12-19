@@ -530,6 +530,18 @@ def _file_transcript(mid, m, segments, state, meetings_path, st):
     st["segments"] = len(segments)
 
 
+def _active_live_row(code, platform, key, base, _send=None):
+    """The gateway's live bot row for this meeting, when one is up."""
+    status, doc = gateway("GET", "/bots/status?platform=%s" % platform,
+                          key, base, _send=_send)
+    if status != 200:
+        return None
+    row = running_row(doc, code)
+    if row is None or row_status(row) not in LIVE_STATUSES:
+        return None
+    return row
+
+
 def poll(dry_run=False, now_dt=None, _send=None, base=None, key=None,
          meetings_path=None, seen_path=None, log=True):
     """One scheduler + live pass. Returns (requested, transcripted, live_rows)."""
@@ -597,6 +609,24 @@ def poll(dry_run=False, now_dt=None, _send=None, base=None, key=None,
                 actions.append("bot-requested %s meet=%s bot=%s (%s)"
                                % (mid, code, bot_name, status))
             else:
+                if status == 409:
+                    # 409 = a bot is already up for this meeting (app toggle,
+                    # a previous engine life, or a parallel worker).  Adopt it
+                    # instead of retrying forever: the recording must not be
+                    # duplicated and must not be lost.
+                    row = _active_live_row(code, platform, key, base, _send=_send)
+                    if row is not None:
+                        st["requested"] = now()
+                        st["request"] = {"platform": platform,
+                                         "native_meeting_id": code,
+                                         "bot_name": str(row.get("data", {}).get(
+                                             "meet_respawn", {}).get(
+                                             "spawn", {}).get("bot_name")
+                                             or bot_name),
+                                         "status": status, "adopted": True}
+                        actions.append("bot-adopted %s meet=%s (%s)"
+                                       % (mid, code, row_status(row)))
+                        continue
                 detail = doc.get("detail") or doc or "transport"
                 actions.append("request-failed %s meet=%s http %s"
                                % (mid, code, status))
@@ -675,13 +705,17 @@ def _live_pass(mid, code, platform, key, base, st, seen, now_dt, _send=None):
     seen_count = int(st.get("live_count") or 0)
     new = segments[seen_count:]
     extra = []
-    if not new:
-        return 0, extra
-    st["live_count"] = len(segments)
-    st["last_live"] = now()
-    for seg in new[-MAX_LIVE_ACTIONS:]:
-        extra.append("live %s %s" % (mid, render_line(seg)))
-    # suggestion leg
+    if new:
+        st["live_count"] = len(segments)
+        st["last_live"] = now()
+        for seg in new[-MAX_LIVE_ACTIONS:]:
+            extra.append("live %s %s" % (mid, render_line(seg)))
+    elif int(st.get("suggested_at") or 0):
+        return 0, extra  # already suggested; nothing new to say
+    # suggestion leg: on new segments, or once as soon as the model is known
+    # even if the discovery landed on a quiet pass (the call must not end
+    # without its follow-up suggestion just because no word was spoken in
+    # that particular poll)
     url, llm_key, model = llm_config(seen)
     suggested_at = int(st.get("suggested_at") or 0)
     if model is None:

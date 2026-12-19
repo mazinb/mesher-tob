@@ -203,6 +203,53 @@ class RecorderTest(unittest.TestCase):
                       seen_path=self.seen_path, log=False)
         self.assertIn("requested", self.seen()["meetings"]["m1"])
 
+    def test_409_adopts_the_already_running_bot(self):
+        # 409 = a bot is already up for this meeting (app Record toggle, a
+        # previous engine life).  The engine must adopt it, not retry forever:
+        # no duplicate bot, and the live/finalize legs keep this meeting.
+        self.put_meeting()
+        self.arm()
+        running = {"running": [{"platform": "google_meet",
+                                "native_meeting_id": "abc-defg-hij",
+                                "status": "active",
+                                "data": {"meet_respawn": {"spawn": {
+                                    "bot_name": "Mazin's bot"}}}}]}
+        send = self.fake_send({"/bots/status": running}, {"/bots": 409})
+        recorder.poll(now_dt=NOW, _send=send, key="k",
+                      meetings_path=self.meetings_path,
+                      seen_path=self.seen_path, log=False)
+        st = self.seen()["meetings"]["m1"]
+        self.assertIn("requested", st)
+        self.assertTrue(st["request"].get("adopted"))
+        self.assertEqual(st["request"]["bot_name"], "Mazin's bot")
+        self.assertEqual(len([c for c in self.calls if c[0] == "POST"]), 1)
+        # idempotence: the next pass adopts nothing and POSTs nothing
+        recorder.poll(now_dt=NOW + timedelta(seconds=30), _send=send, key="k",
+                      meetings_path=self.meetings_path,
+                      seen_path=self.seen_path, log=False)
+        self.assertEqual(len([c for c in self.calls if c[0] == "POST"]), 1)
+
+    def test_suggestion_fires_once_model_known_even_on_a_quiet_pass(self):
+        # model discovery can land on a pass with no new segments; the live
+        # suggestion must still fire before the call ends (S5 lesson).
+        os.environ["VEXA_AGENT_LLM_MODEL"] = "test-model"
+        self.addCleanup(os.environ.pop, "VEXA_AGENT_LLM_MODEL", None)
+        doc = {"choices": [{"message": {"content": " Who owns the rollout? "}}]}
+        send = self._live([{"speaker": "a", "text": "t0", "start": 1},
+                           {"speaker": "b", "text": "t1", "start": 2}],
+                          llm_doc=doc)
+        seen = self.seen()
+        seen["meetings"]["m1"]["live_count"] = 2  # every segment already seen
+        recorder.save_seen(seen, self.seen_path)
+        recorder.poll(now_dt=NOW, _send=send, key="k",
+                      meetings_path=self.meetings_path,
+                      seen_path=self.seen_path, log=True)
+        rows = runlog.entries()
+        sugg = [a for r in rows for a in r["actions"] if a.startswith("suggestion m1")]
+        self.assertEqual(len(sugg), 1)
+        self.assertEqual(sugg[0], "suggestion m1: Who owns the rollout?")
+        self.assertEqual(self.seen()["meetings"]["m1"]["suggested_at"], 2)
+
     def test_poll_dry_run_sends_nothing_and_writes_nothing(self):
         self.put_meeting()
         self.arm()
