@@ -114,7 +114,7 @@ final class WatchLink: NSObject, WCSessionDelegate {
         WCSession.isSupported() ? WCSession.default : nil
     }
 
-    var phoneReachable: Bool { session?.reachable ?? false }
+    var phoneReachable: Bool { session?.isReachable ?? false }
 
     func sendTask(title: String) {
         let msg = WatchRelayMessage(kind: .taskCreate, text: title)
@@ -132,7 +132,7 @@ final class WatchLink: NSObject, WCSessionDelegate {
 
     func sendClip(_ url: URL) {
         guard let session, session.isReachable else { return }
-        session.sendFile(url, metadata: ["kind": WatchRelayKind.voiceClip.rawValue])
+        session.transferFile(url, metadata: ["kind": WatchRelayKind.voiceClip.rawValue])
     }
 
     // WCSessionDelegate
@@ -163,7 +163,7 @@ final class WatchLink: NSObject, WCSessionDelegate {
     }
 
     func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
-        try? FileManager.default.removeItem(at: fileTransfer.file.url) // clip relayed; drop local copy
+        try? FileManager.default.removeItem(at: fileTransfer.file.fileURL) // clip relayed; drop local copy
     }
 }
 

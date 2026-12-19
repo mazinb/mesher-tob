@@ -10,10 +10,18 @@ import Foundation
 enum WatchRelayKind: String, Codable {
     /// watch → phone: user voice captured on the watch, awaiting transcription + agent reply.
     case voiceClip
+    /// watch → phone: quick task capture from the watch UI.
+    case taskCreate
+    /// watch → phone: task/plan step toggle (text: "<planSlug>\u{1F}<taskID>").
+    case taskToggle
     /// phone → watch: final transcript plus the agent's reply for the live transcript view.
     case agentReply
     /// phone → watch: glance snapshot (today's tasks, pinned-plan checklist) via applicationContext.
     case glance
+    /// watch → phone: quick task capture, `text` is the title.
+    case taskCreate
+    /// watch → phone: toggle done; `text` is "<planSlug>\u{1F}<taskID>".
+    case taskToggle
 }
 
 /// Envelope for `sendMessage` / `sendMessageData` / application-context payloads.
@@ -21,6 +29,7 @@ struct WatchRelayMessage: Codable, Equatable {
     var id: UUID
     var kind: WatchRelayKind
     var text: String?
+    var transcript: String? = nil // agentReply: the box transcript the reply answers
     var createdAt: Date
 
     init(kind: WatchRelayKind, text: String? = nil) {
