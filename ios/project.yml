@@ -23,6 +23,7 @@ targets:
         WKApplication: true
         WKCompanionAppBundleIdentifier: com.example.hermes
         WKRunsIndependentlyOfCompanionApp: true
+        NSMicrophoneUsageDescription: Push-to-talk voice for Hermes; the clip relays to your phone for transcription.
         UILaunchScreen: {}
     settings:
       base:

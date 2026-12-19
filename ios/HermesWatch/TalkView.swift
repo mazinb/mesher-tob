@@ -1,18 +1,20 @@
 import SwiftUI
 
-/// Push-to-talk + live transcript + agent reply. Hold the mic to record (S4 captures
-/// real audio and relays it); the transcript panel becomes the reply panel when the
-/// agent answers, per docs/watch-companion-architecture.md §2.
+/// Push-to-talk + live transcript + agent reply. Hold the mic to record; S4 relays
+/// the clip to the phone and the reply arrives over the link — until then the
+/// release seeds the exchange locally so the full flow is visible in the UI,
+/// per docs/watch-companion-architecture.md §2.
 struct TalkView: View {
-    @Environment(WatchState.self) private var state
+    @EnvironmentObject var store: WatchStore
     @State private var held = false
+    @State private var seconds = 0
 
     var body: some View {
         ScrollView {
             VStack(spacing: 10) {
                 pttsButton
                 transcriptPanel
-                if state.pendingReply {
+                if store.waitingForReply {
                     HStack(spacing: 6) {
                         ProgressView()
                         Text("Hermes is on it")
@@ -27,11 +29,11 @@ struct TalkView: View {
     private var pttsButton: some View {
         // Push-to-talk: press-and-hold. `pressing:` drives record start/stop; the
         // completion closure stays empty (minimumDuration .infinity never fires it).
-        Image(systemName: state.isRecording ? "stop.circle.fill" : "mic.circle.fill")
+        Image(systemName: store.recording ? "stop.circle.fill" : "mic.circle.fill")
             .font(.system(size: 56))
-            .foregroundStyle(state.isRecording ? .orange : .green)
+            .foregroundStyle(store.recording ? .orange : .green)
             .background {
-                if state.isRecording {
+                if store.recording {
                     Circle()
                         .stroke(.orange, lineWidth: 2)
                         .scaleEffect(1.15)
@@ -43,42 +45,37 @@ struct TalkView: View {
                 guard pressing != held else { return }
                 held = pressing
                 if pressing {
-                    state.isRecording = true
-                    state.recordingSeconds = 0
-                    state.transcript = nil
-                    state.reply = nil
-                    state.pendingReply = false
-                } else if state.isRecording {
+                    seconds = 0
+                    store.startRecording()
+                } else if store.recording {
                     stopRecording()
                 }
             }, perform: {})
             .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
-                if state.isRecording { state.recordingSeconds += 1 }
+                if store.recording { seconds += 1 }
             }
     }
 
-    /// S4 sends the clip to the phone here; for now the release flips to the
-    /// pending state so the full flow is visible in the UI.
     private func stopRecording() {
-        state.isRecording = false
-        state.transcript = "Hey Hermes, what's on today?"
-        state.pendingReply = true
-        state.reply = "3 open tasks, 1 plan running (S3 watch UI). Next: dentist 14:30."
+        store.stopRecording()
+        // S4 replaces these seeds with the live relayed transcript + agent reply.
+        store.apply(reply: "3 open tasks, 1 plan running (S3 watch UI). Next: dentist 14:30.",
+                    transcript: "Hey Hermes, what's on today?")
     }
 
     private var transcriptPanel: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Label(state.recordingSeconds > 0 && state.isRecording
-                  ? "Recording \(state.recordingSeconds)s"
-                  : (state.pendingReply ? "You said" : "Push to talk"),
-                  systemImage: state.isRecording ? "waveform" : "text.bubble")
+            Label(store.recording
+                  ? "Recording \(seconds)s"
+                  : (store.reply.isEmpty ? "Push to talk" : "You said"),
+                  systemImage: store.recording ? "waveform" : "text.bubble")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
-            Text(state.transcriptLine)
+            Text(store.transcriptLine)
                 .font(.footnote)
-            if let reply = state.reply {
+            if !store.reply.isEmpty {
                 Divider()
-                Text(reply)
+                Text(store.reply)
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(.green)
             }
@@ -89,10 +86,10 @@ struct TalkView: View {
     }
 }
 
-/// Quick task capture: one field, one button; lands in today's list locally until
-/// S5 relays task creation through the phone.
+/// Quick task capture: one field, one button; queues on the watch (pendingTasks)
+/// until S4 relays task creation through the phone.
 struct QuickCaptureView: View {
-    @Environment(WatchState.self) private var state
+    @EnvironmentObject var store: WatchStore
     @State private var draft = ""
     @FocusState private var focused: Bool
 
@@ -101,9 +98,7 @@ struct QuickCaptureView: View {
             TextField("Remind me to…", text: $draft)
                 .focused($focused)
             Button {
-                let title = draft.trimmingCharacters(in: .whitespaces)
-                guard !title.isEmpty else { return }
-                state.tasks.insert(.init(id: UUID().uuidString, title: title, done: false), at: 0)
+                store.addTask(draft)
                 draft = ""
                 focused = false
             } label: {
@@ -115,22 +110,23 @@ struct QuickCaptureView: View {
 }
 
 /// Glance: today's tasks + pinned-plan checklist, the watch rendering of
-/// `WatchGlanceSnapshot` (stale-but-present by design).
+/// `WatchGlanceSnapshot` (stale-but-present by design). Quick captures lead the
+/// list so nothing captured on the watch is invisible before the relay lands.
 struct GlanceView: View {
-    @Environment(WatchState.self) private var state
+    @EnvironmentObject var store: WatchStore
+
+    private var today: [WatchGlanceSnapshot.Task] { store.pendingTasks + store.glance.tasks }
 
     var body: some View {
         List {
             Section("Today") {
-                if state.tasks.isEmpty {
+                if today.isEmpty {
                     Text("Nothing yet — capture one.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                ForEach(state.tasks) { task in
+                ForEach(today) { task in
                     Button {
-                        if let i = state.tasks.firstIndex(where: { $0.id == task.id }) {
-                            state.tasks[i].done.toggle()
-                        }
+                        store.toggleTask(task.id)
                     } label: {
                         HStack {
                             Image(systemName: task.done ? "checkmark.circle.fill" : "circle")
@@ -143,7 +139,7 @@ struct GlanceView: View {
                     .buttonStyle(.plain)
                 }
             }
-            ForEach(state.plans) { plan in
+            ForEach(store.glance.plans) { plan in
                 Section(plan.title) {
                     ForEach(plan.steps) { step in
                         HStack(spacing: 6) {

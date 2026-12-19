@@ -1,12 +1,13 @@
 import SwiftUI
 
-/// Watch root: page through Talk / Quick task / Glance. Injects the shared state;
-/// S4 mounts the WatchRelayCenter and swaps seeded state for live relay data.
+/// Watch root: page through Talk / Quick task / Glance. Single state model
+/// (`WatchStore`, seeded until S4): the WatchLink delegate writes the same store,
+/// swapping seeded rows for live relay data.
 ///
 /// `-screen <n>` launch argument pins the initial page — used by simulator
 /// verification shots and handy when debugging a single surface.
 struct RootView: View {
-    @State private var state = WatchState()
+    @StateObject private var store = WatchStore()
     @State private var page = RootView.initialPage
 
     static var initialPage: Int {
@@ -25,6 +26,6 @@ struct RootView: View {
             NavigationStack { GlanceView().navigationTitle("Today") }
                 .tag(2)
         }
-        .environment(state)
+        .environmentObject(store)
     }
 }

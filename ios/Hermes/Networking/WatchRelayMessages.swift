@@ -12,7 +12,7 @@ enum WatchRelayKind: String, Codable {
     case voiceClip
     /// watch → phone: quick task capture from the watch UI.
     case taskCreate
-    /// watch → phone: task/plan step toggle (text: "<planSlug>\u{1F}<taskID>").
+    /// watch → phone: glance task toggle (text: "<taskID>"; glance ids are globally unique).
     case taskToggle
     /// phone → watch: final transcript plus the agent's reply for the live transcript view.
     case agentReply
