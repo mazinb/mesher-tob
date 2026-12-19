@@ -24,13 +24,13 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         WKApplication: true
-        WKCompanionAppBundleIdentifier: com.example.hermes
+        WKCompanionAppBundleIdentifier: com.getzoro.localagent
         WKRunsIndependentlyOfCompanionApp: true
         NSMicrophoneUsageDescription: Push-to-talk voice for Hermes; the clip relays to your phone for transcription.
         UILaunchScreen: {}
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.example.hermes.watchkitapp
+        PRODUCT_BUNDLE_IDENTIFIER: com.getzoro.localagent.watchkitapp
         INFOPLIST_FILE: HermesWatch/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         MARKETING_VERSION: "1.0"
@@ -49,7 +49,7 @@ targets:
       path: Hermes/Info.plist
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.example.hermes
+        PRODUCT_BUNDLE_IDENTIFIER: com.getzoro.localagent
         INFOPLIST_FILE: Hermes/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
