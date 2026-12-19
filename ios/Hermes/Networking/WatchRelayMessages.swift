@@ -18,10 +18,6 @@ enum WatchRelayKind: String, Codable {
     case agentReply
     /// phone → watch: glance snapshot (today's tasks, pinned-plan checklist) via applicationContext.
     case glance
-    /// watch → phone: quick task capture, `text` is the title.
-    case taskCreate
-    /// watch → phone: toggle done; `text` is "<planSlug>\u{1F}<taskID>".
-    case taskToggle
 }
 
 /// Envelope for `sendMessage` / `sendMessageData` / application-context payloads.
