@@ -1,16 +1,56 @@
 import SwiftUI
 
-// MARK: - Unified Muse Feed & Contextual Idea Models
+// MARK: - Unified Ideas & Proactive Feed Models
 
 struct MuseFeedSnapshot: Codable {
     let generated: String?
+    let prefs: IdeasPrefs?
     let items: [MuseFeedItem]
+}
+
+struct IdeasPrefs: Codable, Equatable {
+    var focus: String = "both" // "both" | "work" | "personal"
+    var updateFrequency: String = "hourly" // "hourly" | "few_times_a_day" | "daily" | "weekly" | "never"
+    var showStarters: Bool = true
+    var showUpdates: Bool = true
+    var compactCards: Bool = false
+    var userPromptOverride: String = ""
+    var learnedPrompt: String = ""
+    var pagePrompt: String = "Prioritize actionable meetings, inbox items, and ready tools. Keep each card brief."
+    var lastProactiveRefreshAt: String = ""
+
+    enum CodingKeys: String, CodingKey {
+        case focus
+        case updateFrequency = "update_frequency"
+        case showStarters = "show_starters"
+        case showUpdates = "show_updates"
+        case compactCards = "compact_cards"
+        case userPromptOverride = "user_prompt_override"
+        case learnedPrompt = "learned_prompt"
+        case pagePrompt = "page_prompt"
+        case lastProactiveRefreshAt = "last_proactive_refresh_at"
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        focus = (try? c.decode(String.self, forKey: .focus)) ?? "both"
+        updateFrequency = (try? c.decode(String.self, forKey: .updateFrequency)) ?? "hourly"
+        showStarters = (try? c.decode(Bool.self, forKey: .showStarters)) ?? true
+        showUpdates = (try? c.decode(Bool.self, forKey: .showUpdates)) ?? true
+        compactCards = (try? c.decode(Bool.self, forKey: .compactCards)) ?? false
+        userPromptOverride = (try? c.decode(String.self, forKey: .userPromptOverride)) ?? ""
+        learnedPrompt = (try? c.decode(String.self, forKey: .learnedPrompt)) ?? ""
+        pagePrompt = (try? c.decode(String.self, forKey: .pagePrompt)) ?? "Prioritize actionable meetings, inbox items, and ready tools. Keep each card brief."
+        lastProactiveRefreshAt = (try? c.decode(String.self, forKey: .lastProactiveRefreshAt)) ?? ""
+    }
 }
 
 struct MuseIdeaQuestion: Identifiable, Codable, Equatable {
     let id: String
     let label: String
-    let kind: String // "choice" | "text"
+    let kind: String
     let options: [String]
     let placeholder: String
     let defaultValue: String
@@ -45,8 +85,8 @@ struct MuseIdeaAction: Identifiable, Codable, Equatable {
     let id: String
     let label: String
     let icon: String
-    let style: String // "primary" | "secondary"
-    let kind: String  // "connect_gmail" | "console_action" | "open_settings" | "chat"
+    let style: String
+    let kind: String
     let slug: String
     let prompt: String
 
@@ -102,6 +142,7 @@ struct MuseFeedItem: Identifiable, Codable, Equatable {
     let timestamp: String
     let kind: String
     let topic: String
+    let audience: String
     var hearted: Bool
     let discussPrompt: String
     let configured: Bool
@@ -115,7 +156,7 @@ struct MuseFeedItem: Identifiable, Codable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, icon, title, body, bullets, reason, timestamp, kind, topic, hearted
+        case id, icon, title, body, bullets, reason, timestamp, kind, topic, audience, hearted
         case configured, questions, actions
         case discussPrompt = "discuss_prompt"
         case statusLabel = "status_label"
@@ -123,7 +164,7 @@ struct MuseFeedItem: Identifiable, Codable, Equatable {
     }
 
     init(id: String, icon: String, title: String, body: String, bullets: [String] = [],
-         reason: String, timestamp: String, kind: String, topic: String,
+         reason: String, timestamp: String, kind: String, topic: String, audience: String = "both",
          hearted: Bool = false, discussPrompt: String,
          configured: Bool = false, statusLabel: String = "",
          stepsMarkdown: String = "", questions: [MuseIdeaQuestion] = [],
@@ -137,6 +178,7 @@ struct MuseFeedItem: Identifiable, Codable, Equatable {
         self.timestamp = timestamp
         self.kind = kind
         self.topic = topic
+        self.audience = audience
         self.hearted = hearted
         self.discussPrompt = discussPrompt
         self.configured = configured
@@ -149,7 +191,7 @@ struct MuseFeedItem: Identifiable, Codable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
-        icon = (try? c.decode(String.self, forKey: .icon)) ?? "✨"
+        icon = (try? c.decode(String.self, forKey: .icon)) ?? "💡"
         title = try c.decode(String.self, forKey: .title)
         body = (try? c.decode(String.self, forKey: .body)) ?? ""
         bullets = (try? c.decode([String].self, forKey: .bullets)) ?? []
@@ -157,6 +199,7 @@ struct MuseFeedItem: Identifiable, Codable, Equatable {
         timestamp = (try? c.decode(String.self, forKey: .timestamp)) ?? ""
         kind = (try? c.decode(String.self, forKey: .kind)) ?? "feed"
         topic = (try? c.decode(String.self, forKey: .topic)) ?? kind
+        audience = (try? c.decode(String.self, forKey: .audience)) ?? "both"
         hearted = (try? c.decode(Bool.self, forKey: .hearted)) ?? false
         discussPrompt = (try? c.decode(String.self, forKey: .discussPrompt)) ?? "Let's discuss \"\(title)\"."
         configured = (try? c.decode(Bool.self, forKey: .configured)) ?? false
@@ -184,9 +227,11 @@ struct MuseFeedbackDoc: Codable {
     static let empty = MuseFeedbackDoc(updated: "", events: [], hearted: [], deleted: [])
 }
 
-// MARK: - Shared Muse Self-Learning Feedback Store
+// MARK: - Console I/O & Self-Learning Feedback Store
 
 enum MuseConsoleIO {
+    static let defaultBotKey = "ideas.defaultBotID"
+
     static func basePath(for bot: Bot) -> String {
         let base = bot.path.isEmpty ? "~/.hermes" : bot.path
         return base + "/gmail-workflows-data/console"
@@ -202,6 +247,13 @@ enum MuseConsoleIO {
             return (m, b)
         }
         return nil
+    }
+
+    @MainActor static func resolvedBot(in store: AppStore, preferredID: String) -> Bot? {
+        if !preferredID.isEmpty, let match = store.allBots.first(where: { $0.id == preferredID }) {
+            return match
+        }
+        return primaryMachineAndBot(in: store)?.1 ?? store.allBots.first
     }
 
     static func loadFeedback(machine: Machine, bot: Bot) async -> MuseFeedbackDoc {
@@ -248,6 +300,26 @@ enum MuseConsoleIO {
         }
     }
 
+    static func loadPrefs(machine: Machine, bot: Bot) async -> IdeasPrefs? {
+        let path = basePath(for: bot) + "/ideas_prefs.json"
+        guard let f = try? await machine.readText(path: path, profile: bot.name),
+              !f.binary,
+              let data = f.text.data(using: .utf8),
+              let prefs = try? JSONDecoder().decode(IdeasPrefs.self, from: data) else {
+            return nil
+        }
+        return prefs
+    }
+
+    static func savePrefs(_ prefs: IdeasPrefs, machine: Machine, bot: Bot) async {
+        let path = basePath(for: bot) + "/ideas_prefs.json"
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(prefs), let text = String(data: data, encoding: .utf8) {
+            try? await machine.writeText(path: path, text: text, profile: bot.name)
+        }
+    }
+
     static func parseISO(_ raw: String) -> Date? {
         guard !raw.isEmpty else { return nil }
         let f1 = ISO8601DateFormatter()
@@ -276,222 +348,156 @@ enum MuseConsoleIO {
     }
 }
 
-// MARK: - Muse Top Header
-
-struct MuseTopBar: View {
-    @Environment(AppStore.self) private var store
-    let menu: () -> Void
-    var onSettings: (() -> Void)? = nil
-
-    private var primaryBot: Bot? {
-        MuseConsoleIO.primaryMachineAndBot(in: store)?.1
-    }
-
-    private var liveStatus: String? {
-        guard let chat = store.chat else { return nil }
-        if let line = chat.statusLine, !line.isEmpty { return line }
-        if chat.isStreaming { return "Working…" }
-        return nil
-    }
-
-    var body: some View {
-        ZStack(alignment: .top) {
-            HStack {
-                Button(action: menu) {
-                    Image(systemName: "line.3.horizontal")
-                        .font(.system(size: 17, weight: .medium))
-                        .foregroundStyle(Theme.textPrimary)
-                        .frame(width: 42, height: 42)
-                        .floatingSurface(Circle())
-                }
-                .accessibilityLabel("Open menu")
-
-                Spacer()
-
-                if let onSettings {
-                    Button(action: onSettings) {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.system(size: 17, weight: .medium))
-                            .foregroundStyle(Theme.textPrimary)
-                            .frame(width: 42, height: 42)
-                            .floatingSurface(Circle())
-                    }
-                    .accessibilityLabel("Settings")
-                } else {
-                    Color.clear.frame(width: 42, height: 42)
-                }
-            }
-            .padding(.horizontal, 16)
-
-            VStack(spacing: 4) {
-                if let bot = primaryBot {
-                    BotAvatar(bot: bot, size: 52)
-                } else {
-                    Circle()
-                        .fill(Theme.surfaceRaised)
-                        .frame(width: 52, height: 52)
-                        .overlay {
-                            Image(systemName: "sparkles")
-                                .font(.title3)
-                                .foregroundStyle(Theme.textSecondary)
-                        }
-                }
-                VStack(spacing: 2) {
-                    Text(primaryBot?.displayName ?? "Hermes")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Theme.textPrimary)
-                    if let status = liveStatus {
-                        Text(status)
-                            .font(.caption)
-                            .foregroundStyle(Theme.textSecondary)
-                            .lineLimit(1)
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 5)
-                .floatingSurface(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            }
-        }
-        .padding(.top, 6)
-        .padding(.bottom, 8)
-    }
-}
-
-// MARK: - Unified Feed View (Proactive Feed + Contextual Ideas in ONE tab)
+// MARK: - Unified Ideas View (Matching Bots & Chats Chrome)
 
 struct FeedView: View {
     @Environment(AppStore.self) private var store
     @Binding var showSettings: Bool
     let menu: () -> Void
     let selectTab: (RootView.Tab) -> Void
+    let capabilities: () -> Void
 
+    @AppStorage(MuseConsoleIO.defaultBotKey) private var rememberedBotID = ""
+    @State private var query = ""
     @State private var items: [MuseFeedItem] = []
+    @State private var prefs = IdeasPrefs()
     @State private var expandedInfoIDs: Set<String> = []
     @State private var selectedIdea: MuseFeedItem?
+    @State private var showPrefs = false
     @State private var loading = false
     @State private var hasLoadedOnce = false
 
     private static let introFallbackItems: [MuseFeedItem] = [
         MuseFeedItem(
-            id: "intro:feed-ready",
-            icon: "🖼️",
-            title: "Your feed isn't quite ready yet",
-            body: "You'll start to see proactive posts and interactive ideas here as Hermes learns from your inbox, meetings, and workspace.",
-            reason: "This is where I'll explain why I created each post for you. Tap (i) on any post to see the reasoning behind it.",
+            id: "intro:ready",
+            icon: "💡",
+            title: "Your Ideas stream is getting ready",
+            body: "Proactive updates from your inbox and meetings will mix in here alongside ready-to-run starter ideas.",
+            reason: "Every card has a (i) button so you can see why it appeared — or delete it to teach Hermes what to show less of.",
             timestamp: ISO8601DateFormatter().string(from: Date()),
             kind: "intro",
             topic: "intro",
-            discussPrompt: "What are you currently monitoring behind the scenes for my Feed?"
-        ),
-        MuseFeedItem(
-            id: "setup:gmail",
-            icon: "✉️",
-            title: "Connect your main Gmail",
-            body: "Connect your main Gmail account so Hermes can watch for statements, receipts, and invites behind the scenes.",
-            reason: "Suggested setup so your Feed can surface real inbox updates automatically.",
-            timestamp: ISO8601DateFormatter().string(from: Date()),
-            kind: "idea",
-            topic: "setup",
-            discussPrompt: "Help me connect my main Gmail account.",
-            configured: false,
-            statusLabel: "0/3 steps",
-            stepsMarkdown: "- [ ] Connect main Gmail via OAuth\n- [ ] Enable background inbox watchers\n- [ ] Surface priority mail in Feed",
-            questions: [
-                MuseIdeaQuestion(id: "watch_focus", label: "What should I watch first?", kind: "choice",
-                                 options: ["Statements & bills", "Receipts & orders", "Meeting invites", "All of these"],
-                                 defaultValue: "All of these"),
-            ],
-            actions: [
-                MuseIdeaAction(id: "gmail-oauth", label: "Connect Gmail in Safari", icon: "safari",
-                               style: "primary", kind: "connect_gmail"),
-                MuseIdeaAction(id: "gmail-configure", label: "Configure inbox rules", icon: "sparkles",
-                               style: "secondary", kind: "chat",
-                               prompt: "Configure my background Gmail watchers for my Feed:"),
-            ]
+            discussPrompt: "What are you currently monitoring behind the scenes for my Ideas page?"
         ),
     ]
 
-    private var displayedItems: [MuseFeedItem] {
-        items.isEmpty && hasLoadedOnce ? Self.introFallbackItems : items
+    private var filteredItems: [MuseFeedItem] {
+        let source = (items.isEmpty && hasLoadedOnce) ? Self.introFallbackItems : items
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return source.filter { item in
+            if item.kind == "idea" && !prefs.showStarters { return false }
+            if item.kind != "idea" && item.kind != "intro" && !prefs.showUpdates { return false }
+            let aud = item.audience.lowercased()
+            let focus = prefs.focus.lowercased()
+            if focus != "both" && aud != "both" && aud != focus { return false }
+            if !term.isEmpty {
+                let hay = (item.title + " " + item.body + " " + item.topic).lowercased()
+                if !hay.contains(term) { return false }
+            }
+            return true
+        }
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            MuseTopBar(menu: menu, onSettings: { showSettings = true })
-
-            List {
-                Section {
-                    Text("Feed")
-                        .font(.title.bold())
-                        .foregroundStyle(Theme.textPrimary)
-                        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
-                }
-
-                ForEach(displayedItems) { item in
-                    FeedPostRow(
-                        item: item,
-                        isInfoExpanded: expandedInfoIDs.contains(item.id),
-                        onOpenIdea: item.isInteractiveIdea ? { selectedIdea = item } : nil,
-                        onToggleHeart: { toggleHeart(item) },
-                        onDiscuss: { discuss(item) },
-                        onToggleInfo: {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                if expandedInfoIDs.contains(item.id) {
-                                    expandedInfoIDs.remove(item.id)
-                                } else {
-                                    expandedInfoIDs.insert(item.id)
-                                }
+        List {
+            ForEach(filteredItems) { item in
+                FeedPostRow(
+                    item: item,
+                    compact: prefs.compactCards,
+                    isInfoExpanded: expandedInfoIDs.contains(item.id),
+                    onOpenIdea: item.isInteractiveIdea ? { selectedIdea = item } : nil,
+                    onToggleHeart: { toggleHeart(item) },
+                    onDiscuss: { discuss(item) },
+                    onDelete: { deleteItem(item) },
+                    onToggleInfo: {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            if expandedInfoIDs.contains(item.id) {
+                                expandedInfoIDs.remove(item.id)
+                            } else {
+                                expandedInfoIDs.insert(item.id)
                             }
                         }
-                    )
-                    .listRowInsets(EdgeInsets(top: 14, leading: 16, bottom: 14, trailing: 16))
-                    .listRowBackground(Color.clear)
-                    .contextMenu {
-                        if item.isInteractiveIdea {
-                            Button {
-                                selectedIdea = item
-                            } label: {
-                                Label(item.actions.first?.label ?? "Open details", systemImage: "sparkles")
-                            }
-                        }
-                        Button(role: .destructive) {
-                            deleteItem(item)
+                    }
+                )
+                .listRowInsets(EdgeInsets(top: prefs.compactCards ? 10 : 14, leading: 16, bottom: prefs.compactCards ? 10 : 14, trailing: 16))
+                .listRowBackground(Color.clear)
+                .contextMenu {
+                    if item.isInteractiveIdea {
+                        Button {
+                            selectedIdea = item
                         } label: {
-                            Label("Delete", systemImage: "trash")
+                            Label(item.actions.first?.label ?? "Open details", systemImage: "sparkles")
                         }
                     }
-                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                        Button(role: .destructive) {
-                            deleteItem(item)
-                        } label: {
-                            Label("Delete", systemImage: "trash")
-                        }
+                    Button(role: .destructive) {
+                        deleteItem(item)
+                    } label: {
+                        Label("Delete", systemImage: "trash")
                     }
                 }
-            }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .refreshable { await load() }
-            .overlay {
-                if loading && !hasLoadedOnce {
-                    ProgressView().tint(Theme.textSecondary)
+                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                    Button(role: .destructive) {
+                        deleteItem(item)
+                    } label: {
+                        Label("Delete", systemImage: "trash")
+                    }
                 }
             }
         }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
         .background(Theme.background.ignoresSafeArea())
+        .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            HomeTabs(selected: .feed, selectTab: selectTab)
-                .frame(maxWidth: 320)
-                .padding(.horizontal, 24)
-                .padding(.vertical, 10)
-                .frame(maxWidth: .infinity)
+            HomeDock(query: $query, selected: .feed, placeholder: "Search ideas", selectTab: selectTab, capabilities: capabilities)
         }
-        .toolbar(.hidden, for: .navigationBar)
+        .refreshable { await load() }
+        .overlay {
+            if loading && !hasLoadedOnce {
+                ProgressView().tint(Theme.textSecondary)
+            }
+        }
+        .navigationTitle("Ideas")
+        .navigationBarTitleDisplayMode(.large)
+        .workspaceBar()
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                MenuToggle(action: menu)
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    showPrefs = true
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .foregroundStyle(Theme.textPrimary)
+                }
+                .accessibilityLabel("Ideas preferences")
+            }
+        }
+        .sheet(isPresented: $showPrefs) {
+            IdeasPreferencesSheet(prefs: $prefs, rememberedBotID: $rememberedBotID) { updated in
+                prefs = updated
+                if let (machine, bot) = MuseConsoleIO.primaryMachineAndBot(in: store) {
+                    Task {
+                        await MuseConsoleIO.savePrefs(updated, machine: machine, bot: bot)
+                    }
+                }
+            }
+        }
         .sheet(item: $selectedIdea) { idea in
             IdeaDetailSheet(
                 idea: idea,
+                rememberedBotID: $rememberedBotID,
+                onActionSignal: {
+                    if let (machine, bot) = MuseConsoleIO.primaryMachineAndBot(in: store) {
+                        Task {
+                            await MuseConsoleIO.recordFeedback(
+                                machine: machine, bot: bot,
+                                itemID: idea.id, kind: idea.kind, topic: idea.topic, action: "action"
+                            )
+                        }
+                    }
+                },
                 onDismissIdea: {
                     selectedIdea = nil
                     deleteItem(idea)
@@ -521,6 +527,7 @@ struct FeedView: View {
            let data = try? Data(contentsOf: URL(fileURLWithPath: localPath)),
            let snap = try? JSONDecoder().decode(MuseFeedSnapshot.self, from: data) {
             items = snap.items
+            if let p = snap.prefs { prefs = p }
             if UserDefaults.standard.bool(forKey: "ExpandFirstInfo"), let first = snap.items.first {
                 expandedInfoIDs.insert(first.id)
             }
@@ -534,8 +541,14 @@ struct FeedView: View {
         #endif
 
         guard let (machine, bot) = MuseConsoleIO.primaryMachineAndBot(in: store) else { return }
+        if rememberedBotID.isEmpty {
+            rememberedBotID = bot.id
+        }
         let path = MuseConsoleIO.basePath(for: bot) + "/feed.json"
         let fb = await MuseConsoleIO.loadFeedback(machine: machine, bot: bot)
+        if let remotePrefs = await MuseConsoleIO.loadPrefs(machine: machine, bot: bot) {
+            prefs = remotePrefs
+        }
         let deleted = Set(fb.deleted)
         let hearted = Set(fb.hearted)
 
@@ -544,6 +557,9 @@ struct FeedView: View {
               let data = f.text.data(using: .utf8),
               let snap = try? JSONDecoder().decode(MuseFeedSnapshot.self, from: data) else {
             return
+        }
+        if let p = snap.prefs, prefs.pagePrompt.isEmpty {
+            prefs = p
         }
         items = snap.items
             .filter { !deleted.contains($0.id) }
@@ -595,36 +611,39 @@ struct FeedView: View {
                 )
             }
         }
-        guard let (_, bot) = MuseConsoleIO.primaryMachineAndBot(in: store) else {
+        guard let targetBot = MuseConsoleIO.resolvedBot(in: store, preferredID: rememberedBotID) else {
             showSettings = true
             return
         }
+        rememberedBotID = targetBot.id
         NotificationCenter.default.post(
             name: .openHermesPrompt,
             object: nil,
-            userInfo: ["bot": bot, "prompt": item.discussPrompt, "autoSend": false]
+            userInfo: ["bot": targetBot, "prompt": item.discussPrompt, "autoSend": false]
         )
     }
 }
 
-// MARK: - Unified Feed Post Row (Muse Format + Inline Contextual Action)
+// MARK: - Unified Card Row (Muse Format + Delete inside (i))
 
 private struct FeedPostRow: View {
     let item: MuseFeedItem
+    let compact: Bool
     let isInfoExpanded: Bool
     let onOpenIdea: (() -> Void)?
     let onToggleHeart: () -> Void
     let onDiscuss: () -> Void
+    let onDelete: () -> Void
     let onToggleInfo: () -> Void
 
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
             Text(item.icon)
-                .font(.system(size: 32))
-                .frame(width: 40, alignment: .top)
+                .font(.system(size: compact ? 26 : 32))
+                .frame(width: compact ? 34 : 40, alignment: .top)
                 .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: compact ? 5 : 8) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(item.title)
                         .font(.headline)
@@ -648,10 +667,11 @@ private struct FeedPostRow: View {
                     Text(item.body)
                         .font(.subheadline)
                         .foregroundStyle(Theme.textPrimary.opacity(0.9))
+                        .lineLimit(compact ? 2 : nil)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                if !item.bullets.isEmpty {
+                if !compact && !item.bullets.isEmpty {
                     VStack(alignment: .leading, spacing: 5) {
                         ForEach(item.bullets, id: \.self) { bullet in
                             HStack(alignment: .top, spacing: 8) {
@@ -689,9 +709,9 @@ private struct FeedPostRow: View {
                 }
 
                 if isInfoExpanded {
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 8) {
                         Divider()
-                            .padding(.vertical, 4)
+                            .padding(.vertical, 2)
                         Text("Why I created this post")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(Theme.textSecondary)
@@ -699,13 +719,25 @@ private struct FeedPostRow: View {
                             .font(.subheadline)
                             .foregroundStyle(Theme.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
-                        let fullDate = MuseConsoleIO.fullDateLabel(for: item.timestamp)
-                        if !fullDate.isEmpty {
-                            Text(fullDate)
-                                .font(.footnote)
-                                .foregroundStyle(Theme.textTertiary)
-                                .padding(.top, 2)
+                        HStack {
+                            let fullDate = MuseConsoleIO.fullDateLabel(for: item.timestamp)
+                            if !fullDate.isEmpty {
+                                Text(fullDate)
+                                    .font(.footnote)
+                                    .foregroundStyle(Theme.textTertiary)
+                            }
+                            Spacer()
+                            Button(role: .destructive, action: onDelete) {
+                                Label("Delete", systemImage: "trash")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(Color.red)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(Color.red.opacity(0.12), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
                         }
+                        .padding(.top, 2)
                     }
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }
@@ -753,7 +785,128 @@ private struct FeedPostRow: View {
     }
 }
 
-// MARK: - Interactive Idea Detail Sheet (Steps Markdown, Questions, Contextual Actions)
+// MARK: - Ideas Preferences Sheet (Focus, Frequency, Default Bot, Concise Prompt)
+
+private struct IdeasPreferencesSheet: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    @Binding var prefs: IdeasPrefs
+    @Binding var rememberedBotID: String
+    let onSave: (IdeasPrefs) -> Void
+
+    @State private var draft: IdeasPrefs
+    @State private var promptDraft: String
+
+    private static let frequencies: [(id: String, label: String)] = [
+        ("hourly", "Hourly"),
+        ("few_times_a_day", "Few times a day"),
+        ("daily", "Daily"),
+        ("weekly", "Weekly"),
+        ("never", "Never"),
+    ]
+
+    init(prefs: Binding<IdeasPrefs>, rememberedBotID: Binding<String>, onSave: @escaping (IdeasPrefs) -> Void) {
+        _prefs = prefs
+        _rememberedBotID = rememberedBotID
+        self.onSave = onSave
+        _draft = State(initialValue: prefs.wrappedValue)
+        _promptDraft = State(initialValue: prefs.wrappedValue.pagePrompt)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Focus") {
+                    Picker("Focus", selection: $draft.focus) {
+                        Text("Both").tag("both")
+                        Text("Work").tag("work")
+                        Text("Personal").tag("personal")
+                    }
+                    .pickerStyle(.segmented)
+                    .listRowBackground(Color.clear)
+                }
+
+                Section("Updates") {
+                    Picker("Update frequency", selection: $draft.updateFrequency) {
+                        ForEach(Self.frequencies, id: \.id) { f in
+                            Text(f.label).tag(f.id)
+                        }
+                    }
+
+                    if !store.allBots.isEmpty {
+                        Picker("Default bot", selection: $rememberedBotID) {
+                            ForEach(store.allBots) { bot in
+                                Text(bot.displayName).tag(bot.id)
+                            }
+                        }
+                    }
+                }
+
+                Section("Display") {
+                    Toggle("Show starter ideas", isOn: $draft.showStarters)
+                        .tint(Theme.success)
+                    Toggle("Show live updates", isOn: $draft.showUpdates)
+                        .tint(Theme.success)
+                    Toggle("Compact cards", isOn: $draft.compactCards)
+                        .tint(Theme.success)
+                }
+
+                Section {
+                    TextEditor(text: $promptDraft)
+                        .font(.subheadline)
+                        .frame(minHeight: 72)
+                        .onChange(of: promptDraft) { _, val in
+                            if val.count > 240 {
+                                promptDraft = String(val.prefix(240))
+                            }
+                        }
+                    HStack {
+                        Text("\(promptDraft.count)/240")
+                            .font(.caption)
+                            .foregroundStyle(Theme.textTertiary)
+                        Spacer()
+                        Button("Reset to auto-learned") {
+                            draft.userPromptOverride = ""
+                            promptDraft = draft.learnedPrompt.isEmpty
+                                ? "Prioritize actionable meetings, inbox items, and ready tools. Keep each card brief."
+                                : draft.learnedPrompt
+                        }
+                        .font(.caption)
+                    }
+                } header: {
+                    Text("Page prompt")
+                } footer: {
+                    Text("Hermes updates this concisely as you heart, discuss, or delete cards.")
+                }
+            }
+            .navigationTitle("Ideas settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Save") {
+                        let trimmed = promptDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if trimmed != draft.learnedPrompt && !trimmed.isEmpty {
+                            draft.userPromptOverride = trimmed
+                            draft.pagePrompt = trimmed
+                        } else if trimmed.isEmpty {
+                            draft.userPromptOverride = ""
+                            draft.pagePrompt = draft.learnedPrompt
+                        }
+                        onSave(draft)
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Interactive Idea Detail Sheet (Bot Picker, Steps Markdown, Questions, Actions)
 
 private struct IdeaDetailSheet: View {
     @Environment(AppStore.self) private var store
@@ -761,28 +914,40 @@ private struct IdeaDetailSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let idea: MuseFeedItem
+    @Binding var rememberedBotID: String
+    let onActionSignal: () -> Void
     let onDismissIdea: () -> Void
     let onOpenSettings: () -> Void
     let onRefresh: () -> Void
 
     @State private var steps: [MuseIdeaStep]
     @State private var answers: [String: String]
+    @State private var selectedBotID: String
     @State private var busyActionID: String?
     @State private var statusMessage: String?
     @State private var errorMessage: String?
 
-    init(idea: MuseFeedItem, onDismissIdea: @escaping () -> Void,
+    init(idea: MuseFeedItem, rememberedBotID: Binding<String>,
+         onActionSignal: @escaping () -> Void,
+         onDismissIdea: @escaping () -> Void,
          onOpenSettings: @escaping () -> Void, onRefresh: @escaping () -> Void) {
         self.idea = idea
+        _rememberedBotID = rememberedBotID
+        self.onActionSignal = onActionSignal
         self.onDismissIdea = onDismissIdea
         self.onOpenSettings = onOpenSettings
         self.onRefresh = onRefresh
         _steps = State(initialValue: MuseIdeaStep.parse(idea.stepsMarkdown))
+        _selectedBotID = State(initialValue: rememberedBotID.wrappedValue)
         var initialAnswers: [String: String] = [:]
         for q in idea.questions {
             initialAnswers[q.id] = q.defaultValue
         }
         _answers = State(initialValue: initialAnswers)
+    }
+
+    private var activeBot: Bot? {
+        MuseConsoleIO.resolvedBot(in: store, preferredID: selectedBotID)
     }
 
     var body: some View {
@@ -813,6 +978,28 @@ private struct IdeaDetailSheet: View {
                                 .font(.subheadline)
                                 .foregroundStyle(Theme.textSecondary)
                         }
+                    }
+
+                    // Remembered Bot Picker
+                    if !store.allBots.isEmpty {
+                        HStack {
+                            Label("Run with", systemImage: "person.circle")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(Theme.textSecondary)
+                            Spacer()
+                            Picker("Bot", selection: $selectedBotID) {
+                                ForEach(store.allBots) { bot in
+                                    Text(bot.displayName).tag(bot.id)
+                                }
+                            }
+                            .pickerStyle(.menu)
+                            .onChange(of: selectedBotID) { _, newID in
+                                if !newID.isEmpty { rememberedBotID = newID }
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
 
                     if !steps.isEmpty {
@@ -949,6 +1136,11 @@ private struct IdeaDetailSheet: View {
                     Button("Done") { dismiss() }
                 }
             }
+            .onAppear {
+                if selectedBotID.isEmpty, let b = activeBot {
+                    selectedBotID = b.id
+                }
+            }
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
@@ -1002,6 +1194,10 @@ private struct IdeaDetailSheet: View {
     private func runAction(_ action: MuseIdeaAction) {
         errorMessage = nil
         statusMessage = nil
+        if let b = activeBot {
+            rememberedBotID = b.id
+        }
+        onActionSignal()
 
         switch action.kind {
         case "open_settings":
@@ -1085,10 +1281,11 @@ private struct IdeaDetailSheet: View {
     }
 
     private func sendStructuredChat(_ action: MuseIdeaAction) {
-        guard let (_, bot) = MuseConsoleIO.primaryMachineAndBot(in: store) else {
+        guard let bot = activeBot else {
             onOpenSettings()
             return
         }
+        rememberedBotID = bot.id
         var lines: [String] = [action.prompt.isEmpty ? idea.discussPrompt : action.prompt]
         for q in idea.questions {
             let val = (answers[q.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

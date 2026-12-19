@@ -334,5 +334,55 @@ class MuseFeedIdeasTest(unittest.TestCase):
         self.assertEqual(by_id["setup:vexa"]["actions"][0]["label"], "Create a new meeting")
 
 
+
+    def test_ten_editable_starter_ideas_and_focus_filter(self):
+        starters = feed.load_starter_ideas(data_dir=self.tmp.name)
+        self.assertEqual(len(starters), 10)
+        self.assertTrue(os.path.exists(feed.starter_ideas_path(self.tmp.name)))
+        # Editing starter_ideas.json immediately updates build_ideas_snapshot
+        with open(feed.starter_ideas_path(self.tmp.name)) as f:
+            doc = json.load(f)
+        doc["ideas"][0]["title"] = "Custom Space Title"
+        with open(feed.starter_ideas_path(self.tmp.name), "w") as f:
+            json.dump(doc, f)
+        ideas_both = feed.build_ideas_snapshot(console_dir=self.cdir, state_dir=self.sdir)
+        self.assertEqual(ideas_both["ideas"][0]["title"], "Custom Space Title")
+        # Focus filter (work vs personal)
+        with open(feed.ideas_prefs_path(self.cdir), "w") as f:
+            json.dump({"focus": "work"}, f)
+        ideas_work = feed.build_ideas_snapshot(console_dir=self.cdir, state_dir=self.sdir)
+        work_ids = [i["id"] for i in ideas_work["ideas"]]
+        self.assertIn("setup:vexa", work_ids)
+        self.assertIn("starter:a2a", work_ids)
+        self.assertNotIn("setup:vault-pdf", work_ids)
+
+
+
+    def test_learning_loop_prompt_concise_and_frequency_gating(self):
+        fb_file = feed.feedback_path(self.cdir)
+        for i in range(25):
+            feed.record_feedback(f"m:{i}", "discuss", kind="meeting", topic="meetings", path=fb_file)
+            feed.record_feedback(f"a:{i}", "action", kind="idea", topic="finance", path=fb_file)
+            feed.record_feedback(f"d:{i}", "delete", kind="mail", topic="shopping", path=fb_file)
+        fb = feed.load_feedback(fb_file)
+        scores = feed.topic_affinities(fb)
+        self.assertGreater(scores["finance"], scores["meetings"])
+        self.assertLess(scores["shopping"], 0)
+        prefs = feed.load_ideas_prefs(feed.ideas_prefs_path(self.cdir))
+        prompt = feed.synthesize_ideas_prompt(prefs, fb)
+        self.assertLessEqual(len(prompt), feed.MAX_PROMPT_CHARS)
+        self.assertIn("finance", prompt)
+        self.assertIn("shopping", prompt)
+        # Frequency gating
+        from datetime import datetime, timezone, timedelta
+        t0 = datetime(2026, 12, 19, 10, 0, tzinfo=timezone.utc)
+        p_daily = {"update_frequency": "daily", "last_proactive_refresh_at": t0.isoformat()}
+        self.assertFalse(feed.should_run_proactive_refresh(p_daily, now=t0 + timedelta(hours=2)))
+        self.assertTrue(feed.should_run_proactive_refresh(p_daily, now=t0 + timedelta(hours=25)))
+        p_never = {"update_frequency": "never", "last_proactive_refresh_at": t0.isoformat()}
+        self.assertFalse(feed.should_run_proactive_refresh(p_never, now=t0 + timedelta(days=30)))
+        self.assertTrue(feed.should_run_proactive_refresh(p_never, now=t0, force=True))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -48,14 +48,26 @@ import feed
 import storage
 import vault_store
 
-CONSOLE_DIR = paths.CONSOLE_DIR
-SNAPSHOT_FILE = os.path.join(CONSOLE_DIR, "flows.json")
-MAILBOXES_FILE = os.path.join(CONSOLE_DIR, "mailboxes.json")
-TRACES_DIR = os.path.join(CONSOLE_DIR, "traces")
-STORAGE_FILE = os.path.join(CONSOLE_DIR, "storage.json")
-REQUESTS_DIR = os.path.join(CONSOLE_DIR, "requests")
-DONE_DIR = os.path.join(REQUESTS_DIR, "done")
-CHANGES_DIR = os.path.join(CONSOLE_DIR, "changes")
+_INIT_CONSOLE_DIR = paths.CONSOLE_DIR
+CONSOLE_DIR = _INIT_CONSOLE_DIR
+_INIT_SNAPSHOT_FILE = os.path.join(_INIT_CONSOLE_DIR, "flows.json")
+SNAPSHOT_FILE = _INIT_SNAPSHOT_FILE
+_INIT_MAILBOXES_FILE = os.path.join(_INIT_CONSOLE_DIR, "mailboxes.json")
+MAILBOXES_FILE = _INIT_MAILBOXES_FILE
+_INIT_TRACES_DIR = os.path.join(_INIT_CONSOLE_DIR, "traces")
+TRACES_DIR = _INIT_TRACES_DIR
+_INIT_STORAGE_FILE = os.path.join(_INIT_CONSOLE_DIR, "storage.json")
+STORAGE_FILE = _INIT_STORAGE_FILE
+_INIT_REQUESTS_DIR = os.path.join(_INIT_CONSOLE_DIR, "requests")
+REQUESTS_DIR = _INIT_REQUESTS_DIR
+_INIT_DONE_DIR = os.path.join(_INIT_REQUESTS_DIR, "done")
+DONE_DIR = _INIT_DONE_DIR
+_INIT_CHANGES_DIR = os.path.join(_INIT_CONSOLE_DIR, "changes")
+CHANGES_DIR = _INIT_CHANGES_DIR
+
+
+def _cpath(current, init_val, *parts):
+    return current if current != init_val else paths.under("console", *parts)
 
 
 def _atomic_write(path, doc):
@@ -215,7 +227,7 @@ def mailboxes_snapshot(accounts_path=None, runs_path=None, flows_path=None,
                 "last_error": "referenced by flow %s, no snapshot entry" % fl["id"],
             }
     doc = {"generated": runlog.now(), "mailboxes": list(boxes.values())}
-    _atomic_write(out_path or MAILBOXES_FILE, doc)
+    _atomic_write(out_path or _cpath(MAILBOXES_FILE, _INIT_MAILBOXES_FILE, "mailboxes.json"), doc)
     return doc
 
 
@@ -314,7 +326,7 @@ def traces(runs_path=None, flows_path=None, out_dir=None):
             if fid is not None:
                 runs_by_flow[fid].append(tr)
     out = {}
-    out_dir = out_dir or TRACES_DIR
+    out_dir = out_dir or _cpath(TRACES_DIR, _INIT_TRACES_DIR, "traces")
     os.makedirs(out_dir, exist_ok=True)
     for fid, runs in runs_by_flow.items():
         def _order(t):
@@ -390,7 +402,7 @@ def snapshot(flows_path=None, engine_state_path=None, pending_path=None,
         # changes via the 'pdf-password-set' request below.
         "pdf_passwords": _vault_redacted(),
     }
-    _atomic_write(out_path or SNAPSHOT_FILE, doc)
+    _atomic_write(out_path or _cpath(SNAPSHOT_FILE, _INIT_SNAPSHOT_FILE, "flows.json"), doc)
     try:
         mailboxes_snapshot(flows_path=flows_path)
     except Exception as e:  # never let the mailbox side-car break flows
@@ -408,7 +420,7 @@ def snapshot(flows_path=None, engine_state_path=None, pending_path=None,
         except Exception:
             pass
     # best effort: the storage breakdown must never break the flows snapshot
-    console_dir = os.path.dirname(out_path or SNAPSHOT_FILE)
+    console_dir = os.path.dirname(out_path or _cpath(SNAPSHOT_FILE, _INIT_SNAPSHOT_FILE, "flows.json"))
     try:
         storage.snapshot(out_path=os.path.join(console_dir, "storage.json"))
     except OSError:
@@ -522,11 +534,11 @@ def apply_request(req, flows_path=None, pending_path=None):
         text = str(req.get("text") or "").strip()
         if not text:
             return False, "describe: empty text"
-        os.makedirs(CHANGES_DIR, exist_ok=True)
+        changes_dir = _cpath(CHANGES_DIR, _INIT_CHANGES_DIR, "changes"); os.makedirs(changes_dir, exist_ok=True)
         name = runlog.now().replace(":", "").replace("-", "") \
             .replace("+", "")[:15]
         req["status"] = "proposed"
-        _atomic_write(os.path.join(CHANGES_DIR, "%s.json" % name),
+        _atomic_write(os.path.join(changes_dir, "%s.json" % name),
                       {"requested": runlog.now(), "text": text,
                        "status": "proposed"})
         return True, "change proposal stored: %s" % text[:80]
@@ -691,7 +703,7 @@ def apply(dry_run=False, flows_path=None, pending_path=None,
     Returns one {request, ok, detail} record per file; each processed file
     moves to requests/done/ (crash-safe: the move is the last act).
     """
-    req_dir = requests_dir or REQUESTS_DIR
+    req_dir = requests_dir or _cpath(REQUESTS_DIR, _INIT_REQUESTS_DIR, "requests")
     out = []
     try:
         names = sorted(n for n in os.listdir(req_dir) if n.endswith(".json"))
@@ -731,8 +743,8 @@ def apply(dry_run=False, flows_path=None, pending_path=None,
                 runlog.log("console", [],
                            ["%s: %s" % (req.get("action"), detail)],
                            "console request applied", detail={"request": name})
-            os.makedirs(DONE_DIR, exist_ok=True)
-            os.replace(path, os.path.join(DONE_DIR, name))
+            done_dir = _cpath(DONE_DIR, _INIT_DONE_DIR, "requests", "done"); os.makedirs(done_dir, exist_ok=True)
+            os.replace(path, os.path.join(done_dir, name))
     if not dry_run:
         snapshot(flows_path=flows_path, pending_path=pending_path)
     return out

@@ -26,7 +26,7 @@ import paths
 MAX_FEED = 5
 HARD_MAX = 6          # absolute ceiling, whatever asks for more
 STUB_IMPORTANCE = 0.5
-MAX_CONSOLE_FEED = 12
+MAX_CONSOLE_FEED = 20
 
 _SHADOW_MARKERS = ("mazinbot26", "bot26", "v2-probe", "wf v2 gmail-only probe")
 
@@ -242,7 +242,7 @@ def save_feedback(doc, path=None):
 def record_feedback(item_id, action, kind="", topic="", path=None, ts=None):
     """Persist one heart/unheart/delete feedback event to feed_feedback.json."""
     act = str(action or "").strip().lower()
-    if act not in ("heart", "unheart", "delete", "discuss"):
+    if act not in ("heart", "unheart", "delete", "discuss", "action"):
         raise ValueError("unsupported feedback action: %r" % action)
     iid = str(item_id or "").strip()
     if not iid:
@@ -293,11 +293,13 @@ def topic_affinities(feedback):
         if act == "heart":
             scores[topic] = scores.get(topic, 0.0) + 1.0
         elif act == "discuss":
-            scores[topic] = scores.get(topic, 0.0) + 0.5
+            scores[topic] = scores.get(topic, 0.0) + 1.2
+        elif act == "action":
+            scores[topic] = scores.get(topic, 0.0) + 1.5
         elif act == "unheart":
             scores[topic] = scores.get(topic, 0.0) - 0.5
         elif act == "delete":
-            scores[topic] = scores.get(topic, 0.0) - 1.5
+            scores[topic] = scores.get(topic, 0.0) - 1.8
     return scores
 
 
@@ -543,6 +545,7 @@ def build_feed_snapshot(console_dir=None, state_dir=None, feedback_file=None,
             "steps_md": str(idea.get("steps_md") or ""),
             "questions": idea.get("questions") or [],
             "actions": idea.get("actions") or [],
+            "audience": str(idea.get("audience") or "both"),
         }
 
     # Filter deleted + apply self-learning topic affinities
@@ -560,14 +563,120 @@ def build_feed_snapshot(console_dir=None, state_dir=None, feedback_file=None,
         enriched["importance"] = round(adj_imp, 4)
         result.append(enriched)
 
+    prefs = load_ideas_prefs(ideas_prefs_path(cdir))
+    if not prefs["show_starters"]:
+        result = [x for x in result if x.get("kind") != "idea"]
+    if not prefs["show_updates"]:
+        result = [x for x in result if x.get("kind") == "idea"]
+    result = [x for x in result if _audience_matches(x.get("audience", "both"), prefs["focus"])]
     result.sort(key=lambda x: (-x["importance"], str(x.get("timestamp") or ""), x["id"]))
     return {
         "generated": ts_now,
+        "prefs": prefs,
         "items": result[:MAX_CONSOLE_FEED],
     }
 
 
-# ---- Muse-style Ideas snapshot builder (tools + proactive workflows) -------
+# ---- Editable starter ideas + Ideas preferences ----------------------------
+
+DEFAULT_PAGE_PROMPT = (
+    "Prioritize actionable meetings, inbox items, and tools I can run now. "
+    "Keep each card brief."
+)
+
+
+def starter_ideas_path(data_dir=None):
+    if data_dir:
+        return os.path.join(data_dir, "starter_ideas.json")
+    return paths.under("starter_ideas.json")
+
+
+def ideas_prefs_path(console_dir=None):
+    if console_dir:
+        return os.path.join(console_dir, "ideas_prefs.json")
+    return paths.under("console", "ideas_prefs.json")
+
+
+UPDATE_FREQUENCY_SECONDS = {
+    "hourly": 3600,
+    "few_times_a_day": 6 * 3600,
+    "daily": 24 * 3600,
+    "weekly": 7 * 24 * 3600,
+    "never": None,
+}
+MAX_PROMPT_CHARS = 240
+
+
+def load_ideas_prefs(path=None):
+    raw = _read_json(path or ideas_prefs_path(), {})
+    focus = str(raw.get("focus") or "both").lower()
+    if focus not in ("both", "work", "personal"):
+        focus = "both"
+    freq = str(raw.get("update_frequency") or "hourly").lower()
+    if freq not in UPDATE_FREQUENCY_SECONDS:
+        freq = "hourly"
+    override = str(raw.get("user_prompt_override") or "").strip()
+    learned = str(raw.get("learned_prompt") or "").strip()
+    page_prompt = override or learned or str(raw.get("page_prompt") or DEFAULT_PAGE_PROMPT).strip()
+    return {
+        "focus": focus,
+        "update_frequency": freq,
+        "show_starters": bool(raw.get("show_starters", True)),
+        "show_updates": bool(raw.get("show_updates", True)),
+        "compact_cards": bool(raw.get("compact_cards", False)),
+        "user_prompt_override": override,
+        "learned_prompt": learned,
+        "page_prompt": page_prompt[:MAX_PROMPT_CHARS],
+        "last_proactive_refresh_at": str(raw.get("last_proactive_refresh_at") or ""),
+    }
+
+
+def synthesize_ideas_prompt(prefs, feedback):
+    '''Deterministically synthesize a concise (<=240 char) Ideas curation prompt.'''
+    focus = str((prefs or {}).get("focus") or "both").lower()
+    scores = topic_affinities(feedback)
+    liked = [t for t, v in sorted(scores.items(), key=lambda kv: (-kv[1], kv[0])) if v >= 0.8][:3]
+    avoided = [t for t, v in sorted(scores.items(), key=lambda kv: (kv[1], kv[0])) if v <= -1.0][:2]
+    if focus == "work":
+        base = "Focus on work meetings, projects, and actionable tools."
+    elif focus == "personal":
+        base = "Focus on personal statements, bills, and home automations."
+    else:
+        base = "Prioritize actionable meetings, inbox items, and ready tools."
+    parts = [base]
+    if liked:
+        parts.append("Prioritize: " + ", ".join(liked) + ".")
+    if avoided:
+        parts.append("De-emphasize: " + ", ".join(avoided) + ".")
+    parts.append("Keep each card brief.")
+    prompt = " ".join(parts)
+    if len(prompt) > MAX_PROMPT_CHARS:
+        prompt = prompt[: MAX_PROMPT_CHARS - 1].rstrip() + "…"
+    return prompt
+
+
+def should_run_proactive_refresh(prefs, now=None, force=False):
+    '''Check whether proactive refresh is due according to update_frequency.'''
+    if force:
+        return True
+    freq = str((prefs or {}).get("update_frequency") or "hourly").lower()
+    interval = UPDATE_FREQUENCY_SECONDS.get(freq, 3600)
+    if interval is None:  # never
+        return False
+    last_raw = str((prefs or {}).get("last_proactive_refresh_at") or "").strip()
+    if not last_raw:
+        return True
+    try:
+        last_dt = datetime.fromisoformat(last_raw.replace("Z", "+00:00"))
+        now_dt = now if isinstance(now, datetime) else datetime.now(timezone.utc)
+        if last_dt.tzinfo is None:
+            last_dt = last_dt.replace(tzinfo=timezone.utc)
+        if now_dt.tzinfo is None:
+            now_dt = now_dt.replace(tzinfo=timezone.utc)
+        return (now_dt - last_dt).total_seconds() >= interval
+    except ValueError:
+        return True
+
 
 def _steps_md(steps):
     return "\n".join("- [%s] %s" % ("x" if done else " ", label) for done, label in steps)
@@ -583,16 +692,211 @@ def _step_status_label(steps, configured=False):
     return "%d/%d steps" % (done, total)
 
 
+def default_starter_ideas():
+    '''10 easily-editable starter ideas demonstrating what Hermes can do.'''
+    return [
+        {
+            "id": "starter:space",
+            "icon": "🗂️",
+            "title": "Create a Space",
+            "description": "Set up a dedicated workspace for a project or topic with its own pinned notes, files, and daily pulse.",
+            "category": "starter",
+            "audience": "both",
+            "status_label": "Starter",
+            "steps_md": "- [ ] Pick a topic or project name\n- [ ] Choose an icon and focus\n- [ ] Pin first notes or sources",
+            "questions": [
+                {"id": "space_name", "label": "What is this Space for?", "kind": "text", "placeholder": "e.g. Q1 Product Launch, Family Travel", "default": ""},
+                {"id": "space_focus", "label": "Work or personal?", "kind": "choice", "options": ["Work", "Personal"], "default": "Work"},
+            ],
+            "actions": [
+                {"id": "space-create", "label": "Create Space", "icon": "plus.square.fill", "style": "primary", "kind": "chat", "prompt": "Create a new Space for me with these details:"},
+            ],
+            "prompt": "Help me create a new Space for a project or topic.",
+        },
+        {
+            "id": "starter:bot",
+            "icon": "🤖",
+            "title": "Make a new Bot",
+            "description": "Spin up a focused assistant with its own persona, schedule, and tools tailored to one area of your life.",
+            "category": "starter",
+            "audience": "both",
+            "status_label": "Starter",
+            "steps_md": "- [ ] Define the bot role & tone\n- [ ] Pick tools and schedule\n- [ ] Run a quick first test",
+            "questions": [
+                {"id": "bot_role", "label": "What should this bot handle?", "kind": "text", "placeholder": "e.g. Research Scout, Travel Planner", "default": ""},
+                {"id": "bot_cadence", "label": "How proactive should it be?", "kind": "choice", "options": ["On demand", "Daily digest", "Event-driven"], "default": "On demand"},
+            ],
+            "actions": [
+                {"id": "bot-create", "label": "Design new Bot", "icon": "person.badge.plus", "style": "primary", "kind": "chat", "prompt": "Help me create a new focused Hermes Bot with these specs:"},
+            ],
+            "prompt": "Help me create a new focused Bot.",
+        },
+        {
+            "id": "starter:web-artifact",
+            "icon": "🌐",
+            "title": "Create a web artifact",
+            "description": "Generate an interactive web page, calculator, or mini dashboard right inside chat that you can preview and share.",
+            "category": "starter",
+            "audience": "work",
+            "status_label": "Starter",
+            "steps_md": "- [ ] Describe what you want to visualize or build\n- [ ] Generate interactive HTML artifact\n- [ ] Preview and iterate live",
+            "questions": [
+                {"id": "artifact_kind", "label": "What kind of web artifact?", "kind": "choice", "options": ["Interactive dashboard", "Calculator / tool", "One-page brief", "Prototype UI"], "default": "Interactive dashboard"},
+                {"id": "artifact_topic", "label": "Topic or data", "kind": "text", "placeholder": "e.g. Portfolio allocation, Sprint tracker", "default": ""},
+            ],
+            "actions": [
+                {"id": "artifact-build", "label": "Build web artifact", "icon": "globe", "style": "primary", "kind": "chat", "prompt": "Build an interactive web artifact for me:"},
+            ],
+            "prompt": "Create an interactive web artifact in chat.",
+        },
+        {
+            "id": "starter:scheduled-task",
+            "icon": "⏰",
+            "title": "Create a scheduled task",
+            "description": "Set up a recurring morning briefing, price watch, or background check that reports back only when something changes.",
+            "category": "starter",
+            "audience": "both",
+            "status_label": "Starter",
+            "steps_md": "- [ ] Choose what to monitor or summarize\n- [ ] Pick schedule cadence\n- [ ] Confirm delivery to Ideas",
+            "questions": [
+                {"id": "task_what", "label": "What should run on schedule?", "kind": "text", "placeholder": "e.g. Weekday 8 AM calendar & weather brief", "default": ""},
+                {"id": "task_cadence", "label": "Schedule", "kind": "choice", "options": ["Every morning", "Weekdays", "Weekly", "Hourly"], "default": "Every morning"},
+            ],
+            "actions": [
+                {"id": "task-schedule", "label": "Create scheduled task", "icon": "clock.badge.checkmark", "style": "primary", "kind": "chat", "prompt": "Set up a recurring scheduled task for me:"},
+            ],
+            "prompt": "Set up a recurring scheduled task or routine.",
+        },
+        {
+            "id": "starter:a2a",
+            "icon": "🔗",
+            "title": "Set up A2A messaging",
+            "description": "Connect and test agent-to-agent messaging so Hermes can delegate work or exchange updates with another agent.",
+            "category": "starter",
+            "audience": "work",
+            "status_label": "Starter",
+            "steps_md": "- [ ] Pick the target agent or endpoint\n- [ ] Send a live A2A handshake ping\n- [ ] Define what tasks to delegate",
+            "questions": [
+                {"id": "a2a_target", "label": "Target agent or endpoint", "kind": "text", "placeholder": "e.g. Finance Advisor, Model Scout, or URL", "default": ""},
+                {"id": "a2a_mode", "label": "Goal", "kind": "choice", "options": ["Run handshake test", "Set up recurring handoff", "Inspect connected agents"], "default": "Run handshake test"},
+            ],
+            "actions": [
+                {"id": "a2a-test", "label": "Test A2A messaging", "icon": "arrow.left.arrow.right", "style": "primary", "kind": "chat", "prompt": "Help me set up and test A2A messaging with another agent:"},
+            ],
+            "prompt": "Set up and test A2A messaging with another agent.",
+        },
+        {
+            "id": "setup:vexa",
+            "icon": "🎙️",
+            "title": "Vexa meetings & workflows",
+            "description": "Record Google Meet calls, capture live transcripts, and build workflows like auto-join and automatic summaries.",
+            "category": "meetings",
+            "audience": "work",
+            "status_label": "0/3 steps",
+            "steps_md": "- [ ] Connect Vexa meeting gateway\n- [ ] Record a test Google Meet call\n- [ ] Auto-post recaps & action items to Ideas",
+            "questions": [],
+            "actions": [],
+            "prompt": "Set up Vexa meeting recorder and workflows.",
+        },
+        {
+            "id": "setup:gmail",
+            "icon": "✉️",
+            "title": "Connect your main Gmail",
+            "description": "Connect your main Gmail account so Hermes can watch for statements, receipts, and invites behind the scenes.",
+            "category": "setup",
+            "audience": "both",
+            "status_label": "0/3 steps",
+            "steps_md": "- [ ] Connect main Gmail via OAuth\n- [ ] Enable background inbox watchers\n- [ ] Surface priority mail in Ideas",
+            "questions": [],
+            "actions": [],
+            "prompt": "Connect my main Gmail account.",
+        },
+        {
+            "id": "setup:vault-pdf",
+            "icon": "🔐",
+            "title": "PDF Vault passwords",
+            "description": "Save passwords for encrypted bank or mutual fund PDFs in your local Vault so statements unlock automatically.",
+            "category": "setup",
+            "audience": "personal",
+            "status_label": "1/3 steps",
+            "steps_md": "- [x] Encrypted local Vault ready\n- [ ] Save your first PDF statement password\n- [ ] Auto-unlock incoming encrypted statements",
+            "questions": [],
+            "actions": [],
+            "prompt": "Manage my encrypted PDF passwords in Vault.",
+        },
+        {
+            "id": "setup:storage-cleanup",
+            "icon": "🧹",
+            "title": "Summarize & clean up storage",
+            "description": "Review older meeting transcripts and workflow artifacts, summarize them, and free space safely.",
+            "category": "maintenance",
+            "audience": "both",
+            "status_label": "1/3 steps",
+            "steps_md": "- [x] Workspace storage scanned\n- [ ] Summarize older transcripts\n- [ ] Archive stale logs to free space",
+            "questions": [
+                {"id": "cleanup_mode", "label": "How aggressive should cleanup be?", "kind": "choice", "options": ["Preview only (safe)", "Summarize & keep originals", "Summarize & archive"], "default": "Preview only (safe)"},
+            ],
+            "actions": [
+                {"id": "queue-cleanup", "label": "Queue background cleanup", "icon": "bolt.fill", "style": "primary", "kind": "console_action", "slug": "summarize-transcripts", "prompt": ""},
+                {"id": "review-storage", "label": "Review with Hermes", "icon": "bubble.left", "style": "secondary", "kind": "chat", "prompt": "Review my workspace storage and old transcripts:"},
+            ],
+            "prompt": "Review my workspace storage and old transcripts.",
+        },
+        {
+            "id": "starter:recurring-statement",
+            "icon": "🏦",
+            "title": "Track a recurring email or statement",
+            "description": "Set up an automated inbox rule for bank statements, mutual fund folios, or monthly electricity bills.",
+            "category": "inbox",
+            "audience": "personal",
+            "status_label": "Starter",
+            "steps_md": "- [ ] Pick the sender or subject pattern\n- [ ] Choose whether to unlock & save PDFs\n- [ ] Post monthly summaries to Ideas",
+            "questions": [
+                {"id": "sender_hint", "label": "Which sender or bill?", "kind": "text", "placeholder": "e.g. SBI Mutual Fund, MEA electricity, UOB", "default": ""},
+                {"id": "delivery", "label": "When it arrives", "kind": "choice", "options": ["Summary in Ideas", "Unlock PDF + save + Ideas", "Notify immediately"], "default": "Unlock PDF + save + Ideas"},
+            ],
+            "actions": [
+                {"id": "recurring-create", "label": "Create inbox rule", "icon": "sparkles", "style": "primary", "kind": "chat", "prompt": "Create a background workflow to track this recurring email or statement:"},
+            ],
+            "prompt": "Set up a recurring email or statement watcher.",
+        },
+    ]
+
+
+def load_starter_ideas(data_dir=None, seed_if_missing=True):
+    '''Read starter_ideas.json; auto-seed the 10 defaults on first run.'''
+    path = starter_ideas_path(data_dir)
+    raw = _read_json(path, {})
+    items = raw.get("ideas") if isinstance(raw.get("ideas"), list) else None
+    if items is not None:
+        return [dict(i) for i in items if isinstance(i, dict) and i.get("id")]
+    defaults = default_starter_ideas()
+    if seed_if_missing:
+        try:
+            _atomic_write(path, {"version": 1, "ideas": defaults})
+        except OSError:
+            pass
+    return [dict(i) for i in defaults]
+
+
+def _audience_matches(item_audience, focus):
+    f = str(focus or "both").lower()
+    a = str(item_audience or "both").lower()
+    return f == "both" or a == "both" or a == f
+
+
 def build_ideas_snapshot(console_dir=None, state_dir=None, feedback_file=None,
                          now=None):
-    '''Build console/ideas.json: structured tool setups, checklists, questions & actions.
+    '''Build console/ideas.json from starter_ideas.json + live contextual state.
 
     Shadow bot mail (bot26 / agent mailbox) is never suggested or required.
     '''
     cdir = console_dir or paths.under("console")
     sdir = state_dir or paths.under("state")
+    data_dir = os.path.dirname(cdir) if os.path.basename(cdir) == "console" else paths.data_dir()
     fb = load_feedback(feedback_file or feedback_path(cdir))
     deleted = set(fb["deleted"])
+    prefs = load_ideas_prefs(ideas_prefs_path(cdir))
     ts_now = _now_iso(now)
 
     mailboxes_snap = _read_json(os.path.join(cdir, "mailboxes.json"), {})
@@ -621,366 +925,182 @@ def build_ideas_snapshot(console_dir=None, state_dir=None, feedback_file=None,
     storage_snap = _read_json(os.path.join(cdir, "storage.json"), {})
     storage_scanned = bool(storage_snap.get("entries"))
 
+    starters = load_starter_ideas(data_dir=data_dir)
     ideas = []
+    for item in starters:
+        iid = str(item.get("id") or "")
+        out = dict(item)
+        out.setdefault("audience", "both")
+        out.setdefault("configured", False)
+        # Apply live contextual overlays for Vexa, Gmail, Vault, Storage
+        if iid == "setup:vexa":
+            if vexa_active:
+                vexa_steps = [
+                    (True, "Vexa meeting gateway connected"),
+                    (True, "Live transcript verified (%d segments)" % vexa_segs),
+                    (False, "Create or join your next meeting"),
+                ]
+                out.update({
+                    "title": "Create a new meeting",
+                    "description": "Vexa is connected and ready. Start a meeting with live transcription, or build auto-join & summary workflows.",
+                    "configured": True,
+                    "status_label": "Active",
+                    "steps_md": _steps_md(vexa_steps),
+                    "questions": [
+                        {"id": "meeting_link", "label": "Meeting title or Google Meet link", "kind": "text", "placeholder": "e.g. Product sync or meet.google.com/...", "default": ""},
+                        {"id": "recap_format", "label": "Workflow & recap style", "kind": "choice", "options": ["Action items + summary", "Auto-join + 3-bullet recap", "Explain Vexa capabilities"], "default": "Action items + summary"},
+                    ],
+                    "actions": [
+                        {"id": "vexa-create-meeting", "label": "Create a new meeting", "icon": "video.badge.plus", "style": "primary", "kind": "chat", "prompt": "Create a new meeting with Vexa recording enabled and post a recap to Ideas:"},
+                        {"id": "vexa-workflows", "label": "Build Vexa workflows & recap" if not latest_meeting else "Demo recap from latest call", "icon": "play.fill", "style": "secondary", "kind": "chat", "prompt": ("Demo a recap using my latest Vexa recording (%s) and explain what auto-join / summary workflows we can build." % latest_meeting) if latest_meeting else "Explain Vexa capabilities and help me build auto-join and summary workflows."},
+                    ],
+                })
+            else:
+                vexa_steps = [
+                    (False, "Connect Vexa meeting gateway"),
+                    (False, "Record a test Google Meet call"),
+                    (False, "Auto-post recaps & action items to Ideas"),
+                ]
+                out.update({
+                    "title": "Set up Vexa meeting recorder",
+                    "configured": False,
+                    "status_label": _step_status_label(vexa_steps, False),
+                    "steps_md": _steps_md(vexa_steps),
+                    "questions": [
+                        {"id": "join_mode", "label": "How should Vexa join calls?", "kind": "choice", "options": ["Ask me first", "Auto-join calendar links", "Manual link only"], "default": "Ask me first"},
+                    ],
+                    "actions": [
+                        {"id": "vexa-setup", "label": "Set up Vexa recorder", "icon": "sparkles", "style": "primary", "kind": "chat", "prompt": "Set up the Vexa meeting recorder behind the scenes and explain its auto-join & summary workflows:"},
+                    ],
+                })
+        elif iid == "setup:gmail":
+            gmail_steps = [
+                (gmail_ok, "Connect main Gmail via OAuth"),
+                (bool(flows_snap.get("flows")), "Enable background inbox watchers"),
+                (gmail_ok, "Surface priority mail in Ideas"),
+            ]
+            if gmail_ok:
+                out.update({
+                    "title": "Scan inbox & add a watcher",
+                    "description": "Your main Gmail is connected. Pick a topic to watch behind the scenes and surface in Ideas.",
+                    "configured": True,
+                    "status_label": "Active",
+                    "steps_md": _steps_md(gmail_steps),
+                    "questions": [{"id": "watch_focus", "label": "What should I watch next?", "kind": "choice", "options": ["Statements & bills", "Receipts & orders", "Meeting invites", "Custom sender"], "default": "Statements & bills"}],
+                    "actions": [{"id": "gmail-scan", "label": "Scan inbox & create watcher", "icon": "magnifyingglass", "style": "primary", "kind": "chat", "prompt": "Scan my connected main Gmail and create a background watcher for Ideas:"}],
+                })
+            else:
+                out.update({
+                    "title": "Refresh your Gmail connection" if gmail_stale else "Connect your main Gmail",
+                    "configured": False,
+                    "status_label": _step_status_label(gmail_steps, False),
+                    "steps_md": _steps_md(gmail_steps),
+                    "questions": [{"id": "watch_focus", "label": "What should I watch first?", "kind": "choice", "options": ["Statements & bills", "Receipts & orders", "Meeting invites", "All of these"], "default": "All of these"}],
+                    "actions": [
+                        {"id": "gmail-oauth", "label": "Reconnect Gmail in Safari" if gmail_stale else "Connect Gmail in Safari", "icon": "safari", "style": "primary", "kind": "connect_gmail", "prompt": ""},
+                        {"id": "gmail-configure", "label": "Configure inbox rules", "icon": "sparkles", "style": "secondary", "kind": "chat", "prompt": "Configure my background Gmail watchers for Ideas:"},
+                    ],
+                })
+        elif iid == "setup:vault-pdf":
+            vault_steps = [
+                (True, "Encrypted local Vault ready"),
+                (has_vault_pws, "%d PDF password%s saved in Vault" % (len(pdf_pws), "" if len(pdf_pws) == 1 else "s") if has_vault_pws else "Save your first PDF statement password"),
+                (has_vault_pws, "Auto-unlock incoming encrypted statements"),
+            ]
+            out.update({
+                "title": "Add a PDF statement password" if has_vault_pws else "Set up PDF Vault passwords",
+                "description": ("Vault is active with %d saved password%s. Add another bank or fund statement so encrypted PDFs unlock automatically." % (len(pdf_pws), "" if len(pdf_pws) == 1 else "s")) if has_vault_pws else out["description"],
+                "configured": has_vault_pws,
+                "status_label": "Active" if has_vault_pws else _step_status_label(vault_steps, False),
+                "steps_md": _steps_md(vault_steps),
+                "questions": [{"id": "statement_sender", "label": "Which bank or statement?", "kind": "text", "placeholder": "e.g. SBI Mutual Fund, UOB, SCB", "default": ""}],
+                "actions": [
+                    {"id": "vault-add", "label": "Add PDF password" if has_vault_pws else "Set up PDF Vault", "icon": "key.fill", "style": "primary", "kind": "chat", "prompt": "Help me save an encrypted PDF statement password in Vault:"},
+                    {"id": "vault-unlock" if has_vault_pws else "vault-list", "label": "Unlock pending statement" if has_vault_pws else "See how Vault works", "icon": "lock.open.fill" if has_vault_pws else "list.bullet", "style": "secondary", "kind": "chat", "prompt": "Check if any pending encrypted PDF statements can be unlocked with my saved Vault passwords." if has_vault_pws else "Explain how local PDF Vault passwords work (without revealing passwords)."},
+                ],
+            })
+        elif iid == "setup:storage-cleanup":
+            cleanup_steps = [(storage_scanned, "Workspace storage scanned"), (False, "Summarize older transcripts"), (False, "Archive stale logs to free space")]
+            out["status_label"] = _step_status_label(cleanup_steps, False)
+            out["steps_md"] = _steps_md(cleanup_steps)
+        ideas.append(out)
 
-    # 1. Vexa Meeting Recorder (contextual: if active -> Create a new meeting)
-    if vexa_active:
-        vexa_steps = [
-            (True, "Vexa meeting gateway connected"),
-            (True, "Live transcript verified (%d segments)" % vexa_segs),
-            (False, "Create or join your next meeting"),
-        ]
-        ideas.append({
-            "id": "setup:vexa",
-            "icon": "🎙️",
-            "title": "Create a new meeting",
-            "description": "Vexa is connected and ready. Start or schedule a meeting with live transcription and automatic Feed recaps.",
-            "category": "meetings",
-            "configured": True,
-            "status_label": "Active",
-            "steps_md": _steps_md(vexa_steps),
-            "questions": [
-                {
-                    "id": "meeting_link",
-                    "label": "Meeting title or Google Meet link",
-                    "kind": "text",
-                    "placeholder": "e.g. Product sync or meet.google.com/...",
-                    "default": "",
-                },
-                {
-                    "id": "recap_format",
-                    "label": "Feed recap style",
-                    "kind": "choice",
-                    "options": ["Action items + summary", "3-bullet recap", "Transcript link"],
-                    "default": "Action items + summary",
-                },
-            ],
-            "actions": [
-                {
-                    "id": "vexa-create-meeting",
-                    "label": "Create a new meeting",
-                    "icon": "video.badge.plus",
-                    "style": "primary",
-                    "kind": "chat",
-                    "prompt": "Create a new meeting with Vexa recording enabled and post a recap to my Feed:",
-                },
-                {
-                    "id": "vexa-demo",
-                    "label": "Demo recap from latest call" if latest_meeting else "Check Vexa status",
-                    "icon": "play.fill",
-                    "style": "secondary",
-                    "kind": "chat",
-                    "prompt": (
-                        "Demo a Feed recap using my latest Vexa recording (%s)." % latest_meeting
-                        if latest_meeting else
-                        "Check Vexa gateway status and show recent recordings."
-                    ),
-                },
-            ],
-            "prompt": "Create a new meeting with Vexa recording.",
-        })
-    else:
-        vexa_steps = [
-            (False, "Connect Vexa meeting gateway"),
-            (False, "Record a test Google Meet call"),
-            (False, "Auto-post recaps & action items to Feed"),
-        ]
-        ideas.append({
-            "id": "setup:vexa",
-            "icon": "🎙️",
-            "title": "Set up Vexa meeting recorder",
-            "description": "Connect Vexa behind the scenes to join Google Meet calls, capture transcripts, and post recaps to your Feed.",
-            "category": "setup",
-            "configured": False,
-            "status_label": _step_status_label(vexa_steps, False),
-            "steps_md": _steps_md(vexa_steps),
-            "questions": [
-                {
-                    "id": "join_mode",
-                    "label": "How should Vexa join calls?",
-                    "kind": "choice",
-                    "options": ["Ask me first", "Auto-join calendar links", "Manual link only"],
-                    "default": "Ask me first",
-                },
-            ],
-            "actions": [
-                {
-                    "id": "vexa-setup",
-                    "label": "Set up Vexa recorder",
-                    "icon": "sparkles",
-                    "style": "primary",
-                    "kind": "chat",
-                    "prompt": "Set up the Vexa meeting recorder behind the scenes:",
-                },
-            ],
-            "prompt": "Set up Vexa meeting recorder.",
-        })
-
-    # 2. Main Gmail connection (contextual: connected -> scan/track; not connected -> Connect Gmail)
-    gmail_steps = [
-        (gmail_ok, "Connect main Gmail via OAuth"),
-        (bool(flows_snap.get("flows")), "Enable background inbox watchers"),
-        (gmail_ok, "Surface priority mail in Feed"),
-    ]
-    if gmail_ok:
-        ideas.append({
-            "id": "setup:gmail",
-            "icon": "✉️",
-            "title": "Scan inbox & add a watcher",
-            "description": "Your main Gmail is connected. Pick a topic to watch behind the scenes and surface in your Feed.",
-            "category": "inbox",
-            "configured": True,
-            "status_label": "Active",
-            "steps_md": _steps_md(gmail_steps),
-            "questions": [
-                {
-                    "id": "watch_focus",
-                    "label": "What should I watch next?",
-                    "kind": "choice",
-                    "options": ["Statements & bills", "Receipts & orders", "Meeting invites", "Custom sender"],
-                    "default": "Statements & bills",
-                },
-            ],
-            "actions": [
-                {
-                    "id": "gmail-scan",
-                    "label": "Scan inbox & create watcher",
-                    "icon": "magnifyingglass",
-                    "style": "primary",
-                    "kind": "chat",
-                    "prompt": "Scan my connected main Gmail and create a background watcher for my Feed:",
-                },
-            ],
-            "prompt": "Scan my Gmail and create a background watcher.",
-        })
-    else:
-        ideas.append({
-            "id": "setup:gmail",
-            "icon": "✉️",
-            "title": "Refresh your Gmail connection" if gmail_stale else "Connect your main Gmail",
-            "description": "Connect your main Gmail account so Hermes can watch for statements, receipts, and invites behind the scenes.",
-            "category": "setup",
-            "configured": False,
-            "status_label": _step_status_label(gmail_steps, False),
-            "steps_md": _steps_md(gmail_steps),
-            "questions": [
-                {
-                    "id": "watch_focus",
-                    "label": "What should I watch first?",
-                    "kind": "choice",
-                    "options": ["Statements & bills", "Receipts & orders", "Meeting invites", "All of these"],
-                    "default": "All of these",
-                },
-            ],
-            "actions": [
-                {
-                    "id": "gmail-oauth",
-                    "label": "Reconnect Gmail in Safari" if gmail_stale else "Connect Gmail in Safari",
-                    "icon": "safari",
-                    "style": "primary",
-                    "kind": "connect_gmail",
-                    "prompt": "",
-                },
-                {
-                    "id": "gmail-configure",
-                    "label": "Configure inbox rules",
-                    "icon": "sparkles",
-                    "style": "secondary",
-                    "kind": "chat",
-                    "prompt": "Configure my background Gmail watchers for my Feed:",
-                },
-            ],
-            "prompt": "Connect my main Gmail and configure background inbox watchers.",
-        })
-
-    # 3. Vault PDF passwords (contextual: active -> Add PDF password / unlock; empty -> Set up Vault)
-    vault_steps = [
-        (True, "Encrypted local Vault ready"),
-        (has_vault_pws, "%d PDF password%s saved in Vault" % (len(pdf_pws), "" if len(pdf_pws) == 1 else "s") if has_vault_pws else "Save your first PDF statement password"),
-        (has_vault_pws, "Auto-unlock incoming encrypted statements"),
-    ]
-    ideas.append({
-        "id": "setup:vault-pdf",
-        "icon": "🔐",
-        "title": "Add a PDF statement password" if has_vault_pws else "Set up PDF Vault passwords",
-        "description": (
-            "Vault is active with %d saved password%s. Add another bank or fund statement so encrypted PDFs unlock automatically." % (
-                len(pdf_pws), "" if len(pdf_pws) == 1 else "s")
-            if has_vault_pws else
-            "Save passwords for encrypted bank or mutual fund PDFs in your local Vault so Hermes unlocks and files them automatically."
-        ),
-        "category": "setup",
-        "configured": has_vault_pws,
-        "status_label": "Active" if has_vault_pws else _step_status_label(vault_steps, False),
-        "steps_md": _steps_md(vault_steps),
-        "questions": [
-            {
-                "id": "statement_sender",
-                "label": "Which bank or statement?",
-                "kind": "text",
-                "placeholder": "e.g. SBI Mutual Fund, UOB, SCB",
-                "default": "",
-            },
-        ],
-        "actions": [
-            {
-                "id": "vault-add",
-                "label": "Add PDF password" if has_vault_pws else "Set up PDF Vault",
-                "icon": "key.fill",
-                "style": "primary",
-                "kind": "chat",
-                "prompt": "Help me save an encrypted PDF statement password in Vault:",
-            },
-            {
-                "id": "vault-unlock" if has_vault_pws else "vault-list",
-                "label": "Unlock pending statement" if has_vault_pws else "See how Vault works",
-                "icon": "lock.open.fill" if has_vault_pws else "list.bullet",
-                "style": "secondary",
-                "kind": "chat",
-                "prompt": (
-                    "Check if any pending encrypted PDF statements can be unlocked with my saved Vault passwords."
-                    if has_vault_pws else
-                    "Explain how local PDF Vault passwords work and list any saved rules (without revealing passwords)."
-                ),
-            },
-        ],
-        "prompt": "Manage my encrypted PDF passwords in Vault.",
-    })
-
-    # 4. Proactive inbox ideas from console/suggestions.json (filtering shadow mail)
+    # Also include non-shadow inbox suggestions from console/suggestions.json
     sugg_doc = _read_json(os.path.join(cdir, "suggestions.json"), {})
-    sugg_icons = {
-        "finance": "🏦",
-        "shopping": "📦",
-        "travel": "✈️",
-        "meetings": "📅",
-        "newsletters": "📰",
-    }
+    sugg_icons = {"finance": "🏦", "shopping": "📦", "travel": "✈️", "meetings": "📅", "newsletters": "📰"}
     for s in sugg_doc.get("suggestions") or []:
-        if not isinstance(s, dict):
-            continue
+        if not isinstance(s, dict): continue
         sid = str(s.get("id") or "").strip()
         title = str(s.get("title") or "").strip()
-        if not sid or not title:
-            continue
-        examples = [
-            ex for ex in (s.get("examples") or [])
-            if isinstance(ex, dict) and not _is_shadow_noise(ex.get("sender"), ex.get("subject"))
-        ]
-        if (s.get("examples") or []) and not examples:
-            continue
+        if not sid or not title: continue
+        examples = [ex for ex in (s.get("examples") or []) if isinstance(ex, dict) and not _is_shadow_noise(ex.get("sender"), ex.get("subject"))]
+        if (s.get("examples") or []) and not examples: continue
         sample_subj = str(examples[0].get("subject") or "") if examples else ""
         tracked = bool(s.get("trackedFlows"))
-        s_steps = [
-            (True, "Detected matching mail in inbox"),
-            (tracked, "Background watcher active" if tracked else "Enable background watcher"),
-            (False, "Post clean summaries to Feed"),
-        ]
-        desc = (
-            "Spotted mail like \"%s\". Watch for these behind the scenes and surface clean summaries in your Feed."
-            % (sample_subj[:68] + ("..." if len(sample_subj) > 68 else ""))
-            if sample_subj else
-            "Watch for %s behind the scenes and surface what matters in your Feed." % title.lower()
-        )
+        s_steps = [(True, "Detected matching mail in inbox"), (tracked, "Background watcher active" if tracked else "Enable background watcher"), (False, "Post clean summaries to Ideas")]
+        desc = ("Spotted mail like \"%s\". Watch for these behind the scenes and surface clean summaries in Ideas." % (sample_subj[:68] + ("..." if len(sample_subj) > 68 else ""))) if sample_subj else ("Watch for %s behind the scenes and surface what matters in Ideas." % title.lower())
         ideas.append({
             "id": "idea:%s" % sid,
             "icon": sugg_icons.get(sid, "💡"),
             "title": "Track %s automatically" % title,
             "description": desc,
             "category": "inbox",
+            "audience": "personal" if sid in ("finance", "shopping", "travel") else "both",
             "configured": tracked,
             "status_label": _step_status_label(s_steps, tracked),
             "steps_md": _steps_md(s_steps),
-            "questions": [
-                {
-                    "id": "delivery",
-                    "label": "How should Hermes handle matches?",
-                    "kind": "choice",
-                    "options": ["Summary in Feed", "Save PDF + Feed", "Notify immediately"],
-                    "default": "Summary in Feed",
-                },
-            ],
+            "questions": [{"id": "delivery", "label": "How should Hermes handle matches?", "kind": "choice", "options": ["Summary in Ideas", "Save PDF + Ideas", "Notify immediately"], "default": "Summary in Ideas"}],
             "actions": [
-                {
-                    "id": "track-%s" % sid,
-                    "label": "Update watcher" if tracked else "Turn on watcher",
-                    "icon": "sparkles",
-                    "style": "primary",
-                    "kind": "chat",
-                    "prompt": "Set up background tracking for %s:" % title,
-                },
-                {
-                    "id": "preview-%s" % sid,
-                    "label": "Preview recent matches",
-                    "icon": "doc.text.magnifyingglass",
-                    "style": "secondary",
-                    "kind": "chat",
-                    "prompt": "Show me recent %s emails you found and how a Feed post would look." % title.lower(),
-                },
+                {"id": "track-%s" % sid, "label": "Update watcher" if tracked else "Turn on watcher", "icon": "sparkles", "style": "primary", "kind": "chat", "prompt": "Set up background tracking for %s:" % title},
+                {"id": "preview-%s" % sid, "label": "Preview recent matches", "icon": "doc.text.magnifyingglass", "style": "secondary", "kind": "chat", "prompt": "Show me recent %s emails you found and how an Ideas card would look." % title.lower()},
             ],
             "prompt": str(s.get("prompt") or ("Track %s in the background." % title)),
         })
 
-    # 5. Storage & transcript cleanup (native console action + checklist)
-    cleanup_steps = [
-        (storage_scanned, "Workspace storage scanned"),
-        (False, "Summarize older transcripts"),
-        (False, "Archive stale logs to free space"),
+    filtered = [
+        idea for idea in ideas
+        if idea["id"] not in deleted and _audience_matches(idea.get("audience"), prefs["focus"])
     ]
-    ideas.append({
-        "id": "setup:storage-cleanup",
-        "icon": "🧹",
-        "title": "Summarize old transcripts & tidy storage",
-        "description": "Compress older meeting transcripts and workflow logs into crisp summaries to keep your workspace lean.",
-        "category": "maintenance",
-        "configured": False,
-        "status_label": _step_status_label(cleanup_steps, False),
-        "steps_md": _steps_md(cleanup_steps),
-        "questions": [
-            {
-                "id": "cleanup_mode",
-                "label": "How aggressive should cleanup be?",
-                "kind": "choice",
-                "options": ["Preview only (safe)", "Summarize & keep originals", "Summarize & archive"],
-                "default": "Preview only (safe)",
-            },
-        ],
-        "actions": [
-            {
-                "id": "queue-cleanup",
-                "label": "Queue background cleanup",
-                "icon": "bolt.fill",
-                "style": "primary",
-                "kind": "console_action",
-                "slug": "summarize-transcripts",
-                "prompt": "",
-            },
-            {
-                "id": "review-storage",
-                "label": "Review with Hermes",
-                "icon": "bubble.left",
-                "style": "secondary",
-                "kind": "chat",
-                "prompt": "Review my workspace storage and old transcripts:",
-            },
-        ],
-        "prompt": "Review my workspace storage and old transcripts.",
-    })
-
-    filtered = [idea for idea in ideas if idea["id"] not in deleted]
     return {
         "generated": ts_now,
+        "prefs": prefs,
+        "starter_ideas_path": starter_ideas_path(data_dir),
         "ideas": filtered,
     }
 
 
-def write_console_snapshots(console_dir=None, state_dir=None, now=None):
+def write_console_snapshots(console_dir=None, state_dir=None, now=None, force=True):
     """Generate and atomically write console/feed.json and console/ideas.json."""
     cdir = console_dir or paths.under("console")
     sdir = state_dir or paths.under("state")
+    ppath = ideas_prefs_path(cdir)
+    prefs = load_ideas_prefs(ppath)
+    fb = load_feedback(feedback_path(cdir))
+    # Check if user feedback/prefs changed since last feed.json
+    feed_out = console_feed_path(cdir)
+    user_dirty = False
+    try:
+        f_mtime = os.path.getmtime(feed_out)
+        for dep in (feedback_path(cdir), ppath, starter_ideas_path(os.path.dirname(cdir) if os.path.basename(cdir) == "console" else None)):
+            if os.path.exists(dep) and os.path.getmtime(dep) > f_mtime:
+                user_dirty = True
+    except OSError:
+        user_dirty = True
+    if not force and not user_dirty and not should_run_proactive_refresh(prefs, now=now):
+        return _read_json(feed_out, {"generated": _now_iso(now), "items": []}), _read_json(console_ideas_path(cdir), {"generated": _now_iso(now), "ideas": []})
+    # Synthesize concise learned prompt and persist prefs metadata
+    learned = synthesize_ideas_prompt(prefs, fb)
+    prefs["learned_prompt"] = learned
+    if not prefs["user_prompt_override"]:
+        prefs["page_prompt"] = learned
+    prefs["last_proactive_refresh_at"] = _now_iso(now)
+    try:
+        _atomic_write(ppath, prefs)
+    except OSError:
+        pass
     feed_doc = build_feed_snapshot(console_dir=cdir, state_dir=sdir, now=now)
     ideas_doc = build_ideas_snapshot(console_dir=cdir, state_dir=sdir, now=now)
-    _atomic_write(console_feed_path(cdir), feed_doc)
+    _atomic_write(feed_out, feed_doc)
     _atomic_write(console_ideas_path(cdir), ideas_doc)
     return feed_doc, ideas_doc
 
@@ -988,10 +1108,11 @@ def write_console_snapshots(console_dir=None, state_dir=None, now=None):
 def main():
     ap = argparse.ArgumentParser(description="Muse feed & ideas snapshot generator")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("refresh", help="write console/feed.json and console/ideas.json")
+    p_r = sub.add_parser("refresh", help="write console/feed.json and console/ideas.json")
+    p_r.add_argument("--respect-frequency", action="store_true")
     a = ap.parse_args()
     if a.cmd == "refresh":
-        feed_doc, ideas_doc = write_console_snapshots()
+        feed_doc, ideas_doc = write_console_snapshots(force=not a.respect_frequency)
         print("feed snapshot: %d item(s), %d idea(s)" % (
             len(feed_doc["items"]), len(ideas_doc["ideas"])))
         return 0

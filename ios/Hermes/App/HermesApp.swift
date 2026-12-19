@@ -278,7 +278,7 @@ struct RootView: View {
 
     private var feedTab: some View {
         NavigationStack {
-            FeedView(showSettings: $showSettings, menu: menu, selectTab: selectHomeTab)
+            FeedView(showSettings: $showSettings, menu: menu, selectTab: selectHomeTab, capabilities: { showCapabilities = true })
         }
         .environment(\.openChatRoute, { route in
             tab = .bots

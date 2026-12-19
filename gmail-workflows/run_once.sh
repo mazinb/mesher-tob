@@ -64,7 +64,7 @@ if [ -z "$DRY" ]; then
     "${PYTHON}" "${HERE}/suggest.py" || echo "warn: feed suggest failed"
 
     step "muse feed + ideas snapshot"
-    "${PYTHON}" "${HERE}/feed.py" refresh || echo "warn: muse feed snapshot failed"
+    "${PYTHON}" "${HERE}/feed.py" refresh --respect-frequency || echo "warn: muse feed snapshot failed"
 
     step "history stats -> runlog (learn S2, counts only)"
     "${PYTHON}" "${HERE}/history.py" stats-log || echo "warn: history stats failed"

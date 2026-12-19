@@ -113,7 +113,7 @@ struct WorkspaceMenu: View {
                     }.padding(.leading,14)
                     ScrollView {
                         VStack(alignment:.leading,spacing:3) {
-                            row("Feed","newspaper",.feed,selected:current == nil && active == .feed)
+                            row("Ideas","lightbulb",.feed,selected:current == nil && active == .feed)
                             row("Chats","bubble.left.and.bubble.right",.chats,selected:current == nil && active == .chats)
                             row("Bots","person.2",.bots,selected:current == nil && active == .bots)
                             row("Needs attention","tray",.attention,store.machines.flatMap(\.attention).count)

@@ -183,7 +183,7 @@ struct HomeTabs: View {
         HStack(spacing:4) {
             tabButton(.bots, title:"Bots", icon:"person.2.fill")
             tabButton(.chats, title:"Chats", icon:"bubble.left.and.bubble.right.fill")
-            tabButton(.feed, title:"Feed", icon:"newspaper.fill")
+            tabButton(.feed, title:"Ideas", icon:"lightbulb.fill")
         }
         .padding(4)
         .floatingSurface(Capsule())
