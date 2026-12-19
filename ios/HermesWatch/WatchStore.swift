@@ -88,7 +88,13 @@ final class WatchStore: NSObject, ObservableObject {
             clipSeconds = Date().timeIntervalSince(started)
             clipReady = clipSeconds >= 0.5
         }
-        // S4 relays `clipURL` to the phone (WCSession sendFile) the moment the link is reachable.
+        // S4: a usable clip relays to the phone, which transcribes it on the box and
+        // answers via apply(reply:transcript:). Until the reply lands the panel shows
+        // the waiting state; the phone's error path also arrives as an agentReply.
+        if clipReady, let url = clipURL {
+            waitingForReply = true
+            link.sendClip(url)
+        }
     }
 
     func discardClip() {
@@ -171,8 +177,9 @@ final class WatchLink: NSObject, WCSessionDelegate {
     }
 
     func sendClip(_ url: URL) {
-        guard let session, session.isReachable else { return }
-        session.transferFile(url, metadata: ["kind": WatchRelayKind.voiceClip.rawValue])
+        // transferFile queues server-side: no reachability needed, it flushes when
+        // the phone appears (didFinish below drops the local copy once relayed).
+        session?.transferFile(url, metadata: ["kind": WatchRelayKind.voiceClip.rawValue])
     }
 
     // WCSessionDelegate

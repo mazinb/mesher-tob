@@ -57,6 +57,7 @@ final class AppStore {
 
     init() {
         seedDebugCredentials()
+        WatchRelayHub.shared.activate() // watch voice pipeline (S4): phone-side WCSession receiver
         // A push can start the process while WhenUnlocked keychain items are unavailable.
         waitingForUnlock = !UIApplication.shared.isProtectedDataAvailable
         if !waitingForUnlock {
@@ -181,6 +182,7 @@ final class AppStore {
     // MARK: Event routing
 
     private func route(_ event: GatewayClient.Event, from m: Machine) {
+        WatchRelayHub.shared.absorb(event) // watch voice pipeline (S4): reply/error fan-out
         if let sid = event.sessionID ?? event.payload["session_id"]?.string {
             let profile = event.profile ?? (chat?.machine === m && chat?.owns(sessionID: sid) == true ? chat?.bot.name : nil)
                 ?? m.bots.first { $0.canonicalResolvedID == sid || $0.canonicalSessionID == sid }?.name

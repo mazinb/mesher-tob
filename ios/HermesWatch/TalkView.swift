@@ -1,9 +1,9 @@
 import SwiftUI
 
-/// Push-to-talk + live transcript + agent reply. Hold the mic to record; S4 relays
-/// the clip to the phone and the reply arrives over the link — until then the
-/// release seeds the exchange locally so the full flow is visible in the UI,
-/// per docs/watch-companion-architecture.md §2.
+/// Push-to-talk + live transcript + agent reply. Hold to record; release relays the
+/// clip to the phone (S4), which transcribes it on the box and answers over the
+/// link — the reply lands in `store.apply(reply:transcript:)`, per
+/// docs/watch-companion-architecture.md §2.
 struct TalkView: View {
     @EnvironmentObject var store: WatchStore
     @State private var held = false
@@ -52,15 +52,14 @@ struct TalkView: View {
                 }
             }, perform: {})
             .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
-                if store.recording { seconds += 1 }
+                guard store.recording else { return }
+                seconds += 1
+                if seconds >= 60 { stopRecording() } // clip cap: 60s
             }
     }
 
     private func stopRecording() {
-        store.stopRecording()
-        // S4 replaces these seeds with the live relayed transcript + agent reply.
-        store.apply(reply: "3 open tasks, 1 plan running (S3 watch UI). Next: dentist 14:30.",
-                    transcript: "Hey Hermes, what's on today?")
+        store.stopRecording() // S4: relay happens in the store; reply arrives via the link
     }
 
     private var transcriptPanel: some View {
