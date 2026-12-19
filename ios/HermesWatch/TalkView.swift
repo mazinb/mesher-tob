@@ -161,11 +161,11 @@ struct GlanceView: View {
     private func statusColor(_ raw: String) -> Color {
         guard let status = PlanStepStatus(rawValue: raw) else { return .gray }
         switch status {
-        case .done: .green
-        case .running: .blue
-        case .needsApproval: .orange
-        case .blocked: .red
-        case .todo, .skipped: .gray
+        case .done: return .green
+        case .running: return .blue
+        case .needsApproval: return .orange
+        case .blocked: return .red
+        case .todo, .skipped: return .gray
         }
     }
 }
