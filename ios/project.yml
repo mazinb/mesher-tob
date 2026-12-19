@@ -22,6 +22,7 @@ targets:
       properties:
         WKApplication: true
         WKCompanionAppBundleIdentifier: com.example.hermes
+        WKRunsIndependentlyOfCompanionApp: true
         UILaunchScreen: {}
     settings:
       base:
