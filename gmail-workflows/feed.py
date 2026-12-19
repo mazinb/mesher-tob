@@ -28,6 +28,8 @@ MAX_FEED = 5
 HARD_MAX = 6          # absolute ceiling, whatever asks for more
 STUB_IMPORTANCE = 0.5
 MAX_CONSOLE_FEED = 20
+MAX_CHAT_CARDS = 5             # chat-idea cards per snapshot (ideas-from-chats S3)
+CHAT_IMPORTANCE_CEILING = 0.8  # chat cards never outrank a recorded meeting (0.86)
 
 _SHADOW_MARKERS = ("mazinbot26", "bot26", "v2-probe", "wf v2 gmail-only probe")
 
@@ -556,6 +558,36 @@ def build_feed_snapshot(console_dir=None, state_dir=None, feedback_file=None,
             if idea.get(extra):
                 items_by_id[iid][extra] = idea[extra]
 
+    # 6. Hermes-chat open loops (ideas-from-chats S3, state/chat_candidates.json).
+    # The miner (chat_ideas.py scan/refine, hourly run_once step) owns the seen
+    # ledger and deleted suppression at scan time; here we only merge the top
+    # MAX_CHAT_CARDS cards into the same pool so they flow through the normal
+    # deleted/affinity/rank path with kind "chat" / topic "chats".
+    chat_doc = _read_json(os.path.join(sdir, "chat_candidates.json"), {})
+    chat_cards = [c for c in (chat_doc.get("candidates") or []) if isinstance(c, dict)]
+    chat_cards.sort(key=lambda c: (-float(c.get("importance") or 0),
+                                   str(c.get("timestamp") or "")))
+    for card in chat_cards[:MAX_CHAT_CARDS]:
+        cid = str(card.get("id") or "").strip()
+        ctitle = str(card.get("title") or "").strip()
+        if not cid or not ctitle or cid in items_by_id:
+            continue
+        items_by_id[cid] = {
+            "id": cid,
+            "icon": "💬",
+            "title": ctitle,
+            "body": str(card.get("body") or ""),
+            "bullets": [],
+            "reason": str(card.get("reason") or "Open loop from your chats."),
+            "timestamp": str(card.get("timestamp") or ts_now),
+            "kind": "chat",
+            "topic": str(card.get("topic") or "chats"),
+            "importance": float(card.get("importance") or STUB_IMPORTANCE),
+            "discuss_prompt": str(card.get("discuss_prompt") or
+                                  ("Let's pick up where we left off: %s." % ctitle)),
+            "chat_class": str(card.get("class") or ""),
+        }
+
     # Filter deleted + apply self-learning topic affinities
     result = []
     for cid, item in items_by_id.items():
@@ -566,6 +598,9 @@ def build_feed_snapshot(console_dir=None, state_dir=None, feedback_file=None,
         base_imp = float(item.get("importance", STUB_IMPORTANCE))
         delta = (0.08 * aff) if aff > 0 else (0.12 * aff)
         adj_imp = max(0.0, min(1.0, base_imp + delta))
+        if item.get("kind") == "chat":
+            # hard ceiling: chat cards never outrank a recorded meeting (0.86)
+            adj_imp = min(adj_imp, CHAT_IMPORTANCE_CEILING)
         enriched = dict(item)
         enriched["hearted"] = cid in hearted
         enriched["importance"] = round(adj_imp, 4)
@@ -576,6 +611,8 @@ def build_feed_snapshot(console_dir=None, state_dir=None, feedback_file=None,
         result = [x for x in result if x.get("kind") != "idea"]
     if not prefs["show_updates"]:
         result = [x for x in result if x.get("kind") == "idea"]
+    if not prefs["show_chats"]:
+        result = [x for x in result if x.get("kind") != "chat"]
     result = [x for x in result if _audience_matches(x.get("audience", "both"), prefs["focus"])]
     result.sort(key=lambda x: (-x["importance"], str(x.get("timestamp") or ""), x["id"]))
     # FM-curator contract (apple-intelligence plan P1): full un-capped pool plus
@@ -646,6 +683,7 @@ def load_ideas_prefs(path=None):
         "update_frequency": freq,
         "show_starters": bool(raw.get("show_starters", True)),
         "show_updates": bool(raw.get("show_updates", True)),
+        "show_chats": bool(raw.get("show_chats", True)),
         "compact_cards": bool(raw.get("compact_cards", False)),
         "user_prompt_override": override,
         "learned_prompt": learned,
@@ -658,8 +696,8 @@ def synthesize_ideas_prompt(prefs, feedback):
     '''Deterministically synthesize a concise (<=240 char) Ideas curation prompt.'''
     focus = str((prefs or {}).get("focus") or "both").lower()
     scores = topic_affinities(feedback)
-    liked = [t for t, v in sorted(scores.items(), key=lambda kv: (-kv[1], kv[0])) if v >= 0.8][:3]
-    avoided = [t for t, v in sorted(scores.items(), key=lambda kv: (kv[1], kv[0])) if v <= -1.0][:2]
+    liked = [t for t, v in sorted(scores.items(), key=lambda kv: (-kv[1], kv[0])) if v >= 0.8 and t != "chats"][:3]
+    avoided = [t for t, v in sorted(scores.items(), key=lambda kv: (kv[1], kv[0])) if v <= -1.0 and t != "chats"][:2]
     if focus == "work":
         base = "Focus on work meetings, projects, and actionable tools."
     elif focus == "personal":
@@ -671,6 +709,11 @@ def synthesize_ideas_prompt(prefs, feedback):
         parts.append("Prioritize: " + ", ".join(liked) + ".")
     if avoided:
         parts.append("De-emphasize: " + ", ".join(avoided) + ".")
+    chat_score = scores.get("chats", 0.0)
+    if chat_score >= 0.8:
+        parts.append("Include follow-ups from my chats.")
+    elif chat_score <= -1.0:
+        parts.append("Leave out chat follow-ups.")
     parts.append("Keep each card brief.")
     prompt = " ".join(parts)
     if len(prompt) > MAX_PROMPT_CHARS:

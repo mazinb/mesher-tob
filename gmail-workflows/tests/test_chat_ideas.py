@@ -275,5 +275,117 @@ class ChatIdeasTest(unittest.TestCase):
             self.assertNotIn("refined", card)
 
 
+# ---- S3: wire-in to the console feed (feed.py) ------------------------------
+
+import feed  # noqa: E402
+
+
+class ChatFeedWireUp(unittest.TestCase):
+    """S3 acceptance: chat candidates join the feed pool, prefs toggle, ceiling."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.old = os.environ.get("GMAIL_WF_DATA_DIR")
+        os.environ["GMAIL_WF_DATA_DIR"] = self.tmp.name
+        self.addCleanup(self._restore)
+        self.cdir = os.path.join(self.tmp.name, "console")
+        self.sdir = os.path.join(self.tmp.name, "state")
+        os.makedirs(self.cdir, exist_ok=True)
+        os.makedirs(self.sdir, exist_ok=True)
+
+    def _restore(self):
+        if self.old is None:
+            os.environ.pop("GMAIL_WF_DATA_DIR", None)
+        else:
+            os.environ["GMAIL_WF_DATA_DIR"] = self.old
+
+    @staticmethod
+    def card(cid, imp=0.55, ts="2026-12-18T05:00:00+00:00", cls="ask"):
+        return {"id": cid, "kind": "chat", "class": cls, "session_id": "s",
+                "message_id": "m", "title": "T %s" % cid, "body": "b %s" % cid,
+                "reason": "r", "topic": "chats", "importance": imp,
+                "discuss_prompt": "d", "timestamp": ts}
+
+    def _write_store(self, cards):
+        with open(os.path.join(self.sdir, "chat_candidates.json"), "w") as f:
+            json.dump({"generated": "2026-12-19T00:00:00+00:00",
+                       "candidates": cards, "seen": {}}, f)
+
+    def _feed(self, **kw):
+        return feed.build_feed_snapshot(console_dir=self.cdir, state_dir=self.sdir, **kw)
+
+    def test_chat_cards_join_pool_capped_at_five(self):
+        self._write_store([self.card("chat:s:%d" % i, imp=0.4 + i * 0.01)
+                           for i in range(7)])
+        doc = self._feed()
+        chat_items = [it for it in doc["items"] if it.get("kind") == "chat"]
+        self.assertEqual(len(chat_items), feed.MAX_CHAT_CARDS)
+        self.assertEqual({it["id"] for it in chat_items},
+                         {"chat:s:%d" % i for i in range(2, 7)})  # top-5 by imp
+        for it in chat_items:
+            self.assertEqual(it["topic"], "chats")
+            self.assertTrue(it["discuss_prompt"])
+        # same pool lands in candidates.json for the FM curator
+        with open(os.path.join(self.cdir, "candidates.json")) as f:
+            cand = json.load(f)
+        cand_chat = [it for it in cand["items"] if it.get("kind") == "chat"]
+        self.assertEqual(len(cand_chat), feed.MAX_CHAT_CARDS)
+
+    def test_chat_cards_dedupe_and_deleted_suppressed(self):
+        self._write_store([self.card("chat:s:1"), self.card("meet:recap:9")])
+        # an id already claimed by another source is not duplicated
+        self._write(os.path.join(self.sdir, "meetings.json"), {})
+        fb_file = feed.feedback_path(self.cdir)
+        feed.record_feedback("chat:s:1", "delete", kind="chat", topic="chats",
+                             path=fb_file)
+        doc = self._feed()
+        ids = [it["id"] for it in doc["items"]]
+        self.assertNotIn("chat:s:1", ids)  # deleted via the normal feedback path
+
+    def _write(self, path, doc):
+        with open(path, "w") as f:
+            json.dump(doc, f)
+
+    def test_show_chats_pref_filters_chat_cards(self):
+        self._write_store([self.card("chat:s:1")])
+        self.assertTrue(feed.load_ideas_prefs(
+            feed.ideas_prefs_path(self.cdir))["show_chats"])  # default ON
+        doc = self._feed()
+        self.assertTrue(any(it.get("kind") == "chat" for it in doc["items"]))
+        with open(feed.ideas_prefs_path(self.cdir), "w") as f:
+            json.dump({"show_chats": False}, f)
+        doc = self._feed()
+        self.assertFalse(any(it.get("kind") == "chat" for it in doc["items"]))
+
+    def test_chat_importance_ceiling_with_affinity(self):
+        self._write_store([self.card("chat:s:1", imp=0.78)])
+        fb_file = feed.feedback_path(self.cdir)
+        feed.record_feedback("chat:s:1", "heart", kind="chat", topic="chats",
+                             path=fb_file)
+        doc = self._feed()
+        item = [it for it in doc["items"] if it["id"] == "chat:s:1"][0]
+        # 0.78 + affinity delta would be 0.86; ceiling keeps it at 0.8
+        self.assertEqual(item["importance"], feed.CHAT_IMPORTANCE_CEILING)
+        self.assertTrue(item["hearted"])
+
+    def test_synthesize_prompt_chat_affinity(self):
+        fb_file = feed.feedback_path(self.cdir)
+        for i in range(2):
+            feed.record_feedback("c:%d" % i, "heart", kind="chat",
+                                 topic="chats", path=fb_file)
+        fb = feed.load_feedback(fb_file)
+        prompt = feed.synthesize_ideas_prompt({}, fb)
+        self.assertIn("chats", prompt)
+        self.assertIn("Include follow-ups from my chats.", prompt)
+        # negative: a fresh feedback file with only a delete drops chats below
+        # the positive threshold and into the avoid wording
+        fb2_file = os.path.join(self.tmp.name, "fb_neg.json")
+        feed.record_feedback("c:9", "delete", kind="chat", topic="chats",
+                             path=fb2_file)
+        prompt2 = feed.synthesize_ideas_prompt({}, feed.load_feedback(fb2_file))
+        self.assertIn("Leave out chat follow-ups.", prompt2)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -68,6 +68,10 @@ if [ -z "$DRY" ]; then
     step "learned feed suggest (learn S5)"
     "${PYTHON}" "${HERE}/suggest.py" || echo "warn: feed suggest failed"
 
+    step "chat ideas scan+refine (ideas-from-chats S3)"
+    "${PYTHON}" "${HERE}/chat_ideas.py" scan || echo "warn: chat ideas scan failed"
+    "${PYTHON}" "${HERE}/chat_ideas.py" refine || echo "warn: chat ideas refine failed"
+
     step "muse feed + ideas snapshot"
     "${PYTHON}" "${HERE}/feed.py" refresh --respect-frequency || echo "warn: muse feed snapshot failed"
 
