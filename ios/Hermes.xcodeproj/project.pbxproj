@@ -53,6 +53,7 @@
 		C51637D8ACD1F24D4F418C65 /* BrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0363A9A7F9E07CC524F69A16 /* BrowserView.swift */; };
 		C5A02AC504D808EEAADF64B5 /* PushService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F814F9AE9F4EF67BA520B81 /* PushService.swift */; };
 		C6E99D6C33DC2F4539CD9AA0 /* NativeSignIn.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BAEEF2B94E271ADD1DAEFA2 /* NativeSignIn.swift */; };
+		C81B3424047B828A0014FB1A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 0F319300F05931003339DE62 /* Assets.xcassets */; };
 		C953B03AAED4178C6D7135D0 /* CuratorService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19A12B6BD11AFB2D5D5F66C6 /* CuratorService.swift */; };
 		CE40391D67FF91530F8D86B9 /* WatchRelayMessages.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9240B5752C66AB16F1781C6D /* WatchRelayMessages.swift */; };
 		CFFED014FFBEF8F1114C955A /* BotsHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8909E8CA3318D2C8F96FD172 /* BotsHomeView.swift */; };
@@ -98,6 +99,7 @@
 		04979BD4E268FCBFA8BF5D85 /* Voice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Voice.swift; sourceTree = "<group>"; };
 		0A473043A390CB11530CF580 /* HermesApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HermesApp.swift; sourceTree = "<group>"; };
 		0B01C7E99A6B67974F729118 /* Vault.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Vault.swift; sourceTree = "<group>"; };
+		0F319300F05931003339DE62 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		16E4296A43753AB9028AF0E4 /* Hermes.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Hermes.entitlements; sourceTree = "<group>"; };
 		19A12B6BD11AFB2D5D5F66C6 /* CuratorService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CuratorService.swift; sourceTree = "<group>"; };
 		1C7818AD86A07FC963B78A68 /* GroupChat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupChat.swift; sourceTree = "<group>"; };
@@ -174,8 +176,17 @@
 				D6D02224C00257AD3011D4BB /* RootView.swift */,
 				496E850CBB23C4C45FCD2302 /* TalkView.swift */,
 				7E7B622E8E681666DC39B6E6 /* WatchStore.swift */,
+				5240A8175FE5414DC36646DE /* Resources */,
 			);
 			path = HermesWatch;
+			sourceTree = "<group>";
+		};
+		5240A8175FE5414DC36646DE /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				0F319300F05931003339DE62 /* Assets.xcassets */,
+			);
+			path = Resources;
 			sourceTree = "<group>";
 		};
 		71D84CC3240709534FFC2849 /* App */ = {
@@ -331,6 +342,7 @@
 			buildConfigurationList = 8630DC95916DC301EC289CAE /* Build configuration list for PBXNativeTarget "Hermes Watch" */;
 			buildPhases = (
 				83BB0E35EEE547B7B8288595 /* Sources */,
+				5BC727E80C2E60A3AD8A567B /* Resources */,
 			);
 			buildRules = (
 			);
@@ -381,6 +393,14 @@
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		5BC727E80C2E60A3AD8A567B /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C81B3424047B828A0014FB1A /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		D9DAAFDD825F094030F7E745 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
