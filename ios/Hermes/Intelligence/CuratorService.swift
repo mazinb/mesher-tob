@@ -27,7 +27,7 @@ struct CuratorCandidate: Decodable, Equatable {
 }
 
 extension CuratorCandidate {
-    struct CodingKeys: String, CodingKey {
+    enum CodingKeys: String, CodingKey {
         case id, title, body, importance, kind, topic, audience, timestamp
     }
 
@@ -55,7 +55,7 @@ struct CandidatePool: Decodable, Equatable {
 }
 
 extension CandidatePool {
-    struct CodingKeys: String, CodingKey {
+    enum CodingKeys: String, CodingKey {
         case generated
         case learnedPrompt = "learned_prompt"
         case focus
