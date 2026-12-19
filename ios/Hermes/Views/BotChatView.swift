@@ -31,8 +31,6 @@ struct BotChatView: View {
                 // Pinned artifacts (hidden until the agent writes a markdown / HTML file in this chat).
                 ArtifactPanel(book: chat.artifacts, source: chat.machine.map { MediaSource(machine: $0, profile: chat.bot.name, cwd: chat.workspaceDir) })
                     .animation(.snappy, value: chat.artifacts.isEmpty)
-                    // Collapsed notes bar: sit below the floating avatar + pill instead of under it.
-                    .padding(.top, !chat.artifacts.isEmpty && !chat.artifacts.expanded ? collapsedNotesOffset : 0)
                 ZStack {
                     if chat.messages.isEmpty && !chat.isLoading {
                         BotEmptyState(bot: currentBot, isSideChat: isSideChat) { prompt in
@@ -167,9 +165,6 @@ struct BotChatView: View {
         // Badge: 4pt below the bar's top, avatar 50 + 3 gap + 25pt pill, then a little breathing room.
         2 - navBarHeight + 50 + 3 + 25 + 12
     }
-
-    /// How far the collapsed notes bar moves down so the floating pill ends above it.
-    private var collapsedNotesOffset: CGFloat { 2 - navBarHeight + 50 + 3 + 25 + 6 }
 
     /// Pinned notes / plans pane expanded at the top of the chat.
     private var notesPaneVisible: Bool {
