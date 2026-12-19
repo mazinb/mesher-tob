@@ -251,16 +251,32 @@ extension CuratorTier {
     /// capability registered on the App ID. TODO(pbxproj): not added in P2 —
     /// provisioning changes belong in a signing-capabilities pass; until then
     /// PCC sessions fail at runtime and every caller falls back on-device.
-    @available(iOS 27.0, *)
+    @available(iOS 26.0, *)
     static func makeSession(tier: CuratorTier, instructions: String) -> LanguageModelSession? {
         switch tier {
         case .onDevice:
             return LanguageModelSession(instructions: instructions)
         case .privateCloudCompute:
-            let pcc = PrivateCloudComputeLanguageModel()
-            return LanguageModelSession(model: pcc, instructions: instructions)
+            return pccSession(instructions: instructions)
         }
     }
+
+#if compiler(>=6.4)
+    /// Xcode 27+ / iOS 27 SDK: the dedicated PCC language model exists.
+    @available(iOS 27.0, *)
+    private static func pccSession(instructions: String) -> LanguageModelSession? {
+        let pcc = PrivateCloudComputeLanguageModel()
+        return LanguageModelSession(model: pcc, instructions: instructions)
+    }
+#else
+    /// Xcode 26 SDK predates the `PrivateCloudComputeLanguageModel` symbol;
+    /// tier selection still routes through here and lands on-device.
+    @available(iOS 26.0, *)
+    private static func pccSession(instructions: String) -> LanguageModelSession? {
+        _ = instructions
+        return nil
+    }
+#endif
 }
 
 #endif
