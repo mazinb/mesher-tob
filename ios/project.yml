@@ -38,6 +38,7 @@ targets:
         TARGETED_DEVICE_FAMILY: "4"
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
+        PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]: WatchKitApp AppStore CI
   Hermes:
     type: application
     platform: iOS
@@ -54,6 +55,7 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        PROVISIONING_PROFILE_SPECIFIER[sdk=iphoneos*]: Local Agent AppStore CI Push
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "37"
         SWIFT_OBJC_BRIDGING_HEADER: Hermes/ViewModels/MicrophoneGuard.h
