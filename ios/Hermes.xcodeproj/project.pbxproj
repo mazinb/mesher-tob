@@ -7,12 +7,14 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		01FE29F51EEE1747C5EFC3E2 /* WatchStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E7B622E8E681666DC39B6E6 /* WatchStore.swift */; };
 		07C4A940268B289EC802EED7 /* ToolActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABC8E37933B3BC3DA2C41E7F /* ToolActivity.swift */; };
 		089E0E8FD3799FB9E67F2F7B /* Recorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6328C1931355DA5F386F590D /* Recorder.swift */; };
 		09694B3C1F089E062FEF1DCA /* HermesWatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69B885343F2509C814678FFA /* HermesWatchApp.swift */; };
 		0D6A18E9147A1C18BEA4A30F /* MicrophoneGuard.m in Sources */ = {isa = PBXBuildFile; fileRef = 7EEC765FFE4393FA90C0FCC6 /* MicrophoneGuard.m */; };
 		0E199AA0C738F157A489242D /* Alerts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C96C5E8067007816F9ACE36 /* Alerts.swift */; };
 		14C9E69133B3F91CF94FC58B /* BotChat.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8833E7143DCB345F22E31E82 /* BotChat.swift */; };
+		1B4540C75D698111C8793D4A /* WatchState.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4EFACDC5AB5AB6CE2565840 /* WatchState.swift */; };
 		276FEE573A926F3D35B76C3B /* WorkspaceMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29B59B5DE654FE76364FD851 /* WorkspaceMenu.swift */; };
 		2828C0FE37EB86FDEFDD8732 /* Providers.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACD67A123CD003A2CE2CD3FA /* Providers.swift */; };
 		2C5A2C7518B1916FB2B72B5B /* ProvidersView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54B8612B815473FF0E301EDF /* ProvidersView.swift */; };
@@ -34,6 +36,7 @@
 		8B6602A1643D467544459C62 /* SecureEntry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98A482A568D6692E05A2E3A2 /* SecureEntry.swift */; };
 		8B7D0AB870AF38A9F5D3D0D0 /* PlanViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3DB265BAA5CA52D3768D17A /* PlanViews.swift */; };
 		8C71213B1445CA46253F27C4 /* Plans.swift in Sources */ = {isa = PBXBuildFile; fileRef = FEC5F4B9751A92ACA6FC9E83 /* Plans.swift */; };
+		916DBA4943385435221D79DC /* TalkView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 496E850CBB23C4C45FCD2302 /* TalkView.swift */; };
 		97F7ACF4123269FF33A5A122 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 316D7F131BFFC355D0C3CCAB /* Models.swift */; };
 		981E319D3B7645970200AE65 /* Pulse.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F36FC94C7AAF9846EF1FA77 /* Pulse.swift */; };
 		983520D21EE3CD4737611746 /* ToolActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABC8E37933B3BC3DA2C41E7F /* ToolActivity.swift */; };
@@ -108,6 +111,7 @@
 		316D7F131BFFC355D0C3CCAB /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
 		3387B5FEB05D6AF80B5516F4 /* ArtifactViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtifactViews.swift; sourceTree = "<group>"; };
 		4524C08BC661693E3C5AB4FA /* Machine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Machine.swift; sourceTree = "<group>"; };
+		496E850CBB23C4C45FCD2302 /* TalkView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TalkView.swift; sourceTree = "<group>"; };
 		4FC24B22988A8056A761BCA4 /* MediaViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaViews.swift; sourceTree = "<group>"; };
 		54B8612B815473FF0E301EDF /* ProvidersView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProvidersView.swift; sourceTree = "<group>"; };
 		57E02A921705E062DDD49B4A /* MessageViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageViews.swift; sourceTree = "<group>"; };
@@ -117,6 +121,7 @@
 		69B885343F2509C814678FFA /* HermesWatchApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HermesWatchApp.swift; sourceTree = "<group>"; };
 		6CDAD721460ADCBB56CBF826 /* Hermes.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Hermes.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		76A3290D131CF1FB491CEE01 /* RoutinesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoutinesView.swift; sourceTree = "<group>"; };
+		7E7B622E8E681666DC39B6E6 /* WatchStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchStore.swift; sourceTree = "<group>"; };
 		7EEC765FFE4393FA90C0FCC6 /* MicrophoneGuard.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MicrophoneGuard.m; sourceTree = "<group>"; };
 		7F36FC94C7AAF9846EF1FA77 /* Pulse.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Pulse.swift; sourceTree = "<group>"; };
 		80AA602D57B5CF0478CF4B0A /* CapabilitiesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CapabilitiesView.swift; sourceTree = "<group>"; };
@@ -140,6 +145,7 @@
 		CA7300215777EC5793BDA26A /* ChatsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatsView.swift; sourceTree = "<group>"; };
 		CDB6165A4A9C1636AF1BE1C4 /* MicrophoneGuard.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MicrophoneGuard.h; sourceTree = "<group>"; };
 		CF9EE6D2E5659615A2C9586B /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
+		D4EFACDC5AB5AB6CE2565840 /* WatchState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchState.swift; sourceTree = "<group>"; };
 		D6D02224C00257AD3011D4BB /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
 		E1DC78D6FAD92117DC55368E /* BotEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotEditorView.swift; sourceTree = "<group>"; };
 		E3DB265BAA5CA52D3768D17A /* PlanViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlanViews.swift; sourceTree = "<group>"; };
@@ -166,6 +172,9 @@
 				69B885343F2509C814678FFA /* HermesWatchApp.swift */,
 				EEF53783D0EDB0D8B3B99C97 /* Info.plist */,
 				D6D02224C00257AD3011D4BB /* RootView.swift */,
+				496E850CBB23C4C45FCD2302 /* TalkView.swift */,
+				D4EFACDC5AB5AB6CE2565840 /* WatchState.swift */,
+				7E7B622E8E681666DC39B6E6 /* WatchStore.swift */,
 			);
 			path = HermesWatch;
 			sourceTree = "<group>";
@@ -393,8 +402,11 @@
 				A2CF4A547A947870E9BAC1CE /* JSONValue.swift in Sources */,
 				8C71213B1445CA46253F27C4 /* Plans.swift in Sources */,
 				F51362F8BD6BC7C36855D04C /* RootView.swift in Sources */,
+				916DBA4943385435221D79DC /* TalkView.swift in Sources */,
 				983520D21EE3CD4737611746 /* ToolActivity.swift in Sources */,
 				CE40391D67FF91530F8D86B9 /* WatchRelayMessages.swift in Sources */,
+				1B4540C75D698111C8793D4A /* WatchState.swift in Sources */,
+				01FE29F51EEE1747C5EFC3E2 /* WatchStore.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -524,7 +536,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 31;
+				CURRENT_PROJECT_VERSION = 37;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = HermesWatch/Info.plist;
 				MARKETING_VERSION = 1.0;
@@ -546,7 +558,7 @@
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Hermes/CarPlay.simulator.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 31;
+				CURRENT_PROJECT_VERSION = 37;
 				GCC_ENABLE_OBJC_EXCEPTIONS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Hermes/Info.plist;
@@ -568,7 +580,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 31;
+				CURRENT_PROJECT_VERSION = 37;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = HermesWatch/Info.plist;
 				MARKETING_VERSION = 1.0;
@@ -590,7 +602,7 @@
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Hermes/CarPlay.simulator.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 31;
+				CURRENT_PROJECT_VERSION = 37;
 				GCC_ENABLE_OBJC_EXCEPTIONS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Hermes/Info.plist;
