@@ -37,12 +37,9 @@ import tempfile
 
 import actions
 import author
-import capture
-import companion
 import engine
 import history
 import paths
-import rules_email
 import runlog
 import feed
 import storage
@@ -76,6 +73,38 @@ def _atomic_write(path, doc):
     with os.fdopen(fd, "w") as f:
         json.dump(doc, f, indent=1)
     os.replace(tmp, path)
+
+
+def _load_pending(path=None):
+    """Legacy pending-rules store (state/rules_pending.json); mail authoring
+    is gone, this only lets the app resolve/discard already-pending rules."""
+    try:
+        with open(path or paths.under("state", "rules_pending.json")) as f:
+            doc = json.load(f)
+    except FileNotFoundError:
+        doc = {}
+    return {"pending": doc.setdefault("pending", {})}
+
+
+def _save_pending(state, path=None):
+    _atomic_write(path or paths.under("state", "rules_pending.json"),
+                  state)
+
+
+def _load_captures(path=None):
+    """Legacy pending-capture store (state/capture_pending.json)."""
+    try:
+        with open(path or paths.under("state", "capture_pending.json")) as f:
+            doc = json.load(f)
+    except FileNotFoundError:
+        doc = {}
+    pend = doc.get("pending")
+    return {"pending": pend if isinstance(pend, dict) else {}}
+
+
+def _save_captures(state, path=None):
+    _atomic_write(path or paths.under("state", "capture_pending.json"),
+                  state)
 
 
 def _last_run(runs, flow_id):
@@ -396,8 +425,8 @@ def snapshot(flows_path=None, engine_state_path=None, pending_path=None,
                                      if engine_state_path
                                      else engine.ENGINE_STATE)
     runs = state.get("runs", {})
-    pending = rules_email.load_pending(pending_path)["pending"]
-    captures = capture.load_pending(capture_pending_path)["pending"]
+    pending = _load_pending(pending_path)["pending"]
+    captures = _load_captures(capture_pending_path)["pending"]
     doc = {
         "generated": runlog.now(),
         "flows": [{
@@ -420,7 +449,8 @@ def snapshot(flows_path=None, engine_state_path=None, pending_path=None,
             "secret": _unlock_secret(e.get("flow")),
             "steps": [s["type"] for s in (e.get("flow") or {}).get(
                 "steps", [])],
-            "prompt": capture.build_rule_chat_prompt(e.get("flow") or {"id": slug}),
+            "prompt": "Review or approve the suggested flow \"%s\"."
+                % ((e.get("flow") or {}).get("name") or slug),
         } for slug, e in sorted(pending.items())],
         "captures": [{
             "id": str(mid),
@@ -432,7 +462,8 @@ def snapshot(flows_path=None, engine_state_path=None, pending_path=None,
             "orig_subject": e.get("orig_subject") or e.get("subject") or "",
             "enc_names": e.get("enc_names") or [],
             "asked_at": e.get("asked_at") or "",
-            "prompt": capture.build_password_chat_prompt({**e, "id": str(mid)}),
+            "prompt": "Ask me for the password to \"%s\" and save it in my Vault."
+                % (e.get("orig_subject") or e.get("subject") or "the encrypted attachment"),
         } for mid, e in sorted(captures.items(), key=lambda kv: str(kv[1].get("asked_at") or ""), reverse=True)],
         "actions": actions.list_actions(),
         # S11: vault pdf-passwords, redacted (names + pattern hints + pw
@@ -543,22 +574,22 @@ def apply_request(req, flows_path=None, pending_path=None):
             return False, "feed-feedback: %s" % e
     if action == "dismiss-capture":
         cid = str(req.get("id") or "")
-        cap = capture.load_pending()
+        cap = _load_captures()
         if cid not in cap["pending"]:
             return False, "dismiss-capture: no pending capture %r" % cid
         cap["pending"].pop(cid, None)
-        capture.save_pending(cap)
+        _save_captures(cap)
         history.emit("dismiss", cid, actor="mazin", meta={"kind": "capture"})
         return True, "capture %s dismissed" % cid
     if action in ("approve", "reject"):
         slug = str(req.get("slug") or "")
-        pending = rules_email.load_pending(pending_path)
+        pending = _load_pending(pending_path)
         entry = pending["pending"].get(slug)
         if entry is None:
             return False, "%s: no pending rule %r" % (action, slug)
         if action == "reject":
             pending["pending"].pop(slug, None)
-            rules_email.save_pending(pending, pending_path)
+            _save_pending(pending, pending_path)
             history.emit("dismiss", slug, actor="mazin",
                          meta={"kind": "rule-reject"})
             return True, "rejected pending rule %s" % slug
@@ -566,7 +597,7 @@ def apply_request(req, flows_path=None, pending_path=None):
         fid, how = author.arm(flow, flows_path or author.DEFAULT_FLOWS)
         engine.load_flows(flows_path or author.DEFAULT_FLOWS)
         pending["pending"].pop(slug, None)
-        rules_email.save_pending(pending, pending_path)
+        _save_pending(pending, pending_path)
         return True, "armed %s (%s) from pending rule" % (fid, how)
     if action == "describe":
         text = str(req.get("text") or "").strip()
@@ -676,42 +707,14 @@ def run_rule(req, flows_path=None):
     mid = str(req.get("message") or "")
     msg, atts, src = None, [], ""
     if mid:
-        try:
-            msg = companion.read_one(mid)
-            msg["id"] = mid
-            src = "requested message"
-        except Exception as e:
-            return False, "%s: message %r unreadable: %s" % (action, mid, e)
+        msg, src = {"id": mid}, "requested message id"
     else:
-        # newest-first live INBOX scan for a message the flow matches
-        try:
-            candidates = companion.list_inbox(limit=25)
-        except Exception:
-            candidates = []
-        for meta in candidates:
-            cmid = str(meta.get("id") or "")
-            if not cmid:
-                continue
-            try:
-                cand = companion.read_one(cmid)
-            except Exception:
-                continue
-            cand["id"] = cmid
-            if engine.matches(flow, cand):
-                msg, src = cand, "newest matching INBOX mail"
-                break
-        if msg is None:
-            hist = _history_message(fid)
-            if hist is not None:
-                msg, src = hist, "run history"
+        hist = _history_message(fid)
+        if hist is not None:
+            msg, src = hist, "run history"
     if msg is None:
-        return False, ("%s: no message for flow %r (no INBOX match, no "
-                       "history); pass \"message\": \"<id>\"" % (action, fid))
-
-    # attachment bytes are a read-only fetch (mail MCP, mailbox untouched):
-    # both dry-run and real runs see the real pipeline inputs
-    atts = companion.fetch_attachments(msg["id"], msg.get("attachments")) \
-        if msg.get("attachments") else []
+        return False, ("%s: no message for flow %r (no run history); pass "
+                       "\"message\": \"<id>\"" % (action, fid))
 
     engine_state = engine.load_engine_state()
     key = engine.run_key(fid, str(msg.get("id")))

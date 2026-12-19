@@ -8,11 +8,6 @@ Any feed change is recorded as a `feed` history event (added/dropped ids);
 the seen ledger stays analytics-only -- it never gates a candidate.
 
 Candidate sources
-  mail      the newest primary-mailbox connector snapshot
-            (snapshots/primary-*.json, fetched by the operator/Hermes session
-            via the hosted gmail connector -- the access proven in
-            gmail-flows-v3). Action-worthy mail only; sender/thread history
-            weights come from the S3 signal aggregates + raw history.
   meetings  state/meetings.json drafts: prep before a future meeting,
             follow-up/recap after a past one, notes flagged when present.
   vexa      a meeting starting <2h away with a meet link becomes a record-it
@@ -56,8 +51,6 @@ import recorder
 import tasks_ingest
 
 SNAPSHOT_GLOB = "primary-*.json"
-PROMPT_BOOST = 0.10         # entities the compiled prompt names score higher
-MUSE_PRIOR_BOOST = 0.10     # per unit of muse prior weight (S8, max +0.10)
 TITLE_WORDS = 12
 EVIDENCE_WORDS = 8
 VEXA_WINDOW_H = 2           # record-it window: meeting starts within 2h
@@ -84,171 +77,16 @@ def _words(text, limit):
     return " ".join(str(text or "").split()[:limit])
 
 
-def _email(sender):
-    m = re.search(r"[\w.+'-]+@[\w.-]+\.\w+", str(sender or ""))
-    return m.group(0).lower() if m else str(sender or "").lower()
-
-
 def _clamp(v):
     return max(0.0, min(1.0, v))
 
 
-# ------------------------------------------------------------------ mail
-
-def newest_primary_snapshot(dirpath=None):
-    """Newest primary-mailbox snapshot path, or None."""
-    d = dirpath or paths.under("snapshots")
-    try:
-        names = sorted(n for n in os.listdir(d)
-                       if n.startswith("primary-") and n.endswith(".json"))
-    except OSError:
-        return None
-    return os.path.join(d, names[-1]) if names else None
-
-
-def load_primary_snapshot(path=None):
-    """Messages from the newest primary snapshot; [] when none/corrupt."""
-    path = path or newest_primary_snapshot()
-    if not path:
-        return []
-    try:
-        with open(path) as f:
-            doc = json.load(f)
-    except (OSError, ValueError):
-        return []
-    if isinstance(doc, dict):
-        return doc.get("messages") or []
-    return doc if isinstance(doc, list) else []
-
-
-def _action_worthy(msg):
-    subject = str(msg.get("subject") or "").lower()
-    labels = set(msg.get("labels") or msg.get("labelIds") or [])
-    if "IMPORTANT" in labels:
-        return True
-    return any(stem in subject for stem in ACTION_STEMS)
-
-
-def mail_candidates(msgs=None, events=None, signals_doc=None, prompt_ents=None,
-                    priors=None):
-    """Cards from the primary snapshot; sender/thread history weights.
-
-    Near-duplicate collapse (S6): messages sharing sender + thread + action
-    kind collapse into ONE card -- the newest message carries the id, the
-    strongest label of the group sets the importance bonus, and meta.similar
-    counts the merged messages. A busy thread can no longer fill the feed
-    with look-alike cards.
-
-    S8 muse priors: a sender named in the muse priors doc gets up to
-    MUSE_PRIOR_BOOST added, scaled by its prior weight in [0,1].
-    """
-    events = history.events() if events is None else events
-    signals_doc = signals_doc if signals_doc is not None else {}
-    prompt_ents = (brain.prompt_entities()
-                   if prompt_ents is None else prompt_ents)
-    priors = brain.load_priors() if priors is None else priors
-
-    per_sender = {}   # sender email -> {history type: n}
-    for e in events:
-        ent = str(e.get("entity", ""))
-        if "@" in ent:
-            types = per_sender.setdefault(ent.lower(), {})
-            t = str(e.get("type"))
-            types[t] = types.get(t, 0) + 1
-    thread_counts = {}
-    for m in msgs or []:
-        tid = str(m.get("thread") or m.get("threadId") or m.get("id") or "")
-        thread_counts[tid] = thread_counts.get(tid, 0) + 1
-
-    groups = {}   # (sender, thread, action kind) -> [msg, ...]
-    for m in msgs or []:
-        if not _action_worthy(m):
-            continue
-        if not str(m.get("id") or m.get("messageId") or ""):
-            continue
-        sender = _email(m.get("from") or m.get("sender"))
-        tid = str(m.get("thread") or m.get("threadId") or m.get("id") or "")
-        key = (sender, tid, _action_kind(m.get("subject")))
-        groups.setdefault(key, []).append(m)
-
-    cards = []
-    for (sender, tid, _kind), members in groups.items():
-        # deterministic: oldest first, so the newest message carries the card
-        members.sort(key=lambda mm: (_parse_ts(mm.get("date")
-                                               or mm.get("messageTimestamp"))
-                                     or datetime.min.replace(
-                                         tzinfo=timezone.utc),
-                                     str(mm.get("id") or "")))
-        m = members[-1]
-        n = len(members)
-        mid = str(m.get("id"))
-        important = any("IMPORTANT" in
-                        set(mm.get("labels") or mm.get("labelIds") or [])
-                        for mm in members)
-        hist = per_sender.get(sender, {})
-        approved = hist.get("approve", 0) + hist.get("like", 0)
-        disliked = hist.get("dismiss", 0) + hist.get("delete", 0)
-        sig = float((signals_doc.get("entities", {}).get(sender) or
-                     {}).get("score", 0.0) or 0.0)
-        thread_n = thread_counts.get(tid, 1)
-
-        importance = 0.30
-        if important:
-            importance += 0.10
-        importance += 0.05 * min(max(thread_n - 1, 0), 4)   # live thread buzz
-        importance += 0.05 * min(approved, 6)               # sender history
-        importance += 0.10 if sig > 0 else (-0.10 if sig < 0 else 0.0)
-        importance -= 0.05 * min(disliked, 4)
-        if sender in prompt_ents:      # the compiled task prompt knows it
-            importance += PROMPT_BOOST
-        pw = priors.get(sender, 0.0)   # muse says this sender deserves eyes
-        importance += MUSE_PRIOR_BOOST * float(pw)
-        importance = _clamp(importance)
-
-        if approved:
-            evidence = "%d approvals for this sender" % approved
-        elif disliked:
-            evidence = "%d past dismissals" % disliked
-        elif thread_n > 1:
-            evidence = "thread has %d new messages" % thread_n
-        else:
-            evidence = "first seen from this sender"
-        meta = {"sender": sender,
-                "ts": str(m.get("date")
-                          or m.get("messageTimestamp") or ""),
-                "thread": tid}
-        if n > 1:
-            meta["similar"] = n       # collapsed near-duplicate count
-        cards.append({
-            "id": "mail:%s" % mid,
-            "kind": "mail",
-            "title": _words(re.sub(r"^\[[^\]]+\]\s*", "",
-                                   str(m.get("subject") or "(no subject)")),
-                            TITLE_WORDS),
-            "evidence": _words(evidence, EVIDENCE_WORDS),
-            "importance": round(importance, 4),
-            "bot": choose_bot("mail", events),
-            "meta": meta,
-        })
-    return cards
-
-
-def _action_kind(subject):
-    """Coarse action kind of a mail (first action stem); dedupe key part."""
-    s = str(subject or "").lower()
-    for stem in ACTION_STEMS:
-        if stem in s:
-            return stem
-    return "message"
-
-
-# -------------------------------------------------------------- meetings
+# ----------------------------------------------------------------- meetings
 
 def _parse_ts(ts):
     try:
-        dt = datetime.fromisoformat(str(ts))
-        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
-    except (TypeError, ValueError):
+        return datetime.fromisoformat(str(ts or "").replace("Z", "+00:00"))
+    except ValueError:
         return None
 
 
@@ -458,16 +296,6 @@ def rank_into_feed(candidates, path=None, events=None):
     return new
 
 
-def _signals_doc():
-    """The live S3 signal aggregates; {} when missing/corrupt."""
-    try:
-        with open(compact.signals_path()) as f:
-            doc = json.load(f)
-        return doc if isinstance(doc, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
 def task_candidates(tasks=None):
     """Candidate cards from agent-ingested tasks (S8); [] when none queued."""
     tasks = tasks_ingest.pending_tasks() if tasks is None else tasks
@@ -485,8 +313,6 @@ def collect(now=None, snapshot_path=None, meetings_state=None, events=None,
     cards = []
     cards += meeting_candidates(meetings_state, events=events, now=now)
     cards += vexa_candidates((meetings_state or {}).get("meetings", {}), now=now)
-    cards += mail_candidates(load_primary_snapshot(snapshot_path),
-                             events=events, signals_doc=_signals_doc())
     cards += task_candidates(tasks)
     return cards
 

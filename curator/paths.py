@@ -7,12 +7,12 @@ GMAIL_WF_DATA_DIR (env var) and defaults to ~/.hermes/gmail-workflows-data.
 
 The repo holds code and tests only; secrets (state/secrets.*) live in the
 data dir with mode 0600. Every module imports its paths from here so a
-checkout anywhere (e.g. mesher-tob/gmail-workflows) finds the same data.
+checkout anywhere (e.g. mesher-tob/curator) finds the same data.
 """
 import os
 
 DEFAULT_DATA_DIR = os.path.join(os.path.expanduser("~"),
-                                ".hermes", "gmail-workflows-data")
+                                ".hermes", "curator")
 
 
 def data_dir():

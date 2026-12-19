@@ -1,16 +1,13 @@
 """Tests for console.py -- app bridge snapshot + request apply (S3)."""
-import base64
 import datetime
 import json
 import os
 
 import pytest
 
-import companion
 import console
 import engine
 import runlog
-import rules_email
 
 FLOW_A = {
     "id": "flow-a", "name": "Flow A", "watch_mailbox": "active",
@@ -113,23 +110,26 @@ def test_apply_approve_and_reject_pending_rule(env):
     pending = {"pending": {"rule-b": {"flow": dict(RULE_FLOW),
                                       "from": "x@y.z", "msg_id": "m1",
                                       "proposed_at": "t"}}}
-    rules_email.save_pending(pending, env["pending"])
+    with open(env["pending"], "w") as f:
+        json.dump(pending, f)
     _request(env, "1.json", {"action": "reject", "slug": "rule-b"})
     _request(env, "2.json", {"action": "approve", "slug": "nope"})
     recs = console.apply(flows_path=env["flows"], pending_path=env["pending"])
     assert [r["ok"] for r in recs] == [True, False]
     # rejection removed it before approve could... order: 1 then 2
-    pending_now = rules_email.load_pending(env["pending"])["pending"]
+    with open(env["pending"]) as f:
+        pending_now = json.load(f).get("pending", {})
     assert "rule-b" not in pending_now
     # re-propose and approve for real
-    rules_email.save_pending({"pending": {"rule-b": dict(
-        pending["pending"]["rule-b"])}}, env["pending"])
+    with open(env["pending"], "w") as f:
+        json.dump({"pending": dict(pending["pending"]["rule-b"])}, f)
     _request(env, "3.json", {"action": "approve", "slug": "rule-b"})
     recs = console.apply(flows_path=env["flows"], pending_path=env["pending"])
     assert recs[0]["ok"]
     flows = engine.load_flows(env["flows"])
     assert any(f["id"] == "rule-b" for f in flows)
-    assert rules_email.load_pending(env["pending"])["pending"] == {}
+    with open(env["pending"]) as f:
+        assert json.load(f).get("pending", {}) == {}
 
 
 def test_apply_describe_parks_change_proposal(env):
@@ -294,7 +294,7 @@ MSG = {"id": "mid-1", "from": "a@sbi.example", "subject": "alpha stmt",
 
 @pytest.fixture
 def rule_env(env, tmp_path, monkeypatch):
-    """Isolate every runtime path the rule runner touches; fake the mail MCP."""
+    """Isolate every runtime path the rule runner touches."""
     state = {"runs": {}}
 
     def load_state(path=None):
@@ -311,16 +311,18 @@ def rule_env(env, tmp_path, monkeypatch):
     monkeypatch.setattr(engine, "NOTIFY_LOG", str(tmp_path / "notify.jsonl"))
     monkeypatch.setattr(engine, "BOT_QUEUE_DIR", str(tmp_path / "bot_queue"))
     monkeypatch.setattr(runlog, "LOG_FILE", str(tmp_path / "runs.jsonl"))
-    monkeypatch.setattr(companion, "list_inbox",
-                        lambda limit=20: [{"id": MSG["id"]}])
-    monkeypatch.setattr(companion, "read_one", lambda mid: dict(MSG))
-    monkeypatch.setattr(companion, "fetch_attachments",
-                        lambda mid, manifest: [
-                            {"name": a["name"],
-                             "b64": base64.b64encode(b"%PDF-fake").decode()}
-                            for a in manifest])
     captured = []
     log_file = str(tmp_path / "runs.jsonl")
+    # seed run history: the post-curator rule runner resolves messages from
+    # run history (mail mirror is gone), attachments always run empty
+    hist = {"run": 1, "workflow": "console", "ts": "t", "actions": [],
+            "outcome": "ok", "trigger_message_ids": ["mid-1"],
+            "detail": {"mode": "live", "runs": [
+                {"flow_id": "flow-s", "message_id": "mid-1",
+                 "sender": MSG["from"], "subject": MSG["subject"],
+                 "status": "ok", "steps": []}]}}
+    with open(log_file, "a") as f:
+        f.write(json.dumps(hist) + "\n")
 
     def fake_log(workflow, ids, actions, outcome, detail=None, path=None):
         rec = {"run": 50 + len(captured), "workflow": workflow, "ts": "t",
@@ -369,7 +371,7 @@ def test_test_dry_run_writes_nothing_and_traces(rule_env):
     run = log["detail"]["runs"][0]
     assert run["flow_id"] == "flow-s" and run["message_id"] == "mid-1"
     statuses = [s["status"] for s in run["steps"]]
-    assert statuses == ["ok", "ok", "ok"]  # attachment, save(dry), notify(dry)
+    assert statuses == ["skipped", "skipped", "ok"]  # no atts; notify(dry)
     assert "dry-run" in run["steps"][2]["note"]
 
 
@@ -392,30 +394,29 @@ def test_rerun_is_idempotent_and_force_redo_once(rule_env):
     notify_path = os.path.join(rule_env["tmp"], "notify.jsonl")
     lines = open(notify_path).read().strip().splitlines()
     assert len(lines) == 1  # exactly one notification for the (rule, message)
-    saved = os.path.join(rule_env["tmp"], "results", "flow-s")
-    assert sorted(os.listdir(saved)) == ["mid-1-stmt.pdf"]
+    results = os.path.join(rule_env["tmp"], "results")
+    assert not os.path.exists(results) or not os.listdir(results)  # no atts
     assert rule_env["state"]["runs"][key]["status"] == "done"
 
 
-def test_test_unknown_flow_and_unresolvable_message(rule_env, monkeypatch):
+def test_test_unknown_flow_and_unresolvable_message(rule_env):
     _request(rule_env, "1.json", {"action": "test", "flow": "nope"})
     recs = console.apply(flows_path=rule_env["flows"],
                          pending_path=rule_env["pending"])
     assert not recs[0]["ok"] and "no flow" in recs[0]["detail"]
-    # no matching INBOX mail (subject mismatch) and no history file: reject
-    other = dict(MSG, id="mid-2", subject="unrelated")
-    monkeypatch.setattr(companion, "list_inbox",
-                        lambda limit=20: [{"id": "mid-2"}])
-    monkeypatch.setattr(companion, "read_one", lambda mid: dict(other))
-    _request(rule_env, "2.json", {"action": "test", "flow": "flow-s"})
+    # a flow with no run history and no requested message: clean rejection
+    flows = json.load(open(rule_env["flows"]))
+    flows["flows"].append(dict(FLOW_A, id="flow-n", name="Flow N"))
+    with open(rule_env["flows"], "w") as f:
+        json.dump(flows, f)
+    _request(rule_env, "2.json", {"action": "test", "flow": "flow-n"})
     recs = console.apply(flows_path=rule_env["flows"],
                          pending_path=rule_env["pending"])
     assert not recs[0]["ok"] and "no message for flow" in recs[0]["detail"]
 
 
 def test_test_history_fallback_marks_trace_dry_run(rule_env, monkeypatch):
-    # no live INBOX match -> most recent runs.jsonl match for the flow
-    monkeypatch.setattr(companion, "list_inbox", lambda limit=20: [])
+    # no live inbox (mail mirror gone) -> most recent runs.jsonl match
     hist = {"run": 7, "workflow": "router", "ts": "2026-12-18T09:00:00+00:00",
             "detail": {"mode": "live", "runs": [
                 {"flow_id": "flow-s", "message_id": "old-1",

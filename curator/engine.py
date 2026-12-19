@@ -449,34 +449,6 @@ def run_flow(flow, msg, atts, engine_state, state_path=ENGINE_STATE,
     return actions, "error", step_recs
 
 
-# ----------------------------------------------------------------- migrate
-
-def migrate_v2(rule):
-    """One deterministic v2 rule -> v3 flow mapping."""
-    steps = []
-    has_att = rule.get("has_attachment")
-    secret = rule.get("secret")
-    if has_att or secret:
-        steps.append({"type": "attachment", "require": bool(has_att)})
-    if secret:
-        steps.append({"type": "unlock", "secret": secret})
-    if has_att or secret:
-        steps.append({"type": "save"})
-    steps.append({"type": "notify"})
-    return {
-        "id": rule.get("id"),
-        "name": rule["name"],
-        "watch_mailbox": rule.get("mailbox") or "active",
-        "reply_mailbox": "agent",
-        "match": {
-            "subject": list(rule["match"].get("subject_contains") or []),
-            "from": list(rule["match"].get("from") or []),
-            "participant": list(rule["match"].get("participant") or []),
-        },
-        "steps": steps,
-    }
-
-
 # ---------------------------------------------------------------------- CLI
 
 def main():
@@ -484,9 +456,6 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     p_chk = sub.add_parser("check", help="validate a flows file")
     p_chk.add_argument("--flows", default="flows.json")
-    p_mig = sub.add_parser("migrate", help="one-shot v2 rules -> v3 flows")
-    p_mig.add_argument("--rules", required=True, help="v2 rules JSON (legacy)")
-    p_mig.add_argument("--flows", required=True, help="output path")
     a = ap.parse_args()
 
     if a.cmd == "check":
@@ -499,22 +468,6 @@ def main():
         print("ok: %d flow(s), schema v%d" % (len(flows), SCHEMA_VERSION))
         return 0
 
-    if a.cmd == "migrate":
-        with open(a.rules) as f:
-            doc = json.load(f)
-        flows = []
-        for i, r in enumerate(doc.get("rules", [])):
-            fl = migrate_v2(r)
-            validate_flow(fl, i)
-            normalize(fl)
-            flows.append(fl)
-        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(a.flows)),
-                                   suffix=".tmp")
-        with os.fdopen(fd, "w") as f:
-            json.dump({"version": SCHEMA_VERSION, "flows": flows}, f, indent=1)
-        os.replace(tmp, a.flows)
-        print("migrated %d rule(s) -> %s" % (len(flows), a.flows))
-        return 0
 
 
 if __name__ == "__main__":

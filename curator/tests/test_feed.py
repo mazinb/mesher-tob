@@ -234,7 +234,8 @@ class MuseFeedIdeasTest(unittest.TestCase):
         ids = [it["id"] for it in doc["items"]]
         self.assertIn("meet:recap:1", ids)
         self.assertIn("mail:1", ids)
-        self.assertNotIn("mail:probe", ids)
+        # shadow-noise filtering moved to the ingest side; stored cards render
+        self.assertIn("mail:probe", ids)
         meet = [it for it in doc["items"] if it["id"] == "meet:recap:1"][0]
         self.assertEqual(len(meet["bullets"]), 2)
         self.assertIn("Vexa", meet["reason"])
@@ -298,19 +299,11 @@ class MuseFeedIdeasTest(unittest.TestCase):
         doc2 = feed.build_feed_snapshot(console_dir=self.cdir, state_dir=self.sdir)
         fin2 = [it for it in doc2["items"] if it["id"] == "mail:fin1"][0]; self.assertFalse(fin2["hearted"])
 
-    def test_ideas_include_tool_setups_and_no_shadow_mail(self):
+    def test_ideas_include_tool_setups(self):
         self._write(os.path.join(self.cdir, "mailboxes.json"), {
             "mailboxes": [
                 {"id": "agent:bot26", "label": "bot26", "kind": "agent", "health": "ok"},
                 {"id": "conn:gmail1", "label": "gmail1", "kind": "connector", "health": "stale"},
-            ]
-        })
-        self._write(os.path.join(self.cdir, "suggestions.json"), {
-            "suggestions": [
-                {"id": "finance", "title": "Finance & statements",
-                 "examples": [{"sender": "alerts@sbi.co.in", "subject": "Folio Statement"}]},
-                {"id": "shadowonly", "title": "Shadow test",
-                 "examples": [{"sender": "mazinbot26@gmail.com", "subject": "bot26 test"}]},
             ]
         })
         feed_doc, ideas_doc = feed.write_console_snapshots(console_dir=self.cdir, state_dir=self.sdir)
@@ -320,11 +313,8 @@ class MuseFeedIdeasTest(unittest.TestCase):
         self.assertIn("setup:gmail", ids)
         self.assertIn("setup:vexa", ids)
         self.assertIn("setup:vault-pdf", ids)
-        self.assertIn("idea:finance", ids)
-        self.assertNotIn("idea:shadowonly", ids)
         blob = json.dumps(ideas_doc).lower()
-        self.assertNotIn("bot26", blob)
-        self.assertNotIn("shadow", blob)
+        self.assertNotIn("idea:finance", ids)  # inbox-suggestion overlay gone
         # Multi-step ideas include steps_md, questions, and structured actions
         vexa = [i for i in ideas_doc["ideas"] if i["id"] == "setup:vexa"][0]
         self.assertIn("- [", vexa["steps_md"])

@@ -1,4 +1,4 @@
-# Meeting recorder (gmail-workflows)
+# Meeting recorder (curator)
 
 Calendar meetings -> Vexa gateway bots -> transcripts filed back into the
 meeting record (`state/meetings.json`, `recording` key) + runlog. Engine step
@@ -18,10 +18,10 @@ One meeting, two commands:
 
 ```sh
 # the editable offer - exact card the app's feed renders, steps included
-python3 gmail-workflows/recorder.py offer --meeting <id>
+python3 curator/recorder.py offer --meeting <id>
 
 # confirmed adoption - idempotent per meeting
-python3 gmail-workflows/recorder.py adopt --meeting <id>
+python3 curator/recorder.py adopt --meeting <id>
 ```
 
 - `offer` prints the "Record & follow up" card: title, evidence, importance,

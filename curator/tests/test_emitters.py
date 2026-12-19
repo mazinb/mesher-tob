@@ -11,12 +11,10 @@ from types import SimpleNamespace
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import author  # noqa: E402
-import capture  # noqa: E402
 import console  # noqa: E402
 import engine  # noqa: E402
 import history  # noqa: E402
 import meeting  # noqa: E402
-import rules_email  # noqa: E402
 import runlog  # noqa: E402
 
 VALID_FLOW = {
@@ -94,19 +92,18 @@ class ConsoleEventsTest(EnvTest):
 
     def test_reject_emits_dismiss(self):
         pend = os.path.join(self.tmp.name, "rules_pending.json")
-        rules_email.save_pending({"pending": {"s1": {"flow": VALID_FLOW}}},
-                                 pend)
+        with open(pend, "w") as f:
+            json.dump({"pending": {"s1": {"flow": VALID_FLOW}}}, f)
         ok, detail = console.apply_request({"action": "reject", "slug": "s1"},
                                            pending_path=pend)
         self.assertTrue(ok, detail)
         self.assertIn(("dismiss", "s1", "mazin"), self.events())
 
     def test_dismiss_capture_emits_dismiss(self):
-        cap = os.path.join(self.tmp.name, "capture_pending.json")
-        old = capture.PENDING_FILE
-        self.addCleanup(setattr, capture, "PENDING_FILE", old)
-        capture.PENDING_FILE = cap
-        capture.save_pending({"pending": {"mid1": {"secret": "s"}}}, cap)
+        cap = os.path.join(self.tmp.name, "state", "capture_pending.json")
+        os.makedirs(os.path.dirname(cap), exist_ok=True)
+        with open(cap, "w") as f:
+            json.dump({"pending": {"mid1": {"secret": "s"}}}, f)
         ok, detail = console.apply_request({"action": "dismiss-capture",
                                             "id": "mid1"})
         self.assertTrue(ok, detail)
@@ -114,8 +111,9 @@ class ConsoleEventsTest(EnvTest):
 
     def test_approve_goes_through_arm(self):
         pend = os.path.join(self.tmp.name, "rules_pending.json")
-        rules_email.save_pending({"pending": {"s1": {"flow": dict(
-            VALID_FLOW, id="f2")}}}, pend)
+        with open(pend, "w") as f:
+            json.dump({"pending": {"s1": {"flow": dict(
+                VALID_FLOW, id="f2")}}}, f)
         ok, detail = console.apply_request({"action": "approve", "slug": "s1"},
                                            flows_path=self._flows_file(),
                                            pending_path=pend)

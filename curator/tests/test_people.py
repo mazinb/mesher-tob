@@ -9,7 +9,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import people  # noqa: E402
 import engine  # noqa: E402
-import trigger  # noqa: E402
 
 
 def tmpstate():
@@ -81,66 +80,6 @@ class ResolveAndParticipants(unittest.TestCase):
         msg = {"id": "m2", "to": "Some Stranger"}
         self.assertEqual(people.scan_snapshot({"messages": [msg]}, doc)[0]["m2"], [])
         self.assertEqual(doc["people"], {})
-
-
-class TriggerIntegration(unittest.TestCase):
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        engine.NOTIFY_LOG = os.path.join(tmp.name, "notify.jsonl")
-        self.engine_path = os.path.join(tmp.name, "engine.json")
-
-    @staticmethod
-    def _flow(token):
-        return engine.normalize(engine.validate_flow({
-            "id": "p", "name": "P", "watch_mailbox": "active",
-            "reply_mailbox": "agent",
-            "match": {"subject": [], "from": [], "participant": [token]},
-            "steps": [{"type": "notify"}]}))
-
-    def test_scan_resolves_participant_rule(self):
-        msgs = [{"id": "m1", "from": "a@ex.com", "subject": "hello",
-                 "to": "Mazin Biviji <mazin@example.com>"}]
-        pdoc = {"people": {}}
-        state, estate = {"seen": {}}, {"runs": {}}
-        runs, _ = trigger.scan({"messages": msgs}, {}, [self._flow("mazin")],
-                               state, estate, pdoc=pdoc,
-                               engine_path=self.engine_path)
-        self.assertEqual(len(runs), 1)
-        self.assertEqual(runs[0]["flow_id"], "p")
-        # cache learned the named addr during scan
-        self.assertEqual(pdoc["people"]["mazin biviji"], ["mazin@example.com"])
-
-    def test_scan_no_participants_no_match(self):
-        msgs = [{"id": "m1", "from": "a@ex.com", "subject": "hello"}]
-        runs, _ = trigger.scan({"messages": msgs}, {}, [self._flow("zz")],
-                               {"seen": {}}, {"runs": {}}, pdoc={"people": {}},
-                               engine_path=self.engine_path)
-        self.assertEqual(runs, [])
-
-    def test_expand_participants_resolves_names(self):
-        rule = {"id": "p", "name": "P", "match": {"subject_contains": [],
-                                                  "from": [], "participant": ["zoro"]}}
-        doc = {"people": {"zoro": ["z@ex.io"]}}
-        # no participants context: name token swaps to its resolutions
-        exp = people.expand_participants(rule, doc)
-        self.assertEqual(exp["match"]["participant"], ["z@ex.io"])
-        # original untouched
-        self.assertEqual(rule["match"]["participant"], ["zoro"])
-        # direct substring hit on the message participants keeps the token
-        exp2 = people.expand_participants(rule, doc, participants=["zoro@x.io"])
-        self.assertEqual(exp2["match"]["participant"], ["zoro"])
-        # unknown name kept as-is (rule stays unmatched, not widened)
-        exp3 = people.expand_participants(rule, {"people": {}}, participants=["a@b.io"])
-        self.assertEqual(exp3["match"]["participant"], ["zoro"])
-
-    def test_scan_name_token_matches_resolved(self):
-        msgs = [{"id": "m9", "from": "a@ex.com", "subject": "hello", "to": "Zoro"}]
-        pdoc = {"people": {"zoro": ["zoro@ex.io"]}}
-        runs, _ = trigger.scan({"messages": msgs}, {}, [self._flow("zoro")],
-                               {"seen": {}}, {"runs": {}}, pdoc=pdoc,
-                               engine_path=self.engine_path)
-        self.assertEqual([r["flow_id"] for r in runs], ["p"])
 
 
 class Cli(unittest.TestCase):

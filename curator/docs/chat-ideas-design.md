@@ -85,7 +85,7 @@ Same item dict the feed already renders, `kind: "chat"`:
 
 ## Privacy rules
 
-- **Box-only mining.** The scan runs locally in the hourly gmail-workflows
+- **Box-only mining.** The scan runs locally in the hourly curator
   cycle; message bodies never leave the machine. The optional GLM pass calls
   the local brain endpoint on localhost (see pipeline); no external calls.
 - **Minimal card text.** Cards carry clipped title + one-line body only -
@@ -102,7 +102,7 @@ Same item dict the feed already renders, `kind: "chat"`:
   deleted set to mark those anchors permanently dismissed (no re-surfacing
   after a delete, even if the heuristic still fires).
 - Read-only db access; the miner writes only its own files under the
-  gmail-workflows data dir.
+  curator data dir.
 
 ## Pipeline shape
 

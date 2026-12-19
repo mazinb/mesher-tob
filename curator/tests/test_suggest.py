@@ -56,71 +56,6 @@ def msg(mid, subject, sender, labels=(), thread=None):
             "date": iso(NOW)}
 
 
-class MailCandidatesTest(EnvTest):
-
-    def test_action_worthy_filter_and_ids(self):
-        msgs = [msg("m1", "Statement of account for December",
-                    "SBI <enq@camsonline.com>"),
-                msg("m2", "Weekly digest", "news@letters.example")]
-        cards = suggest.mail_candidates(msgs, events=[], signals_doc={})
-        self.assertEqual([c["id"] for c in cards], ["mail:m1"])
-
-    def test_important_label_counts(self):
-        cards = suggest.mail_candidates(
-            [msg("m1", "Totally neutral subject", "a@x.com",
-                 labels=["IMPORTANT"])], events=[], signals_doc={})
-        self.assertEqual(len(cards), 1)
-        self.assertGreaterEqual(cards[0]["importance"], 0.4)
-
-    def test_sender_history_weights_and_evidence(self):
-        events = [{"ts": iso(NOW), "type": "approve", "entity": "sbi@x.com"},
-                  {"ts": iso(NOW), "type": "like", "entity": "sbi@x.com"},
-                  {"ts": iso(NOW), "type": "approve", "entity": "sbi@x.com"}]
-        cards = suggest.mail_candidates(
-            [msg("m1", "statement march", "SBI <SBI@X.COM>")],
-            events=events, signals_doc={})
-        self.assertIn("3 approvals", cards[0]["evidence"])
-        plain = suggest.mail_candidates(
-            [msg("m1", "statement march", "new@x.com")],
-            events=[], signals_doc={})
-        self.assertGreater(cards[0]["importance"], plain[0]["importance"])
-
-    def test_thread_buzz_boost(self):
-        solo = suggest.mail_candidates(
-            [msg("a", "invoice due", "b@x.com")], events=[], signals_doc={})
-        buzz = suggest.mail_candidates(
-            [msg("a", "invoice due", "b@x.com", thread="t1"),
-             msg("b", "Re: invoice due", "c@x.com", thread="t1")],
-            events=[], signals_doc={})
-        self.assertGreater(buzz[0]["importance"], solo[0]["importance"])
-
-    def test_signal_and_prompt_boost(self):
-        sig = {"entities": {"liked@x.com": {"score": 1.0},
-                            "ditched@x.com": {"score": -1.0}}}
-        cards = suggest.mail_candidates(
-            [msg("1", "statement a", "Liked <liked@x.com>"),
-             msg("2", "statement b", "Ditched <ditched@x.com>")],
-            events=[], signals_doc=sig)
-        by = {c["meta"]["sender"]: c["importance"] for c in cards}
-        self.assertGreater(by["liked@x.com"], by["ditched@x.com"])
-        boosted = suggest.mail_candidates(
-            [msg("3", "statement c", "p@x.com")], events=[],
-            signals_doc={}, prompt_ents={"p@x.com": 1.0})
-        self.assertAlmostEqual(boosted[0]["importance"], 0.40, places=3)
-
-    def test_card_word_caps(self):
-        cards = suggest.mail_candidates(
-            [msg("m1", "statement " + " ".join(["word"] * 30), "x@y.com")],
-            events=[], signals_doc={})
-        self.assertEqual(len(cards), 1)
-        self.assertLessEqual(len(cards[0]["title"].split()), 12)
-        self.assertLessEqual(len(cards[0]["evidence"].split()), 8)
-
-    def test_no_snapshot_no_cards(self):
-        self.assertEqual(suggest.mail_candidates([], events=[],
-                                                 signals_doc={}), [])
-
-
 class MeetingCandidatesTest(EnvTest):
 
     def setUp(self):
@@ -291,44 +226,7 @@ class FeedPersistTest(EnvTest):
 
 
 class DedupeTest(EnvTest):
-    """S6: near-duplicate collapse (thread+sender+kind == one card)."""
-
-    def test_same_thread_sender_kind_collapses(self):
-        msgs = [msg("m1", "amazon.com: Sign-in", "Amazon <a@x.com>",
-                    thread="t1"),
-                msg("m2", "Re: amazon.com: Sign-in", "Amazon <a@x.com>",
-                    thread="t1"),
-                msg("m3", "amazon.com: Sign-in", "amazon <A@x.com>",
-                    thread="t1")]
-        cards = suggest.mail_candidates(msgs, events=[], signals_doc={})
-        self.assertEqual([c["id"] for c in cards], ["mail:m3"])  # newest wins
-        self.assertEqual(cards[0]["meta"]["similar"], 3)
-        self.assertEqual(cards[0]["meta"]["thread"], "t1")
-        self.assertEqual(cards[0]["evidence"], "thread has 3 new messages")
-
-    def test_group_importance_takes_strongest_label(self):
-        plain = msg("old", "statement a", "s@x.com", thread="t1")
-        hot = msg("new", "Re: statement a", "s@x.com", thread="t1",
-                  labels=["IMPORTANT"])
-        hot["date"] = iso(NOW + timedelta(minutes=1))  # strictly newest
-        cards = suggest.mail_candidates([plain, hot], events=[],
-                                        signals_doc={})
-        self.assertEqual([c["id"] for c in cards], ["mail:new"])
-        self.assertGreaterEqual(cards[0]["importance"], 0.4)
-
-    def test_different_threads_stay_separate(self):
-        msgs = [msg("a", "sign-in alert", "a@x.com", thread="t1"),
-                msg("b", "sign-in alert", "a@x.com", thread="t2")]
-        cards = suggest.mail_candidates(msgs, events=[], signals_doc={})
-        self.assertEqual([c["id"] for c in cards], ["mail:a", "mail:b"])
-        for c in cards:
-            self.assertNotIn("similar", c["meta"])
-
-    def test_same_thread_different_kinds_stay_separate(self):
-        msgs = [msg("a", "invoice due", "b@x.com", thread="t1"),
-                msg("c", "statement enclosed", "b@x.com", thread="t1")]
-        cards = suggest.mail_candidates(msgs, events=[], signals_doc={})
-        self.assertEqual({c["id"] for c in cards}, {"mail:a", "mail:c"})
+    """Feed-merge: stored look-alikes supersede; no-thread cards never do."""
 
     def test_rank_supersedes_stored_lookalikes(self):
         dup = lambda cid: {"id": cid, "kind": "mail", "title": "Sign-in",
@@ -369,8 +267,11 @@ class DedupeTest(EnvTest):
 class RunEndToEnd(EnvTest):
 
     def test_dry_run_writes_nothing(self):
-        self.snapshot([msg("m1", "statement march", "sbi@x.com")])
-        top, dispatched = suggest.run(dry_run=True, now=NOW)
+        state = {"meetings": {"m1": {"title": "Sync",
+                                     "start": iso(NOW + timedelta(minutes=30)),
+                                     "location": "https://meet.google.com/a-b-c",
+                                     "attendees": []}}}
+        top, dispatched = suggest.run(dry_run=True, now=NOW, meetings_state=state)
         self.assertTrue(top)
         self.assertEqual(dispatched, [])
         self.assertFalse(os.path.exists(

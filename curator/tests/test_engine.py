@@ -233,26 +233,6 @@ class RunIdempotenceTest(unittest.TestCase):
         self.assertEqual(doc["runs"]["sbi-statement:m1"]["status"], "done")
 
 
-class MigrateTest(unittest.TestCase):
-    def test_sbi_rule_maps_to_full_pipeline(self):
-        v2 = {"name": "SBI", "match": {"subject_contains": ["statement"],
-                                       "from": ["sbi"], "participant": []},
-              "has_attachment": True, "secret": "sbi", "mailbox": "gmail_x"}
-        f = engine.validate_flow(engine.migrate_v2(v2))
-        engine.normalize(f)
-        self.assertEqual([s["type"] for s in f["steps"]],
-                         ["attachment", "unlock", "save", "notify"])
-        self.assertEqual(f["watch_mailbox"], "gmail_x")
-        self.assertEqual(f["match"]["subject"], ["statement"])
-
-    def test_plain_rule_maps_to_notify_only(self):
-        v2 = {"name": "p", "match": {"subject_contains": ["hi"], "from": [],
-                                     "participant": []}}
-        f = engine.normalize(engine.validate_flow(engine.migrate_v2(v2)))
-        self.assertEqual([s["type"] for s in f["steps"]], ["notify"])
-        self.assertEqual(f["watch_mailbox"], "active")
-
-
 class RepoFlowsTest(unittest.TestCase):
     def test_repo_flows_json_is_v3_and_valid(self):
         import paths
@@ -320,47 +300,6 @@ class EnabledFieldTest(unittest.TestCase):
         self.assertIsNone(f2["enabled"])  # router treats None as enabled
 
 
-class TriggerScanTest(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        engine.NOTIFY_LOG = os.path.join(self.tmp.name, "notify.jsonl")
-        engine.BOT_QUEUE_DIR = os.path.join(self.tmp.name, "bot_queue")
-        self.engine_path = os.path.join(self.tmp.name, "engine.json")
-
-    def _scan_flow(self):
-        # no unlock/save: keeps the scan side-effect-free beyond tmp dirs
-        return flow(steps=[{"type": "notify", "text": "{name}: {subject}"}],
-                    id="notify-only", name="notify only")
-
-    def test_scan_runs_engine_and_dedupes(self):
-        import trigger
-        snap = {"messages": [
-            msg(**{"id": "a", "from": "alerts@sbi.co.in", "subject": "statement mar"}),
-            msg(**{"id": "b", "subject": "unrelated"}),
-        ]}
-        flows = [self._scan_flow()]
-        state, estate = {"seen": {}}, {"runs": {}}
-        runs, already = trigger.scan(snap, {}, flows, state, estate,
-                                     engine_path=self.engine_path)
-        self.assertEqual((len(runs), already), (1, 0))
-        self.assertEqual(runs[0]["flow"], "notify only")
-        self.assertEqual(runs[0]["status"], "done")
-        # same snapshot again: message already seen -> dedupe, no second run
-        runs2, already2 = trigger.scan(snap, {}, flows, state, estate,
-                                       engine_path=self.engine_path)
-        self.assertEqual((len(runs2), already2), (0, 1))
-
-    def test_dry_run_never_advances_state(self):
-        import trigger
-        snap = {"messages": [msg(**{"id": "a", "from": "x@sbi.co.in",
-                                    "subject": "statement"})]}
-        state, estate = {"seen": {}}, {"runs": {}}
-        runs, _ = trigger.scan(snap, {}, [self._scan_flow()], state, estate,
-                               run=False, engine_path=self.engine_path)
-        self.assertEqual(runs[0]["status"], "matched")
-        self.assertEqual(state["seen"], {})
-        self.assertEqual(estate["runs"], {})
 
 
 if __name__ == "__main__":

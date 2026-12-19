@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for vault_store.py + the S11 wiring (attach/capture/console).
+"""Tests for vault_store.py + the app wiring (attach/console).
 
 The 'pdf-passwords' section of the Hermes vault (vault.json.enc, Fernet,
 flocked) round-trips; migration from legacy secrets.json is one-time and
@@ -13,9 +13,7 @@ import json
 import pytest
 
 import attach
-import capture
 import console
-import rules_email
 import vault_store
 
 
@@ -159,75 +157,6 @@ def test_store_password_falls_back_when_vault_broken(legacy_store):
         assert attach.secret_value("x") == "pw-x"  # via legacy fallback
     finally:
         monkey.undo()
-
-
-# ------------------------------------------------- capture stores to vault
-
-def _reply_env(tmp_path, monkeypatch):
-    seen_path = str(tmp_path / "capture_seen.json")
-    pending_path = str(tmp_path / "capture_pending.json")
-    rules_pending = str(tmp_path / "rules_pending.json")
-    replies = []
-    monkeypatch.setattr(rules_email, "send_reply",
-                        lambda mid, text: replies.append((str(mid), text))
-                        or {"ok": True})
-    pending = {"pending": {"orig-1": {
-        "secret": "sbi-january-statement",
-        "orig_from": "SBI <noreply@sbi.co.in>",
-        "orig_subject": "January statement",
-        "subject": "Fwd: January statement",
-        "from": "Mazin <mazin.biviji1@gmail.com>",
-        "enc_names": ["stmt.pdf"],
-        "asked_at": "2026-12-18T00:00:00+00:00",
-    }}}
-    capture.save_pending(pending, pending_path)
-    return seen_path, pending_path, rules_pending, replies
-
-
-def test_capture_password_reply_stores_into_vault(tmp_path, monkeypatch):
-    vault = str(tmp_path / "vault")
-    monkeypatch.setenv("GMAIL_WF_VAULT_DIR", vault)
-    seen_path, pending_path, rules_pending, replies = \
-        _reply_env(tmp_path, monkeypatch)
-    item = {"id": "r1", "from": "Mazin <mazin.biviji1@gmail.com>",
-            "subject": "Re: Fwd: January statement",
-            "body": "here you go\npassword: hunter2!\n"}
-    records = []
-    capture._password_reply(item, {}, {}, seen_path,
-                            capture.load_pending(pending_path), pending_path,
-                            rules_email.load_pending(rules_pending),
-                            rules_pending, False, records, [])
-    rec = records[0]
-    assert rec["action"] == "pw-applied"
-    assert rec["secret_stored"] == "vault"
-    e = entry(tmp_path / "vault", "sbi-january-statement")
-    assert e["password"] == "hunter2!"
-    # hints describe the ORIGINAL sender/subject, not the reply's
-    assert e["sender_contains"] == "noreply@sbi.co.in"
-    assert "statement" in e["subject_contains"]
-    assert "january" not in e["subject_contains"]  # months are filtered hints
-    # pending consumed, offer parked for the approve-by-reply flow
-    assert capture.load_pending(pending_path)["pending"] == {}
-    assert replies and replies[0][0] == "orig-1"
-
-
-def test_capture_password_reply_falls_back_to_secrets(tmp_path, monkeypatch):
-    monkeypatch.setenv("GMAIL_WF_VAULT_DIR", str(tmp_path / "v"))
-    monkeypatch.setattr(vault_store.PdfVault, "_locked",
-                        lambda self: (_ for _ in ()).throw(OSError("nope")))
-    monkeypatch.setattr(attach, "SECRETS_FILE", str(tmp_path / "secrets.json"))
-    monkeypatch.setattr(attach, "KEY_FILE", str(tmp_path / "secrets.key"))
-    seen_path, pending_path, rules_pending, _ = \
-        _reply_env(tmp_path, monkeypatch)
-    item = {"id": "r2", "from": "Mazin <mazin.biviji1@gmail.com>",
-            "subject": "Re: January statement", "body": "password pw2"}
-    records = []
-    capture._password_reply(item, {}, {}, seen_path,
-                            capture.load_pending(pending_path), pending_path,
-                            rules_email.load_pending(rules_pending),
-                            rules_pending, False, records, [])
-    assert records[0]["secret_stored"] == "secrets"
-    assert attach.secret_value("sbi-january-statement") == "pw2"
 
 
 # ------------------------------------------------------- console visibility

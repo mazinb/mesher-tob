@@ -31,7 +31,6 @@ MAX_CONSOLE_FEED = 20
 MAX_CHAT_CARDS = 5             # chat-idea cards per snapshot (ideas-from-chats S3)
 CHAT_IMPORTANCE_CEILING = 0.8  # chat cards never outrank a recorded meeting (0.86)
 
-_SHADOW_MARKERS = ("mazinbot26", "bot26", "v2-probe", "wf v2 gmail-only probe")
 
 
 def _now_iso(now=None):
@@ -62,11 +61,6 @@ def _read_json(path, default):
     except (FileNotFoundError, ValueError, OSError):
         pass
     return default
-
-
-def _is_shadow_noise(*texts):
-    joined = " ".join(str(t or "") for t in texts).lower()
-    return any(m in joined for m in _SHADOW_MARKERS)
 
 
 def seen_path():
@@ -423,8 +417,6 @@ def build_feed_snapshot(console_dir=None, state_dir=None, feedback_file=None,
             continue
         meta = card.get("meta") if isinstance(card.get("meta"), dict) else {}
         sender = str(meta.get("sender") or "")
-        if _is_shadow_noise(cid, title, sender):
-            continue
         kind = str(card.get("kind") or "mail")
         evidence = str(card.get("evidence") or "").strip()
         if cid in items_by_id:
@@ -452,37 +444,6 @@ def build_feed_snapshot(console_dir=None, state_dir=None, feedback_file=None,
                 "Let's discuss \"%s\" (id: %s). "
                 "Give me the context and tell me if I should take any action."
             ) % (title, cid),
-        }
-
-    # 3. Needs-password / actionable captures (state/capture_pending.json)
-    cap_doc = _read_json(os.path.join(sdir, "capture_pending.json"), {})
-    cap_pending = cap_doc.get("pending") if isinstance(cap_doc.get("pending"), dict) else {}
-    for mid, entry in cap_pending.items():
-        if not isinstance(entry, dict):
-            continue
-        subj = str(entry.get("orig_subject") or entry.get("subject") or "Encrypted attachment")
-        sender = str(entry.get("orig_from") or entry.get("from") or "")
-        if _is_shadow_noise(subj, sender):
-            continue
-        names = [str(n) for n in (entry.get("enc_names") or []) if n]
-        cid = "capture:%s" % mid
-        body = "Waiting for a PDF password to unlock %s." % (
-            ", ".join(names) if names else "an encrypted attachment")
-        items_by_id[cid] = {
-            "id": cid,
-            "icon": "🔐",
-            "title": "Password needed: %s" % subj,
-            "body": body,
-            "bullets": ["From: %s" % sender] if sender else [],
-            "reason": "An encrypted PDF arrived and no matching password was found in your Vault yet.",
-            "timestamp": str(entry.get("asked_at") or ts_now),
-            "kind": "capture",
-            "topic": "finance",
-            "importance": 0.9,
-            "discuss_prompt": (
-                "I want to unlock the encrypted attachment for \"%s\" (capture id: %s). "
-                "Ask me for the password and save it in my Vault so future statements unlock automatically."
-            ) % (subj, mid),
         }
 
     # 4. Queued maintenance/storage actions (console/flows.json + console/storage.json)
@@ -982,7 +943,7 @@ def suggest_new_bots(cdir, sdir, prefs, feedback, data_dir=None):
 
     def bump(text, weight):
         t = str(text or "").lower()
-        if not t or _is_shadow_noise(t):
+        if not t:
             return
         for k, words in text_by_key.items():
             if any(w in t for w in words):
@@ -1012,12 +973,6 @@ def suggest_new_bots(cdir, sdir, prefs, feedback, data_dir=None):
             bump(card.get("title"), 1.0)
             bump(meta.get("sender"), 1.0)
             bump(card.get("kind"), 0.5)
-
-    sugg = _read_json(os.path.join(cdir, "suggestions.json"), {})
-    for sg in sugg.get("suggestions") or []:
-        if isinstance(sg, dict):
-            bump(sg.get("id"), 1.0)
-            bump(sg.get("title"), 1.0)
 
     for topic, score in topic_affinities(feedback).items():
         if score > 0:
@@ -1236,38 +1191,6 @@ def build_ideas_snapshot(console_dir=None, state_dir=None, feedback_file=None,
     # Bot-published ideas (bot_ideas.json, written by `feed.py add-idea`)
     for b in load_bot_ideas(data_dir):
         ideas.append(b)
-
-    # Also include non-shadow inbox suggestions from console/suggestions.json
-    sugg_doc = _read_json(os.path.join(cdir, "suggestions.json"), {})
-    sugg_icons = {"finance": "🏦", "shopping": "📦", "travel": "✈️", "meetings": "📅", "newsletters": "📰"}
-    for s in sugg_doc.get("suggestions") or []:
-        if not isinstance(s, dict): continue
-        sid = str(s.get("id") or "").strip()
-        title = str(s.get("title") or "").strip()
-        if not sid or not title: continue
-        examples = [ex for ex in (s.get("examples") or []) if isinstance(ex, dict) and not _is_shadow_noise(ex.get("sender"), ex.get("subject"))]
-        if (s.get("examples") or []) and not examples: continue
-        sample_subj = str(examples[0].get("subject") or "") if examples else ""
-        tracked = bool(s.get("trackedFlows"))
-        s_steps = [(True, "Detected matching mail in inbox"), (tracked, "Background watcher active" if tracked else "Enable background watcher"), (False, "Post clean summaries to Ideas")]
-        desc = ("Spotted mail like \"%s\". Watch for these behind the scenes and surface clean summaries in Ideas." % (sample_subj[:68] + ("..." if len(sample_subj) > 68 else ""))) if sample_subj else ("Watch for %s behind the scenes and surface what matters in Ideas." % title.lower())
-        ideas.append({
-            "id": "idea:%s" % sid,
-            "icon": sugg_icons.get(sid, "💡"),
-            "title": "Track %s automatically" % title,
-            "description": desc,
-            "category": "inbox",
-            "audience": "personal" if sid in ("finance", "shopping", "travel") else "both",
-            "configured": tracked,
-            "status_label": _step_status_label(s_steps, tracked),
-            "steps_md": _steps_md(s_steps),
-            "questions": [{"id": "delivery", "label": "How should Hermes handle matches?", "kind": "choice", "options": ["Summary in Ideas", "Save PDF + Ideas", "Notify immediately"], "default": "Summary in Ideas"}],
-            "actions": [
-                {"id": "track-%s" % sid, "label": "Update watcher" if tracked else "Turn on watcher", "icon": "sparkles", "style": "primary", "kind": "chat", "prompt": "Set up background tracking for %s:" % title},
-                {"id": "preview-%s" % sid, "label": "Preview recent matches", "icon": "doc.text.magnifyingglass", "style": "secondary", "kind": "chat", "prompt": "Show me recent %s emails you found and how an Ideas card would look." % title.lower()},
-            ],
-            "prompt": str(s.get("prompt") or ("Track %s in the background." % title)),
-        })
 
     filtered = [
         idea for idea in ideas

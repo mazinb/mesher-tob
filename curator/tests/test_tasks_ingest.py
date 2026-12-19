@@ -219,20 +219,6 @@ class PriorsTest(EnvTest):
         self.assertNotIn("## Priors", text)
         self.assertIn("## Recent signals", text)
 
-    def test_prior_boost_in_scoring(self):
-        self.prios({"entities": {"hot@x.com": {"weight": 1.0}}})
-        base = suggest.mail_candidates(
-            [{"id": "1", "subject": "statement", "from": "Hot <hot@x.com>",
-              "labels": [], "thread": "1", "date": "2026-12-19T00:00:00+00:00"}],
-            events=[], signals_doc={}, priors={})
-        boosted = suggest.mail_candidates(
-            [{"id": "1", "subject": "statement", "from": "Hot <hot@x.com>",
-              "labels": [], "thread": "1", "date": "2026-12-19T00:00:00+00:00"}],
-            events=[], signals_doc={})
-        self.assertAlmostEqual(boosted[0]["importance"],
-                               base[0]["importance"] + suggest.MUSE_PRIOR_BOOST,
-                               places=3)
-
     def test_priors_versioned_with_task_prompt(self):
         from datetime import datetime, timezone
         now = datetime(2026, 12, 19, tzinfo=timezone.utc)

@@ -8,7 +8,7 @@ platforms: [linux]
 metadata:
   hermes:
     tags: [ideas, feed, bots, suggestions]
-    related_skills: [gmail-workflows, bot-fleet-ops]
+    related_skills: [curator, bot-fleet-ops]
 ---
 
 # Publish an Idea
@@ -24,7 +24,7 @@ idea with the CLI below and the Ideas snapshot refreshes immediately.
   bot mailbox.
 
 ## Before publishing
-Read `~/.hermes/gmail-workflows-data/console/ideas_prefs.json`:
+Read `~/.hermes/curator/console/ideas_prefs.json`:
 - `focus` (`both` | `work` | `personal`): set `--audience` to match; a card
   outside the current focus stays hidden until the focus changes.
 - `page_prompt`: follow it for what Mazin wants to see right now.
@@ -33,7 +33,7 @@ Keep it concise: title <= 80 chars, summary <= 200 chars, why <= 240 chars.
 
 ## Commands
 ```bash
-FEED=~/projects/mesher-tob/gmail-workflows/feed.py
+FEED=~/projects/mesher-tob/curator/feed.py
 
 # publish (or update the same idea: same bot + title, or same --id)
 python3 "$FEED" add-idea --bot <your-bot-name> \
