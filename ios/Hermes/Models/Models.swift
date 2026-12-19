@@ -232,16 +232,6 @@ struct Routine: Identifiable, Hashable {
 
 // MARK: - Messages
 
-struct ToolActivity: Identifiable, Hashable {
-    let id: String
-    var name: String
-    var preview: String
-    var done: Bool
-    var isError: Bool = false
-    var args: String = ""
-    var result: String = ""
-}
-
 struct ChatMessage: Identifiable, Hashable {
     enum Role: String { case user, assistant, system }
 

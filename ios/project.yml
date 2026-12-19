@@ -12,6 +12,7 @@ targets:
     sources:
       - path: HermesWatch
       - path: Hermes/Models/Artifacts.swift
+      - path: Hermes/Models/ToolActivity.swift
       - path: Hermes/Models/Plans.swift
       - path: Hermes/Models/JSONValue.swift
       - path: Hermes/Networking/GatewayClient.swift
