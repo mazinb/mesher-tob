@@ -321,6 +321,7 @@ enum MuseConsoleIO {
     /// (console/curator_events.jsonl) via the same read-modify-write
     /// whole-file transport as feed_feedback.json. Best-effort both ways:
     /// never blocks the UI, never surfaces a failure.
+    @MainActor
     static func recordCuratorEvent(in store: AppStore, event: CuratorTelemetryEvent) {
         guard let line = event.jsonLine() else { return }
         CuratorTelemetry.appendLocal(line)
