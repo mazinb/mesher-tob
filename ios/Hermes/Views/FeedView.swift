@@ -150,6 +150,10 @@ struct MuseFeedItem: Identifiable, Codable, Equatable {
     let stepsMarkdown: String
     let questions: [MuseIdeaQuestion]
     let actions: [MuseIdeaAction]
+    /// "model" on the Make a new Bot idea: show a Model picker instead of "Run with".
+    let pickerMode: String
+    /// Bot that published this idea (bot_ideas.json), if any.
+    let authorBot: String
 
     var isInteractiveIdea: Bool {
         !actions.isEmpty || !stepsMarkdown.isEmpty || !questions.isEmpty
@@ -161,6 +165,8 @@ struct MuseFeedItem: Identifiable, Codable, Equatable {
         case discussPrompt = "discuss_prompt"
         case statusLabel = "status_label"
         case stepsMarkdown = "steps_md"
+        case pickerMode = "picker_mode"
+        case authorBot = "author_bot"
     }
 
     init(id: String, icon: String, title: String, body: String, bullets: [String] = [],
@@ -168,7 +174,7 @@ struct MuseFeedItem: Identifiable, Codable, Equatable {
          hearted: Bool = false, discussPrompt: String,
          configured: Bool = false, statusLabel: String = "",
          stepsMarkdown: String = "", questions: [MuseIdeaQuestion] = [],
-         actions: [MuseIdeaAction] = []) {
+         actions: [MuseIdeaAction] = [], pickerMode: String = "", authorBot: String = "") {
         self.id = id
         self.icon = icon
         self.title = title
@@ -186,6 +192,8 @@ struct MuseFeedItem: Identifiable, Codable, Equatable {
         self.stepsMarkdown = stepsMarkdown
         self.questions = questions
         self.actions = actions
+        self.pickerMode = pickerMode
+        self.authorBot = authorBot
     }
 
     init(from decoder: Decoder) throws {
@@ -207,6 +215,8 @@ struct MuseFeedItem: Identifiable, Codable, Equatable {
         stepsMarkdown = (try? c.decode(String.self, forKey: .stepsMarkdown)) ?? ""
         questions = (try? c.decode([MuseIdeaQuestion].self, forKey: .questions)) ?? []
         actions = (try? c.decode([MuseIdeaAction].self, forKey: .actions)) ?? []
+        pickerMode = (try? c.decode(String.self, forKey: .pickerMode)) ?? ""
+        authorBot = (try? c.decode(String.self, forKey: .authorBot)) ?? ""
     }
 }
 
@@ -247,6 +257,13 @@ enum MuseConsoleIO {
             return (m, b)
         }
         return nil
+    }
+
+    /// The bot with this profile name on a connected machine, if it exists.
+    @MainActor static func authorBot(in store: AppStore, named name: String) -> Bot? {
+        let want = name.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !want.isEmpty else { return nil }
+        return store.allBots.first { $0.name.lowercased() == want || $0.displayName.lowercased() == want }
     }
 
     @MainActor static func resolvedBot(in store: AppStore, preferredID: String) -> Bot? {
@@ -611,11 +628,12 @@ struct FeedView: View {
                 )
             }
         }
-        guard let targetBot = MuseConsoleIO.resolvedBot(in: store, preferredID: rememberedBotID) else {
+        guard let fallbackBot = MuseConsoleIO.resolvedBot(in: store, preferredID: rememberedBotID) else {
             showSettings = true
             return
         }
-        rememberedBotID = targetBot.id
+        let targetBot = MuseConsoleIO.authorBot(in: store, named: item.authorBot) ?? fallbackBot
+        if item.authorBot.isEmpty { rememberedBotID = targetBot.id }
         NotificationCenter.default.post(
             name: .openHermesPrompt,
             object: nil,
@@ -650,6 +668,14 @@ private struct FeedPostRow: View {
                         .foregroundStyle(Theme.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 4)
+                    if !item.authorBot.isEmpty && item.statusLabel.isEmpty {
+                        Text(item.authorBot)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Theme.textSecondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Theme.textPrimary.opacity(0.1), in: Capsule())
+                    }
                     if !item.statusLabel.isEmpty {
                         Text(item.statusLabel)
                             .font(.caption2.weight(.semibold))
@@ -719,25 +745,13 @@ private struct FeedPostRow: View {
                             .font(.subheadline)
                             .foregroundStyle(Theme.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
-                        HStack {
-                            let fullDate = MuseConsoleIO.fullDateLabel(for: item.timestamp)
-                            if !fullDate.isEmpty {
-                                Text(fullDate)
-                                    .font(.footnote)
-                                    .foregroundStyle(Theme.textTertiary)
-                            }
-                            Spacer()
-                            Button(role: .destructive, action: onDelete) {
-                                Label("Delete", systemImage: "trash")
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(Color.red)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(Color.red.opacity(0.12), in: Capsule())
-                            }
-                            .buttonStyle(.plain)
+                        let fullDate = MuseConsoleIO.fullDateLabel(for: item.timestamp)
+                        if !fullDate.isEmpty {
+                            Text(fullDate)
+                                .font(.footnote)
+                                .foregroundStyle(Theme.textTertiary)
+                                .padding(.top, 2)
                         }
-                        .padding(.top, 2)
                     }
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }
@@ -926,6 +940,13 @@ private struct IdeaDetailSheet: View {
     @State private var busyActionID: String?
     @State private var statusMessage: String?
     @State private var errorMessage: String?
+    @State private var modelChoices: [String] = []
+    @State private var selectedModel = ""
+    @State private var defaultModel = ""
+
+    private var usesModelPicker: Bool {
+        idea.pickerMode == "model" || idea.id == "starter:bot" || idea.id == "starter-new-bot"
+    }
 
     init(idea: MuseFeedItem, rememberedBotID: Binding<String>,
          onActionSignal: @escaping () -> Void,
@@ -980,8 +1001,34 @@ private struct IdeaDetailSheet: View {
                         }
                     }
 
+                    // Make a new Bot: pick the model (default pre-selected), not a bot.
+                    if usesModelPicker {
+                        HStack {
+                            Label("Model", systemImage: "cpu")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(Theme.textSecondary)
+                            Spacer()
+                            if modelChoices.isEmpty {
+                                Text(selectedModel.isEmpty ? "Default" : selectedModel)
+                                    .font(.subheadline)
+                                    .foregroundStyle(Theme.textPrimary)
+                                    .lineLimit(1)
+                            } else {
+                                Picker("Model", selection: $selectedModel) {
+                                    ForEach(modelChoices, id: \.self) { m in
+                                        Text(m == defaultModel ? "\(m) (default)" : m).tag(m)
+                                    }
+                                }
+                                .pickerStyle(.menu)
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+
                     // Remembered Bot Picker
-                    if !store.allBots.isEmpty {
+                    if !usesModelPicker && !store.allBots.isEmpty {
                         HStack {
                             Label("Run with", systemImage: "person.circle")
                                 .font(.subheadline.weight(.medium))
@@ -1141,6 +1188,9 @@ private struct IdeaDetailSheet: View {
                     selectedBotID = b.id
                 }
             }
+            .task {
+                if usesModelPicker { await loadModels() }
+            }
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
@@ -1191,10 +1241,46 @@ private struct IdeaDetailSheet: View {
         }
     }
 
+    private func loadModels() async {
+        guard let (machine, bot) = MuseConsoleIO.primaryMachineAndBot(in: store) else { return }
+        let fallback = bot.model ?? ""
+        if let cat = try? await machine.modelCatalog() {
+            defaultModel = cat.currentModel.isEmpty ? fallback : cat.currentModel
+            var seen = Set<String>()
+            var list: [String] = []
+            for p in cat.providers where p.authenticated {
+                for m in p.models where !seen.contains(m) {
+                    seen.insert(m)
+                    list.append(m)
+                }
+            }
+            if !defaultModel.isEmpty && !seen.contains(defaultModel) { list.insert(defaultModel, at: 0) }
+            modelChoices = list
+        } else if let providers = try? await machine.modelOptions(for: bot) {
+            defaultModel = fallback
+            modelChoices = Array(Set(providers.flatMap(\.models))).sorted()
+        } else {
+            defaultModel = fallback
+        }
+        if selectedModel.isEmpty { selectedModel = defaultModel }
+    }
+
+    /// Dispatch bot: new-bot design always goes through the default Hermes bot;
+    /// bot-published ideas go to their author when it exists; others use "Run with".
+    private var dispatchBot: Bot? {
+        if usesModelPicker {
+            return MuseConsoleIO.primaryMachineAndBot(in: store)?.1 ?? activeBot
+        }
+        if !idea.authorBot.isEmpty, let b = MuseConsoleIO.authorBot(in: store, named: idea.authorBot) {
+            return b
+        }
+        return activeBot
+    }
+
     private func runAction(_ action: MuseIdeaAction) {
         errorMessage = nil
         statusMessage = nil
-        if let b = activeBot {
+        if !usesModelPicker && idea.authorBot.isEmpty, let b = activeBot {
             rememberedBotID = b.id
         }
         onActionSignal()
@@ -1281,17 +1367,21 @@ private struct IdeaDetailSheet: View {
     }
 
     private func sendStructuredChat(_ action: MuseIdeaAction) {
-        guard let bot = activeBot else {
+        guard let bot = dispatchBot else {
             onOpenSettings()
             return
         }
-        rememberedBotID = bot.id
+        if !usesModelPicker && idea.authorBot.isEmpty { rememberedBotID = bot.id }
         var lines: [String] = [action.prompt.isEmpty ? idea.discussPrompt : action.prompt]
         for q in idea.questions {
-            let val = (answers[q.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            var val = (answers[q.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if usesModelPicker && q.id == "bot_suggestion" && val == "Custom" { continue }
             if !val.isEmpty {
                 lines.append("- \(q.label): \(val)")
             }
+        }
+        if usesModelPicker && !selectedModel.isEmpty {
+            lines.append("- Model: \(selectedModel)\(selectedModel == defaultModel ? " (default)" : "")")
         }
         let remaining = steps.filter { !$0.done }.map(\.title)
         if !remaining.isEmpty {

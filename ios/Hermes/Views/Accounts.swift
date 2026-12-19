@@ -230,6 +230,7 @@ struct MailboxesSection: View {
         let title: String
         let kind: String
         let health: String
+        var detail: String = ""
     }
 
     private var machine: Machine? { store.machines.first(where: \.isShownConnected) }
@@ -251,7 +252,7 @@ struct MailboxesSection: View {
                 ForEach(mailboxes) { mb in
                     AccountRow(icon: "envelope",
                                title: mb.title,
-                               status: statusText(mb.health),
+                               status: statusText(mb),
                                statusColor: statusColor(mb.health))
                 }
             }
@@ -264,6 +265,34 @@ struct MailboxesSection: View {
             }
         }
         .task(id: machine?.id) { await refresh() }
+    }
+
+    private func statusText(_ mb: MailboxEntry) -> String {
+        let base: String
+        switch mb.health {
+        case "ok": base = "Connected"
+        case "stale": base = "Not verified"
+        case "error": base = "Needs sign-in"
+        default: base = "Unknown"
+        }
+        return mb.detail.isEmpty ? base : "\(base) · \(mb.detail)"
+    }
+
+    static func syncLabel(_ iso: String) -> String {
+        guard !iso.isEmpty else { return "" }
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        var date = f.date(from: iso)
+        if date == nil {
+            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            date = f.date(from: iso)
+        }
+        guard let date else { return "" }
+        let out = DateFormatter()
+        out.doesRelativeDateFormatting = true
+        out.dateStyle = Calendar.current.isDateInToday(date) ? .none : .short
+        out.timeStyle = .short
+        return out.string(from: date)
     }
 
     private func statusText(_ health: String) -> String {
@@ -316,9 +345,18 @@ struct MailboxesSection: View {
             if kind == "agent" { return nil }
             let label = (row["label"] as? String) ?? id
             let address = (row["address"] as? String) ?? ""
-            let title = address.isEmpty ? label : address
+            // Show the real address; never a raw connector slug like "gmail_xxxx".
+            let isSlug = label.hasPrefix("gmail_") || id.hasPrefix("conn:gmail_")
+            let title = !address.isEmpty ? address : (isSlug ? "Gmail account" : label)
             let health = (row["health"] as? String) ?? "unknown"
-            return MailboxEntry(id: id, title: title, kind: kind, health: health)
+            let lastSync = (row["last_sync"] as? String) ?? ""
+            let lastError = (row["last_error"] as? String) ?? ""
+            var parts: [String] = []
+            if health == "error", !lastError.isEmpty { parts.append(lastError) }
+            let when = Self.syncLabel(lastSync)
+            if !when.isEmpty { parts.append("Checked \(when)") }
+            return MailboxEntry(id: id, title: title, kind: kind, health: health,
+                                detail: parts.joined(separator: " · "))
         }
     }
 }

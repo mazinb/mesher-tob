@@ -17,6 +17,7 @@ user-facing Feed and Ideas.
 """
 import argparse
 import json
+import re
 import os
 import sys
 from datetime import datetime, timezone
@@ -528,6 +529,10 @@ def build_feed_snapshot(console_dir=None, state_dir=None, feedback_file=None,
             if configured else
             "Suggested setup based on your current workspace tools and inbox activity."
         )
+        if idea.get("why"):
+            reason_txt = str(idea["why"])
+        if idea.get("author_bot"):
+            reason_txt = "Suggested by %s. %s" % (idea["author_bot"], reason_txt)
         items_by_id[iid] = {
             "id": iid,
             "icon": str(idea.get("icon") or "💡"),
@@ -547,6 +552,9 @@ def build_feed_snapshot(console_dir=None, state_dir=None, feedback_file=None,
             "actions": idea.get("actions") or [],
             "audience": str(idea.get("audience") or "both"),
         }
+        for extra in ("picker_mode", "author_bot", "badge"):
+            if idea.get(extra):
+                items_by_id[iid][extra] = idea[extra]
 
     # Filter deleted + apply self-learning topic affinities
     result = []
@@ -885,6 +893,146 @@ def _audience_matches(item_audience, focus):
     return f == "both" or a == "both" or a == f
 
 
+BOT_SUGGESTIONS = [
+    ("meetings", "Meeting Follow-up Bot",
+     ("meeting", "vexa", "transcript", "recorder"),
+     "your Vexa meeting recordings"),
+    ("finance", "Receipts & Statements Bot",
+     ("statement", "receipt", "sbi", "invoice", "bill", "order", "bank", "folio"),
+     "your statement, receipt and bill workflows"),
+    ("projects", "Project Builder Bot",
+     ("project", "repo", "github", "build", "code", "deploy", "model", "artifact"),
+     "your coding and project work"),
+    ("health", "Health Coach Bot",
+     ("health", "weight", "steps", "fitness", "workout"),
+     "your health tracking"),
+    ("travel", "Travel Planner Bot",
+     ("travel", "flight", "hotel", "trip", "booking"),
+     "your travel plans"),
+]
+
+
+def suggest_new_bots(cdir, sdir, prefs, feedback, data_dir=None):
+    """Rank focused-bot ideas from what the user is actually doing.
+
+    Signals: enabled flows (flows.json), Vexa meetings (state/meetings.json),
+    recent learned feed items, inbox suggestions, learned topic affinities
+    (feed_feedback.json) and the Ideas focus (Work/Personal/Both).
+    Returns (options, reasons) -- up to 3 suggestions plus "Custom"."""
+    evidence = {k: 0.0 for k, _, _, _ in BOT_SUGGESTIONS}
+    text_by_key = {k: words for k, _, words, _ in BOT_SUGGESTIONS}
+
+    def bump(text, weight):
+        t = str(text or "").lower()
+        if not t or _is_shadow_noise(t):
+            return
+        for k, words in text_by_key.items():
+            if any(w in t for w in words):
+                evidence[k] += weight
+
+    try:
+        flows = (engine_flows(data_dir) or [])
+    except Exception:
+        flows = []
+    for f in flows:
+        if isinstance(f, dict) and f.get("enabled", True):
+            bump(f.get("id"), 2.0)
+            bump(f.get("name"), 2.0)
+            bump(json.dumps(f.get("match") or {}), 1.0)
+
+    meetings = _read_json(os.path.join(sdir, "meetings.json"), {})
+    mmap = meetings.get("meetings") if isinstance(meetings.get("meetings"), dict) else {}
+    for m in mmap.values():
+        if isinstance(m, dict):
+            evidence["meetings"] += 1.5
+            bump(m.get("title"), 0.5)
+
+    sfeed = _read_json(os.path.join(sdir, "feed.json"), {})
+    for card in (sfeed.get("feed") or [])[:40]:
+        if isinstance(card, dict):
+            meta = card.get("meta") if isinstance(card.get("meta"), dict) else {}
+            bump(card.get("title"), 1.0)
+            bump(meta.get("sender"), 1.0)
+            bump(card.get("kind"), 0.5)
+
+    sugg = _read_json(os.path.join(cdir, "suggestions.json"), {})
+    for sg in sugg.get("suggestions") or []:
+        if isinstance(sg, dict):
+            bump(sg.get("id"), 1.0)
+            bump(sg.get("title"), 1.0)
+
+    for topic, score in topic_affinities(feedback).items():
+        if score > 0:
+            bump(topic, min(score, 3.0))
+
+    focus = str((prefs or {}).get("focus") or "both").lower()
+    if focus == "work":
+        evidence["projects"] += 0.5
+        evidence["meetings"] += 0.5
+    elif focus == "personal":
+        evidence["finance"] += 0.5
+        evidence["health"] += 0.25
+
+    order = sorted(BOT_SUGGESTIONS, key=lambda b: (-evidence[b[0]], BOT_SUGGESTIONS.index(b)))
+    picked = [b for b in order if evidence[b[0]] > 0][:3]
+    for b in order:  # always offer a few concrete choices
+        if len(picked) >= 3:
+            break
+        if b not in picked:
+            picked.append(b)
+    options = [b[1] for b in picked] + ["Custom"]
+    reasons = [b[3] for b in picked if evidence[b[0]] > 0]
+    return options, reasons
+
+
+def engine_flows(data_dir=None):
+    path = os.path.join(data_dir, "flows.json") if data_dir else paths.under("flows.json")
+    doc = _read_json(path, {})
+    return doc.get("flows") if isinstance(doc.get("flows"), list) else []
+
+
+NEW_BOT_ISOLATION = (
+    "Build this as a focused standalone bot. First inspect only the existing "
+    "context for the chosen area (matching workflows in flows.json, recent "
+    "Ideas/feed items, meeting notes or statements for that area). Isolate just "
+    "that domain's scope, tools and schedule, and scaffold the bot from that "
+    "context -- do not drag in unrelated context from the main Hermes session. "
+    "Propose the bot (name, role, tools, schedule) for my approval before creating it."
+)
+
+
+def _apply_new_bot_overlay(out, cdir, sdir, prefs, feedback, data_dir):
+    options, reasons = suggest_new_bots(cdir, sdir, prefs, feedback, data_dir)
+    if reasons:
+        why = reasons[0] if len(reasons) == 1 else ", ".join(reasons[:-1]) + " and " + reasons[-1]
+        out["description"] = ("Based on %s, a dedicated bot could own that area on its own. "
+                              "Pick one or describe your own." % why)
+    else:
+        out["description"] = ("Give one area of your work its own focused bot, with its own "
+                              "scope, tools and schedule. Pick one or describe your own.")
+    qs = [dict(q) for q in (out.get("questions") or []) if isinstance(q, dict)]
+    role = next((q for q in qs if q.get("id") == "bot_role"), None)
+    if role is None:
+        role = {"id": "bot_role", "kind": "text", "label": "What should this bot handle?",
+                "placeholder": "e.g. Research Scout, Travel Planner", "default": ""}
+        qs.insert(0, role)
+    suggested = {"id": "bot_suggestion", "kind": "choice", "label": "Suggested for you",
+                 "options": options, "default": options[0]}
+    qs = [q for q in qs if q.get("id") != "bot_suggestion"]
+    idx = qs.index(role)
+    qs.insert(idx, suggested)
+    out["questions"] = qs
+    acts = []
+    for a in out.get("actions") or []:
+        a = dict(a)
+        if a.get("kind", "chat") == "chat" and NEW_BOT_ISOLATION not in str(a.get("prompt") or ""):
+            a["prompt"] = (str(a.get("prompt") or "").rstrip() + "\n" + NEW_BOT_ISOLATION).strip()
+        acts.append(a)
+    out["actions"] = acts
+    out["picker_mode"] = "model"
+    return out
+
+
 def build_ideas_snapshot(console_dir=None, state_dir=None, feedback_file=None,
                          now=None):
     '''Build console/ideas.json from starter_ideas.json + live contextual state.
@@ -1001,6 +1149,8 @@ def build_ideas_snapshot(console_dir=None, state_dir=None, feedback_file=None,
                         {"id": "gmail-configure", "label": "Configure inbox rules", "icon": "sparkles", "style": "secondary", "kind": "chat", "prompt": "Configure my background Gmail watchers for Ideas:"},
                     ],
                 })
+        elif iid in ("starter:bot", "starter-new-bot"):
+            out = _apply_new_bot_overlay(out, cdir, sdir, prefs, fb, data_dir)
         elif iid == "setup:vault-pdf":
             vault_steps = [
                 (True, "Encrypted local Vault ready"),
@@ -1024,6 +1174,10 @@ def build_ideas_snapshot(console_dir=None, state_dir=None, feedback_file=None,
             out["status_label"] = _step_status_label(cleanup_steps, False)
             out["steps_md"] = _steps_md(cleanup_steps)
         ideas.append(out)
+
+    # Bot-published ideas (bot_ideas.json, written by `feed.py add-idea`)
+    for b in load_bot_ideas(data_dir):
+        ideas.append(b)
 
     # Also include non-shadow inbox suggestions from console/suggestions.json
     sugg_doc = _read_json(os.path.join(cdir, "suggestions.json"), {})
@@ -1069,6 +1223,112 @@ def build_ideas_snapshot(console_dir=None, state_dir=None, feedback_file=None,
     }
 
 
+# ---- Bot-published ideas (any bot can add an Idea card) ---------------------
+
+BOT_IDEA_LIMITS = {"title": 80, "summary": 200, "why": 240}
+
+
+def bot_ideas_path(data_dir=None):
+    if data_dir:
+        return os.path.join(data_dir, "bot_ideas.json")
+    return paths.under("bot_ideas.json")
+
+
+def _slug(text):
+    out = re.sub(r"[^a-z0-9]+", "-", str(text or "").lower()).strip("-")
+    return out[:48] or "idea"
+
+
+def _clip(text, n):
+    t = " ".join(str(text or "").split())
+    return t if len(t) <= n else t[: n - 1].rstrip() + "…"
+
+
+def load_bot_ideas(data_dir=None):
+    raw = _read_json(bot_ideas_path(data_dir), {})
+    items = raw.get("ideas") if isinstance(raw.get("ideas"), list) else []
+    out = []
+    for it in items:
+        if isinstance(it, dict) and it.get("id") and it.get("title"):
+            row = dict(it)
+            row.setdefault("category", "bot")
+            row.setdefault("audience", "both")
+            row.setdefault("configured", False)
+            author = str(row.get("author_bot") or "").strip()
+            row["badge"] = author or "Bot Idea"
+            row["status_label"] = row.get("status_label") or (("From %s" % author) if author else "Bot Idea")
+            out.append(row)
+    return out
+
+
+def _save_bot_ideas(items, data_dir=None):
+    _atomic_write(bot_ideas_path(data_dir), {"version": 1, "ideas": items})
+
+
+def add_bot_idea(spec, data_dir=None):
+    """Upsert one bot-published idea (dedupe by id, else by author+title)."""
+    title = _clip(spec.get("title"), BOT_IDEA_LIMITS["title"])
+    if not title:
+        raise ValueError("title is required")
+    author = str(spec.get("bot") or spec.get("author_bot") or "").strip()
+    audience = str(spec.get("audience") or "both").lower()
+    if audience not in ("both", "work", "personal"):
+        raise ValueError("audience must be both, work or personal")
+    iid = str(spec.get("id") or "").strip() or ("bot:%s:%s" % (_slug(author or "bot"), _slug(title)))
+    summary = _clip(spec.get("summary") or spec.get("description"), BOT_IDEA_LIMITS["summary"])
+    why = _clip(spec.get("why"), BOT_IDEA_LIMITS["why"])
+    steps = spec.get("steps") or []
+    if isinstance(steps, str):
+        steps = [x.strip(" -[]x") for x in steps.splitlines() if x.strip()]
+    action_label = _clip(spec.get("action_label") or "Discuss", 40)
+    action_prompt = str(spec.get("action_prompt") or ("Let's discuss '%s'." % title)).strip()
+    questions = spec.get("questions") or []
+    row = {
+        "id": iid,
+        "icon": str(spec.get("icon") or "💡"),
+        "title": title,
+        "description": summary,
+        "category": "bot",
+        "audience": audience,
+        "configured": False,
+        "status_label": ("From %s" % author) if author else "Bot Idea",
+        "steps_md": _steps_md([(False, str(x)) for x in steps]) if steps else "",
+        "questions": [q for q in questions if isinstance(q, dict)],
+        "actions": [{"id": "bot-idea-action", "label": action_label, "icon": "sparkles",
+                     "style": "primary", "kind": "chat", "prompt": action_prompt}],
+        "prompt": action_prompt,
+        "why": why,
+        "author_bot": author,
+        "badge": author or "Bot Idea",
+        "updated": _now_iso(),
+    }
+    items = load_bot_ideas(data_dir)
+    kept = []
+    replaced = False
+    for it in items:
+        same = it.get("id") == iid or (
+            not spec.get("id") and it.get("title", "").lower() == title.lower()
+            and str(it.get("author_bot") or "") == author)
+        if same:
+            if not replaced:
+                row["id"] = it.get("id") or iid
+                kept.append(row)
+                replaced = True
+            continue
+        kept.append({k: v for k, v in it.items() if k != "badge"})
+    if not replaced:
+        kept.append(row)
+    _save_bot_ideas([{k: v for k, v in x.items() if k != "badge"} for x in kept], data_dir)
+    return row, replaced
+
+
+def remove_bot_idea(iid, data_dir=None):
+    items = load_bot_ideas(data_dir)
+    kept = [x for x in items if x.get("id") != iid]
+    _save_bot_ideas([{k: v for k, v in x.items() if k != "badge"} for x in kept], data_dir)
+    return len(kept) != len(items)
+
+
 def write_console_snapshots(console_dir=None, state_dir=None, now=None, force=True):
     """Generate and atomically write console/feed.json and console/ideas.json."""
     cdir = console_dir or paths.under("console")
@@ -1081,7 +1341,7 @@ def write_console_snapshots(console_dir=None, state_dir=None, now=None, force=Tr
     user_dirty = False
     try:
         f_mtime = os.path.getmtime(feed_out)
-        for dep in (feedback_path(cdir), ppath, starter_ideas_path(os.path.dirname(cdir) if os.path.basename(cdir) == "console" else None)):
+        for dep in (feedback_path(cdir), ppath, starter_ideas_path(os.path.dirname(cdir) if os.path.basename(cdir) == "console" else None), bot_ideas_path(os.path.dirname(cdir) if os.path.basename(cdir) == "console" else None)):
             if os.path.exists(dep) and os.path.getmtime(dep) > f_mtime:
                 user_dirty = True
     except OSError:
@@ -1110,12 +1370,65 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     p_r = sub.add_parser("refresh", help="write console/feed.json and console/ideas.json")
     p_r.add_argument("--respect-frequency", action="store_true")
+    p_a = sub.add_parser("add-idea", help="publish an Idea card (any bot); JSON on stdin or flags")
+    p_a.add_argument("--title")
+    p_a.add_argument("--summary")
+    p_a.add_argument("--bot", help="authoring bot name")
+    p_a.add_argument("--audience", choices=["both", "work", "personal"])
+    p_a.add_argument("--why")
+    p_a.add_argument("--steps", help="steps separated by '|' or newlines")
+    p_a.add_argument("--action-label")
+    p_a.add_argument("--action-prompt")
+    p_a.add_argument("--questions-json")
+    p_a.add_argument("--icon")
+    p_a.add_argument("--id")
+    p_l = sub.add_parser("list-ideas", help="list bot-published ideas")
+    p_l.add_argument("--json", action="store_true")
+    p_d = sub.add_parser("remove-idea", help="remove a bot-published idea by id")
+    p_d.add_argument("id")
     a = ap.parse_args()
     if a.cmd == "refresh":
         feed_doc, ideas_doc = write_console_snapshots(force=not a.respect_frequency)
         print("feed snapshot: %d item(s), %d idea(s)" % (
             len(feed_doc["items"]), len(ideas_doc["ideas"])))
         return 0
+    if a.cmd == "add-idea":
+        spec = {}
+        if not sys.stdin.isatty():
+            raw = sys.stdin.read().strip()
+            if raw:
+                spec.update(json.loads(raw))
+        for k in ("title", "summary", "bot", "audience", "why", "steps",
+                  "action_label", "action_prompt", "icon", "id"):
+            v = getattr(a, k, None)
+            if v:
+                spec[k] = v
+        if a.questions_json:
+            spec["questions"] = json.loads(a.questions_json)
+        if isinstance(spec.get("steps"), str) and "|" in spec["steps"]:
+            spec["steps"] = [x.strip() for x in spec["steps"].split("|") if x.strip()]
+        try:
+            row, replaced = add_bot_idea(spec)
+        except ValueError as e:
+            print("error: %s" % e)
+            return 2
+        write_console_snapshots(force=True)
+        print("%s idea %s" % ("updated" if replaced else "published", row["id"]))
+        return 0
+    if a.cmd == "list-ideas":
+        rows = load_bot_ideas()
+        if a.json:
+            print(json.dumps(rows, indent=1, ensure_ascii=False))
+        else:
+            for r in rows:
+                print("%s\t%s\t%s\t%s" % (r["id"], r.get("author_bot") or "-",
+                                              r.get("audience") or "both", r["title"]))
+        return 0
+    if a.cmd == "remove-idea":
+        gone = remove_bot_idea(a.id)
+        write_console_snapshots(force=True)
+        print("removed %s" % a.id if gone else "not found %s" % a.id)
+        return 0 if gone else 1
     return 1
 
 

@@ -44,6 +44,11 @@ step "bot dispatch (queued agent messages)"
 step "recorder poll (meeting bots + live transcript, meeting-recorder S2)"
 "${PYTHON}" "${HERE}/recorder.py" poll ${DRY} || echo "warn: recorder poll failed"
 
+step "mailbox accounts refresh (Settings -> Mailboxes)"
+if [ -z "$DRY" ]; then
+    "$PYTHON" "$HERE/mailbox_accounts.py" || echo "warn: mailbox accounts refresh failed"
+fi
+
 step "console apply + refresh"
 "${PYTHON}" "${HERE}/console.py" apply ${DRY}
 

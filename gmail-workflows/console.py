@@ -119,6 +119,41 @@ def _health(ts_text, now=None):
     return "ok" if (now - dt).total_seconds() <= STALE_AFTER_S else "stale"
 
 
+# Live-refreshed connector accounts stay trustworthy across the hourly cycle;
+# older than this means the refresh itself stopped running.
+LIVE_STALE_AFTER_S = 3 * 60 * 60
+_AUTH_WORDS = ("auth", "token", "expired", "revoked", "reauth", "login", "denied")
+_OK_STATUSES = ("active", "connected", "ok")
+
+
+def _connector_health(acc, snap, captured, verified, now):
+    """(health, last_error) for one linked connector account.
+
+    Live snapshot (verified flag present): the connector's own account status
+    decides -- active -> ok, auth/connection failure -> error, anything else
+    -> stale; an unverified refresh or a refresh older than 3 h -> stale.
+    Legacy dated snapshot (no verified flag): age of captured (15 min)."""
+    status = str(acc.get("status") or "").lower()
+    reason = str(acc.get("status_reason") or "")
+    if verified is None and not status:
+        return _health(captured, now), ""
+    if status and status not in _OK_STATUSES:
+        blob = (status + " " + reason).lower()
+        if any(w in blob for w in _AUTH_WORDS) or status in ("error", "failed"):
+            return "error", reason or ("account status: %s" % status)
+        return "stale", reason or ("account status: %s" % status)
+    if verified is False:
+        return "stale", str(snap.get("refresh_error") or "connector not verified")
+    dt = _parse_ts(captured)
+    if dt is None:
+        return "unknown", ""
+    if (now - dt).total_seconds() > LIVE_STALE_AFTER_S:
+        return "stale", "account list not refreshed recently"
+    if verified is None:
+        return _health(captured, now), ""
+    return "ok", ""
+
+
 def _latest_account_snapshot():
     """Newest snapshots/accounts-*.json path, or None."""
     try:
@@ -176,16 +211,19 @@ def mailboxes_snapshot(accounts_path=None, runs_path=None, flows_path=None,
         except (OSError, ValueError):
             snap = {}
     captured = snap.get("captured")
+    verified = snap.get("verified")
     for acc in snap.get("accounts") or []:
         label = acc.get("label") or acc.get("address") or "unknown"
+        health, err = _connector_health(acc, snap, captured, verified, now)
         boxes.setdefault(label, {
             "id": "conn:%s" % label,
             "label": label,
             "address": acc.get("address") or "",
             "kind": "connector",
-            "health": _health(captured, now),
+            "active": bool(acc.get("active")),
+            "health": health,
             "last_sync": captured or "",
-            "last_error": "",
+            "last_error": err,
         })
     agent = snap.get("agent_mailbox") or {}
     agent_addr = agent.get("address") or "bot26"
