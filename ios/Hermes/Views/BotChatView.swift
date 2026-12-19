@@ -31,6 +31,8 @@ struct BotChatView: View {
                 // Pinned artifacts (hidden until the agent writes a markdown / HTML file in this chat).
                 ArtifactPanel(book: chat.artifacts, source: chat.machine.map { MediaSource(machine: $0, profile: chat.bot.name, cwd: chat.workspaceDir) })
                     .animation(.snappy, value: chat.artifacts.isEmpty)
+                    // Collapsed notes bar: sit below the floating avatar + pill instead of under it.
+                    .padding(.top, !chat.artifacts.isEmpty && !chat.artifacts.expanded ? collapsedNotesOffset : 0)
                 ZStack {
                     if chat.messages.isEmpty && !chat.isLoading {
                         BotEmptyState(bot: currentBot, isSideChat: isSideChat) { prompt in
@@ -46,21 +48,30 @@ struct BotChatView: View {
                 .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
                 .onTapGesture { composerFocused = false }
-                // Big floating bot avatar + name pill, centred between < and …, drawn over the messages.
-                .overlay(alignment: .top) {
-                    ZStack(alignment: .top) {
-                        // Soft fade behind the floating avatar so text passing underneath doesn't look cluttered.
-                        ChatTopScrim()
-                        ChatFloatingBadge(bot: currentBot, activity: badgeActivity)
-                            .offset(y: 4 - navBarHeight)
-                    }
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
-                }
 
                 bottomStack(chat)
             } else {
                 Spacer()
+            }
+        }
+        // Anchored to the very top of the chat (the nav bar band between < and …), so an open
+        // pinned-notes pane never pushes the avatar down to the seam above the transcript.
+        .overlay(alignment: .top) {
+            if chat != nil {
+                ZStack(alignment: .top) {
+                    if notesPaneVisible {
+                        ChatCompactBadge(bot: currentBot, activity: badgeActivity)
+                            .offset(y: (navBarHeight - 32) / 2 - navBarHeight)
+                    } else {
+                        // Light fade at the very top edge; sides stay transparent.
+                        ChatTopScrim()
+                        ChatFloatingBadge(bot: currentBot, activity: badgeActivity)
+                            .offset(y: 2 - navBarHeight)
+                    }
+                }
+                .allowsHitTesting(false)
+                .transition(.opacity)
+                .animation(.snappy, value: notesPaneVisible)
             }
         }
         .background(Theme.background.ignoresSafeArea())
@@ -91,7 +102,7 @@ struct BotChatView: View {
             }
         }
         // The transcript ignores the top safe area, so its padding is measured from the screen top.
-        .environment(\.chatTopClearance, topInset + badgeClearance)
+        .environment(\.chatTopClearance, notesPaneVisible ? 0 : topInset + badgeClearance)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
@@ -153,8 +164,17 @@ struct BotChatView: View {
     /// Space at the top of the transcript, measured from the top of the content area (just under
     /// the bar), so the first message starts below the floating pill.
     private var badgeClearance: CGFloat {
-        // Badge: 6pt below the bar's top, avatar 72 + 4 gap + ~30pt pill.
-        4 - navBarHeight + 72 + 4 + 34 + 16
+        // Badge: 4pt below the bar's top, avatar 50 + 3 gap + 25pt pill, then a little breathing room.
+        2 - navBarHeight + 50 + 3 + 25 + 12
+    }
+
+    /// How far the collapsed notes bar moves down so the floating pill ends above it.
+    private var collapsedNotesOffset: CGFloat { 2 - navBarHeight + 50 + 3 + 25 + 6 }
+
+    /// Pinned notes / plans pane expanded at the top of the chat.
+    private var notesPaneVisible: Bool {
+        guard let chat, chat.machine != nil else { return false }
+        return !chat.artifacts.isEmpty && chat.artifacts.expanded
     }
 
     private var badgeActivity: ChatBadgeActivity {
@@ -342,7 +362,7 @@ struct ChatFloatingBadge: View {
     let bot: Bot
     let activity: ChatBadgeActivity
 
-    private let avatarSize: CGFloat = 72
+    private let avatarSize: CGFloat = 50
 
     private var label: String {
         switch activity {
@@ -353,24 +373,24 @@ struct ChatFloatingBadge: View {
     }
 
     var body: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 3) {
             BotAvatar(bot: bot, size: avatarSize)
-                .shadow(color: .black.opacity(0.10), radius: 8, y: 3)
+                .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
             // Hugs the label, at least as wide as the avatar, capped so it never crowds < and …;
             // a long name scales down inside the cap instead of stretching the pill.
-            CapWidth(maxW: avatarSize * 2.6) {
+            CapWidth(maxW: avatarSize * 3.2) {
             TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: activity == .idle)) { ctx in
                 let t = ctx.date.timeIntervalSinceReferenceDate
                 let pulse = activity == .idle ? 1.0 : 0.62 + 0.38 * (0.5 + 0.5 * cos(t * 2.4))
                 Text(label)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(activity == .idle ? Theme.textPrimary : Theme.textSecondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.5)
                     .contentTransition(.opacity)
                     .opacity(pulse)
-                    .padding(.horizontal, 16)
-                    .frame(height: 34)
+                    .padding(.horizontal, 11)
+                    .frame(height: 25)
                     // Keep the pill in proportion with the icon: at least as wide as the avatar,
                     // and never so wide that it crowds the < and … buttons.
                     .frame(minWidth: avatarSize + 8)
@@ -385,23 +405,71 @@ struct ChatFloatingBadge: View {
     }
 }
 
-/// Soft fade behind the floating avatar so text passing underneath doesn't look cluttered.
+/// Light, short fade at the very top edge of the screen. Mostly transparent, so scrolling text on
+/// the left and right sides (and beside the avatar) stays clearly visible; it only softens text as
+/// it reaches the status bar. A small soft halo behind the avatar and pill keeps them legible.
 private struct ChatTopScrim: View {
     var body: some View {
         GeometryReader { geo in
-            // From the very top of the screen down to just below the pill, then a short fade.
             let top = geo.safeAreaInsets.top
-            let solid = top + 4 + 72 + 4 + 30 + 6
-            LinearGradient(stops: [
-                .init(color: Theme.background, location: 0),
-                .init(color: Theme.background.opacity(0.97), location: (solid - 10) / (solid + 34)),
-                .init(color: Theme.background.opacity(0.75), location: solid / (solid + 34)),
-                .init(color: Theme.background.opacity(0), location: 1),
-            ], startPoint: .top, endPoint: .bottom)
-            .frame(height: solid + 34)
+            ZStack(alignment: .top) {
+                LinearGradient(stops: [
+                    .init(color: Theme.background.opacity(0.85), location: 0),
+                    .init(color: Theme.background.opacity(0.35), location: 0.55),
+                    .init(color: Theme.background.opacity(0), location: 1),
+                ], startPoint: .top, endPoint: .bottom)
+                .frame(height: max(top - 8, 40))
+                .frame(maxWidth: .infinity)
+                // Halo centred on the badge (avatar 50 + pill), fading out well before the sides.
+                RadialGradient(stops: [
+                    .init(color: Theme.background.opacity(0.8), location: 0),
+                    .init(color: Theme.background.opacity(0.55), location: 0.55),
+                    .init(color: Theme.background.opacity(0), location: 1),
+                ], center: .center, startRadius: 0, endRadius: 70)
+                .frame(width: 150, height: 130)
+                .offset(y: 4 - 44 + 40 - 65)
+            }
+            .frame(maxWidth: .infinity, alignment: .top)
             .offset(y: -top)
         }
         .allowsHitTesting(false)
+    }
+}
+
+/// Compact form used while the pinned notes pane is expanded: a small avatar and the name
+/// (or grey Thinking… / Typing…) in one slim pill that fits inside the nav bar between < and …,
+/// so it never overlaps the notes pane.
+struct ChatCompactBadge: View {
+    let bot: Bot
+    let activity: ChatBadgeActivity
+
+    private var label: String {
+        switch activity {
+        case .idle: bot.displayName
+        case .thinking: "Thinking…"
+        case .typing: "Typing…"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            BotAvatar(bot: bot, size: 22)
+            Text(label)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(activity == .idle ? Theme.textPrimary : Theme.textSecondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .contentTransition(.opacity)
+        }
+        .padding(.leading, 5)
+        .padding(.trailing, 11)
+        .frame(height: 32)
+        .frame(minWidth: 64)
+        .frame(maxWidth: 190)
+        .floatingSurface(Capsule())
+        .animation(.easeInOut(duration: 0.25), value: label)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(activity == .idle ? bot.displayName : "\(bot.displayName), \(label)")
     }
 }
 
