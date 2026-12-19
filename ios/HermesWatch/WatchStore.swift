@@ -171,9 +171,8 @@ extension WCSessionActivationState {
     var label: String {
         switch self {
         case .activated: return "activated"
-        case .activating: return "activating"
         case .notActivated: return "not activated"
-        @unknown default: return "unknown"
+        @unknown default: return "activating/unknown"
         }
     }
 }
