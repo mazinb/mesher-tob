@@ -26,6 +26,7 @@ targets:
         WKApplication: true
         WKCompanionAppBundleIdentifier: com.getzoro.localagent
         WKRunsIndependentlyOfCompanionApp: true
+        CFBundleIconFiles: [AppIcon]
         NSMicrophoneUsageDescription: Push-to-talk voice for Hermes; the clip relays to your phone for transcription.
         UILaunchScreen: {}
     settings:
@@ -47,8 +48,6 @@ targets:
       - path: Hermes
     dependencies:
       - target: Hermes Watch
-    info:
-      path: Hermes/Info.plist
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.getzoro.localagent
