@@ -264,8 +264,10 @@ class MobileChecks(unittest.TestCase):
 
     def test_plan_source_integration(self):
         project = Path("ios/Hermes.xcodeproj/project.pbxproj").read_text()
-        for name in ("Plans.swift", "PlanViews.swift"):
-            self.assertEqual(project.count(name + " in Sources"), 2)
+        # Plans.swift is compiled by the iOS app AND the watch target (shared
+        # Models); PlanViews.swift stays phone-only, so one target = 2 refs.
+        for name, count in (("Plans.swift", 4), ("PlanViews.swift", 2)):
+            self.assertEqual(project.count(name + " in Sources"), count)
         for model in (ios / "Models/Plans.swift", android / "model/Plans.kt"):
             source = model.read_text()
             self.assertNotIn("mazin", source.lower())

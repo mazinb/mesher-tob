@@ -6,7 +6,7 @@ trap 'rm -rf "$tmp"' EXIT
 # Compile the actual pure model declarations without UIKit or a signing identity.
 {
   echo 'import Foundation'
-  sed -n '/^struct ToolActivity:/,/^}/p' ios/Hermes/Models/Models.swift
+  sed -n '/^struct ToolActivity:/,/^}/p' ios/Hermes/Models/ToolActivity.swift
   sed -n '/^struct AuthTokens:/,/^}/p' ios/Hermes/Networking/NativeSignIn.swift
 } > "$tmp/Types.swift"
 {
