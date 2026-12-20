@@ -807,6 +807,7 @@ struct FeedView: View {
             return
         }
         let reqID = "\(Int(Date().timeIntervalSince1970))-quick-\(item.id.prefix(32))"
+        // Executor contract: tool args nested under "args" (spaces.run_tool).
         let payload: [String: Any] =
             ["action": "tool", "tool": a.slug, "id": reqID, "args": a.options]
         guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]),
@@ -1533,6 +1534,7 @@ private struct IdeaDetailSheet: View {
         let args = action.kind == "tool"
             ? (action.options.isEmpty ? answers : action.options)
             : answers
+        // Executor contract: tool args nested under "args"; run-action nests too.
         let payload: [String: Any] = action.kind == "tool"
             ? ["action": "tool", "tool": action.slug, "id": reqID, "args": args]
             : ["action": "run-action", "slug": action.slug, "options": args]

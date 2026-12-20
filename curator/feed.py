@@ -1087,13 +1087,16 @@ def _idea_actions(card):
         return [{"id": cid + "-act", "label": "Schedule it",
                  "icon": "alarm", "style": "primary",
                  "kind": "tool", "slug": "schedule_task", "prompt": act,
-                 "options": {"title": title, "detail": act,
+                 "options": {"title": title, "brief": act,
                              "schedule": "daily" if periodic else "weekly"}}]
     if feature == "watcher":
-        return [{"id": cid + "-act", "label": "Create watcher",
-                 "icon": "eye", "style": "primary",
-                 "kind": "tool", "slug": "watch_sender", "prompt": act,
-                 "options": {"name": title, "sender": "", "target": act, "scope": "feed"}}]
+        m = re.search(r"[\w.+-]+@[\w.-]+|\b(?:[\w-]+\.)+[a-z]{2,}\b", title + " " + act)
+        if m:
+            return [{"id": cid + "-act", "label": "Create watcher",
+                     "icon": "eye", "style": "primary",
+                     "kind": "tool", "slug": "watch_sender", "prompt": act,
+                     "options": {"sender": m.group(0).lstrip("@"), "name": title}}]
+        # no concrete sender in the evidence -> chat rounds it out instead
     # chat-execution features (vexa-autopilot, a2a, cleanup, bot overlay):
     return [{"id": cid + "-act", "label": "Discuss", "icon": "sparkles",
              "style": "primary", "kind": "chat", "slug": "", "prompt": act}]

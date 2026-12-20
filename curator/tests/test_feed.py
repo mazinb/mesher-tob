@@ -462,7 +462,7 @@ class IdeaActionsTest(unittest.TestCase):
                 {"title": "Auto check first", "body": "b", "feature": "scheduled-task",
                  "evidence": "e", "action": "Schedule the check", "kind": "tactical"},
                 {"title": "Watch the deploy channel", "body": "b", "feature": "watcher",
-                 "evidence": "e", "action": "Watch it", "kind": "tactical"}]},
+                 "evidence": "e", "action": "watch deploys on ci.example.com", "kind": "tactical"}]},
                 open(os.path.join(sdir, "idea_sift.json"), "w"))
             with mock.patch.dict(os.environ, {"GMAIL_WF_DATA_DIR": tmp,
                                               "GMAIL_WF_ACTIONS_DIR": tmp + "/actions"}):
@@ -475,6 +475,8 @@ class IdeaActionsTest(unittest.TestCase):
             self.assertEqual(sp["options"]["artifact"], "web")
             self.assertEqual(sp["options"]["cadence"], "daily")   # periodic -> cadence
             st = acts["sift:auto-check-first"][0]
-            self.assertEqual((st["slug"], st["options"]["schedule"]), ("schedule_task", "weekly"))
+            self.assertEqual((st["slug"], st["options"]["schedule"], st["options"]["brief"]),
+                             ("schedule_task", "weekly", st["options"]["brief"]))
             wa = acts["sift:watch-the-deploy-channel"][0]
             self.assertEqual(wa["slug"], "watch_sender")
+            self.assertEqual(wa["options"]["sender"], "ci.example.com")
