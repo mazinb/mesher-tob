@@ -11,6 +11,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -446,3 +447,34 @@ class MuseFeedIdeasTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class IdeaActionsTest(unittest.TestCase):
+    def test_idea_cards_carry_tool_actions(self):
+        import json, os, tempfile
+        import feed as feedmod
+        with tempfile.TemporaryDirectory() as tmp:
+            cdir, sdir = os.path.join(tmp, "console"), os.path.join(tmp, "state")
+            os.makedirs(cdir); os.makedirs(sdir)
+            json.dump({"cards": [
+                {"title": "Nightly deploy digest", "body": "digest page", "feature": "space",
+                 "evidence": "e", "action": "Build the digest", "kind": "proactive"},
+                {"title": "Auto check first", "body": "b", "feature": "scheduled-task",
+                 "evidence": "e", "action": "Schedule the check", "kind": "tactical"},
+                {"title": "Watch the deploy channel", "body": "b", "feature": "watcher",
+                 "evidence": "e", "action": "Watch it", "kind": "tactical"}]},
+                open(os.path.join(sdir, "idea_sift.json"), "w"))
+            with mock.patch.dict(os.environ, {"GMAIL_WF_DATA_DIR": tmp,
+                                              "GMAIL_WF_ACTIONS_DIR": tmp + "/actions"}):
+                doc = feed.build_feed_snapshot(console_dir=cdir, state_dir=sdir)
+            acts = {i["id"]: i.get("actions") for i in doc["items"]
+                    if i["id"].startswith("sift:")}
+            sp = acts["sift:nightly-deploy-digest"][0]
+            self.assertEqual(sp["kind"], "tool")
+            self.assertEqual(sp["slug"], "space_create")
+            self.assertEqual(sp["options"]["artifact"], "web")
+            self.assertEqual(sp["options"]["cadence"], "daily")   # periodic -> cadence
+            st = acts["sift:auto-check-first"][0]
+            self.assertEqual((st["slug"], st["options"]["schedule"]), ("schedule_task", "weekly"))
+            wa = acts["sift:watch-the-deploy-channel"][0]
+            self.assertEqual(wa["slug"], "watcher_create")

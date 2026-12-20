@@ -533,6 +533,7 @@ def build_feed_snapshot(console_dir=None, state_dir=None, feedback_file=None,
         cid = str(card["id"])
         if cid in items_by_id:
             continue
+        card.setdefault("actions", _idea_actions(card))
         if card.get("feature") == "bot":
             # present as a real bot-creation idea: same picker/questions the
             # starter:new-bot overlay builds; action becomes the full isolation prompt
@@ -1058,6 +1059,44 @@ NEW_BOT_ISOLATION = (
     "context -- do not drag in unrelated context from the main Hermes session. "
     "Propose the bot (name, role, tools, schedule) for my approval before creating it."
 )
+
+
+def _idea_actions(card):
+    """Primary action per idea card: a deterministic tool request where the
+    feature maps to one, chat fallback otherwise. The app runs these with one
+    tap; args are prefilled here (curator LLM decided them at compose time).
+    """
+    cid = str(card.get("id") or "")
+    feature = str(card.get("feature") or "")
+    title = str(card.get("title") or "")
+    body = str(card.get("body") or "")
+    act = str(card.get("discuss_prompt") or body)
+    text = (title + " " + body).lower()
+    periodic = any(w in text for w in ("digest", "daily", "weekly", "morning",
+                                       "schedule", "every", "nightly", "cron"))
+    if feature in ("space", "web-artifact"):
+        # Web pages live INSIDE a space: the space's UI is the artifact page;
+        # periodic ones regenerate it on a cadence instead of piling cards.
+        return [{"id": cid + "-act", "label": "Create space + page",
+                 "icon": "plus.square.on.square", "style": "primary",
+                 "kind": "tool", "slug": "space_create", "prompt": act,
+                 "options": {"name": title, "brief": body, "artifact": "web",
+                             "artifact_brief": act,
+                             "cadence": "daily" if periodic else "none"}}]
+    if feature == "scheduled-task":
+        return [{"id": cid + "-act", "label": "Schedule it",
+                 "icon": "alarm", "style": "primary",
+                 "kind": "tool", "slug": "schedule_task", "prompt": act,
+                 "options": {"title": title, "detail": act,
+                             "schedule": "daily" if periodic else "weekly"}}]
+    if feature == "watcher":
+        return [{"id": cid + "-act", "label": "Create watcher",
+                 "icon": "eye", "style": "primary",
+                 "kind": "tool", "slug": "watcher_create", "prompt": act,
+                 "options": {"name": title, "target": act, "scope": "feed"}}]
+    # chat-execution features (vexa-autopilot, a2a, cleanup, bot overlay):
+    return [{"id": cid + "-act", "label": "Discuss", "icon": "sparkles",
+             "style": "primary", "kind": "chat", "slug": "", "prompt": act}]
 
 
 def _apply_new_bot_overlay(out, cdir, sdir, prefs, feedback, data_dir):

@@ -97,6 +97,9 @@ Required mix (flex by one when evidence is thin):
 - If engagement directions are listed, at least 2 cards must be follow-ons
   that go DEEPER along those directions (next step, not a rerun).
 - At least 2 cards must be outside the top affinity topics (variety).
+- Anything periodic (digests, reports, monitoring summaries) is ONE space card
+  whose UI is a generated web page that regenerates on a cadence — never a
+  scheduled-task + web-artifact pair, never a bare web page without a space.
 
 Rules:
 - Forward-looking only; NEVER status cards. Ban in titles: done, complete, built, running, pending, stuck.

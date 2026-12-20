@@ -89,9 +89,12 @@ struct MuseIdeaAction: Identifiable, Codable, Equatable {
     let kind: String
     let slug: String
     let prompt: String
+    /// Prefilled args for `tool` actions; the curator decided them, the
+    /// executor runs them as code (no chat round-trip).
+    var options: [String: String]
 
     init(id: String, label: String, icon: String = "sparkles", style: String = "primary",
-         kind: String = "chat", slug: String = "", prompt: String = "") {
+         kind: String = "chat", slug: String = "", prompt: String = "", options: [String: String] = [:]) {
         self.id = id
         self.label = label
         self.icon = icon
@@ -99,6 +102,7 @@ struct MuseIdeaAction: Identifiable, Codable, Equatable {
         self.kind = kind
         self.slug = slug
         self.prompt = prompt
+        self.options = options
     }
 
     init(from decoder: Decoder) throws {
@@ -110,6 +114,7 @@ struct MuseIdeaAction: Identifiable, Codable, Equatable {
         kind = (try? c.decode(String.self, forKey: .kind)) ?? "chat"
         slug = (try? c.decode(String.self, forKey: .slug)) ?? ""
         prompt = (try? c.decode(String.self, forKey: .prompt)) ?? ""
+        options = (try? c.decode([String: String].self, forKey: .options)) ?? [:]
     }
 }
 
@@ -472,6 +477,7 @@ struct FeedView: View {
                     compact: prefs.compactCards,
                     isInfoExpanded: expandedInfoIDs.contains(item.id),
                     onOpenIdea: item.isInteractiveIdea ? { selectedIdea = item } : nil,
+                    onRunIdea: item.isInteractiveIdea ? { quickRun(item) } : nil,
                     onToggleHeart: { toggleHeart(item) },
                     onDiscuss: { discuss(item) },
                     onDelete: { deleteItem(item) },
@@ -789,6 +795,32 @@ struct FeedView: View {
             userInfo: ["bot": targetBot, "prompt": item.discussPrompt, "autoSend": false]
         )
     }
+
+    /// One-tap execution of a card's primary action: tool actions file a
+    /// deterministic tool request (code path on the agent, args the curator
+    /// prefilled); chat actions route to discuss. Logs the engagement either way.
+    private func quickRun(_ item: MuseFeedItem) {
+        guard let a = item.actions.first else { discuss(item); return }
+        if a.kind == "chat" || a.slug.isEmpty { discuss(item); return }
+        guard let (machine, bot) = MuseConsoleIO.primaryMachineAndBot(in: store) else {
+            showSettings = true
+            return
+        }
+        let reqID = "\(Int(Date().timeIntervalSince1970))-quick-\(item.id.prefix(32))"
+        let payload: [String: Any] =
+            ["action": "tool", "tool": a.slug, "id": reqID, "args": a.options]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]),
+              let text = String(data: data, encoding: .utf8) else { return }
+        let path = MuseConsoleIO.basePath(for: bot) + "/requests/\(reqID).json"
+        Task {
+            try? await machine.writeText(path: path, text: text, profile: bot.name)
+            await MuseConsoleIO.recordFeedback(
+                machine: machine, bot: bot,
+                itemID: item.id, kind: item.kind, topic: item.topic, action: "action"
+            )
+            await MainActor.run { Haptics.success() }
+        }
+    }
 }
 
 // MARK: - Unified Card Row (Muse Format + Delete inside (i))
@@ -798,6 +830,7 @@ private struct FeedPostRow: View {
     let compact: Bool
     let isInfoExpanded: Bool
     let onOpenIdea: (() -> Void)?
+    let onRunIdea: (() -> Void)?
     let onToggleHeart: () -> Void
     let onDiscuss: () -> Void
     let onDelete: () -> Void
@@ -864,7 +897,9 @@ private struct FeedPostRow: View {
                 }
 
                 if let onOpenIdea, let primaryAction = item.actions.first {
-                    Button(action: onOpenIdea) {
+                    Button {
+                        if let onRunIdea { onRunIdea() } else { onOpenIdea() }
+                    } label: {
                         HStack(spacing: 6) {
                             Image(systemName: primaryAction.icon)
                                 .font(.system(size: 13, weight: .semibold))
@@ -1439,7 +1474,7 @@ private struct IdeaDetailSheet: View {
             onOpenSettings()
         case "connect_gmail":
             Task { await runGmailOAuth(actionID: action.id) }
-        case "console_action":
+        case "console_action", "tool":
             Task { await queueConsoleAction(action) }
         default:
             sendStructuredChat(action)
@@ -1495,11 +1530,12 @@ private struct IdeaDetailSheet: View {
         defer { busyActionID = nil }
         let reqID = String(Int(Date().timeIntervalSince1970)) + "-" + action.slug
         let reqPath = MuseConsoleIO.basePath(for: bot) + "/requests/\(reqID).json"
-        let payload: [String: Any] = [
-            "action": "run-action",
-            "slug": action.slug,
-            "options": answers,
-        ]
+        let args = action.kind == "tool"
+            ? (action.options.isEmpty ? answers : action.options)
+            : answers
+        let payload: [String: Any] = action.kind == "tool"
+            ? ["action": "tool", "tool": action.slug, "id": reqID, "args": args]
+            : ["action": "run-action", "slug": action.slug, "options": args]
         guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]),
               let text = String(data: data, encoding: .utf8) else {
             errorMessage = "Could not encode request."
