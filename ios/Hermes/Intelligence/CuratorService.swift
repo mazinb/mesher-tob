@@ -450,8 +450,142 @@ extension CuratorTelemetry {
     }
 }
 
-#if canImport(FoundationModels)
-import FoundationModels
+// MARK: - Background inference (BGProcessingTask) contract
+
+/// FNV-1a over the UTF-8 bytes: stable fingerprint of a candidates pool, so a
+/// background-computed order is only consumed while the pool is unchanged.
+func curatorPoolFingerprint(_ text: String) -> UInt64 {
+    var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+    for byte in text.utf8 { hash = (hash ^ UInt64(byte)) &* 0x0100_0000_01b3 }
+    return hash
+}
+
+/// Order artifact the background curator pass persists; the foreground renderer
+/// consumes it verbatim when `poolFingerprint` matches the pool it just loaded.
+struct CuratorBackgroundOrder: Codable, Equatable {
+    let poolFingerprint: UInt64
+    let ids: [String]
+    let titles: [String: String]
+    let evidence: [String: String]
+    let created: Date
+
+    init(order: CuratedOrder, poolText: String, created: Date = Date()) {
+        self.poolFingerprint = curatorPoolFingerprint(poolText)
+        self.ids = order.ids
+        self.titles = order.titles
+        self.evidence = order.evidence
+        self.created = created
+    }
+
+    var curatedOrder: CuratedOrder { CuratedOrder(ids: ids, titles: titles, evidence: evidence) }
+
+    static func fingerprint(of poolText: String) -> UInt64 { curatorPoolFingerprint(poolText) }
+}
+
+/// Disk home of the background pass result, next to `CandidateCache`.
+enum CuratorBackgroundCache {
+    static var fileURL: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("curated-order.json")
+    }
+
+    static func store(_ order: CuratorBackgroundOrder) {
+        let url = fileURL
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                 withIntermediateDirectories: true)
+        guard let data = try? JSONEncoder().encode(order) else { return }
+        try? data.write(to: url, options: .atomic)
+    }
+
+    static func load() -> CuratorBackgroundOrder? {
+        guard let data = try? Data(contentsOf: fileURL) else { return nil }
+        return try? JSONDecoder().decode(CuratorBackgroundOrder.self, from: data)
+    }
+
+    /// The cached order when it matches `poolFingerprint`, else nil (stale).
+    static func matching(_ poolFingerprint: UInt64) -> CuratorBackgroundOrder? {
+        guard let cached = load(), cached.poolFingerprint == poolFingerprint else { return nil }
+        return cached
+    }
+}
+
+#if canImport(BackgroundTasks)
+import BackgroundTasks
+
+/// OS-scheduled background inference: `BGProcessingTask` + the on-device
+/// session (`CuratorService` tier ladder), the pattern Apple documents for
+/// Foundation Models work when the app is not running. Results land in
+/// `CuratorBackgroundCache`; the next foreground render consumes them without
+/// waiting on a live FM pass.
+enum CuratorBackgroundJob {
+    static let taskIdentifier = "com.getzoro.localagent.curation"
+    /// Re-run at most every four hours while the device is idle.
+    static let cadence: TimeInterval = 4 * 3600
+
+    /// Register the launch handler; call once before app finish launching.
+    static func register() {
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: taskIdentifier, using: nil) { task in
+            guard let processing = task as? BGProcessingTask else {
+                task.setTaskCompleted(success: false)
+                return
+            }
+            run(task: processing)
+        }
+    }
+
+    static func schedule(cadence: TimeInterval = CuratorBackgroundJob.cadence) {
+        let request = BGProcessingTaskRequest(identifier: taskIdentifier)
+        request.requiresNetworkConnectivity = false
+        request.requiresExternalPower = false
+        request.earliestBeginDate = Date(timeIntervalSinceNow: cadence)
+        try? BGTaskScheduler.shared.submit(request)
+    }
+
+    /// Entry point from the registered handler; always reschedules.
+    static func run(task: BGProcessingTask) {
+        let expired = BackgroundExpiredFlag()
+        task.expirationHandler = { expired.set() }
+        Task {
+            let ok = await perform(expired: expired)
+            task.setTaskCompleted(success: ok)
+        }
+    }
+
+    /// The curation pass itself. Best effort: any failure just reschedules.
+    static func perform(expired: BackgroundExpiredFlag? = nil) async -> Bool {
+        defer { schedule() }
+        guard !(expired?.isSet ?? false),
+              CuratorService.onDeviceAvailable,
+              let poolText = CandidateCache.load(),
+              let snapshot = CuratorService.decodeSnapshot(poolText) else { return false }
+        let start = Date()
+        let attempt = await CuratorService.curate(snapshot: snapshot)
+        guard let order = attempt.order else { return false }
+        CuratorBackgroundCache.store(CuratorBackgroundOrder(order: order, poolText: poolText))
+        let event = CuratorTelemetryEvent(
+            ts: ISO8601DateFormatter().string(from: Date()),
+            mode: attempt.usedPCC ? "pcc_bg" : "fm_bg", ok: true,
+            itemsIn: snapshot.pool.items.count, itemsOut: order.ids.count,
+            ms: Int(Date().timeIntervalSince(start) * 1000),
+            fmAvailable: CuratorService.onDeviceAvailable,
+            toggle: UserDefaults.standard.bool(forKey: CuratorService.settingsKey),
+            err: nil, pccFallback: attempt.pccFallback)
+        if let line = event.jsonLine() { CuratorTelemetry.appendLocal(line) }
+        return true
+    }
+}
+
+/// Thread-safe one-shot expiration flag shared between the expiration handler
+/// and the async pass.
+final class BackgroundExpiredFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    func set() { lock.lock(); value = true; lock.unlock() }
+    var isSet: Bool { lock.lock(); defer { lock.unlock() }; return value }
+}
+#endif
+
+
 
 // MARK: - Foundation Models types (iOS 26+; compiled only when the SDK has them)
 

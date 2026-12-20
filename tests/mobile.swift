@@ -290,3 +290,21 @@ precondition(CuratorRecovery.truncate("  a\nb ", cap: 10) == "a b")
 precondition(CuratorRecovery.truncate(String(repeating: "x", count: 70)).count == 60)
 precondition(CuratorRecovery.retryExhausted(String(repeating: "y", count: 150)).count
     == "fm_retry_failed:".count + 100)
+
+// Background inference contract: stable pool fingerprint + order round-trip.
+let bgPoolText = "{\"pool\":{\"items\":[{\"id\":\"c1\"}]}}"
+precondition(CuratorBackgroundOrder.fingerprint(of: bgPoolText)
+    == CuratorBackgroundOrder.fingerprint(of: bgPoolText))
+precondition(CuratorBackgroundOrder.fingerprint(of: bgPoolText + " ")
+    != CuratorBackgroundOrder.fingerprint(of: bgPoolText))
+let bgOrder = CuratorBackgroundOrder(
+    order: CuratedOrder(ids: ["c1"], titles: ["c1": "T"], evidence: [:]),
+    poolText: bgPoolText, created: Date(timeIntervalSince1970: 100))
+let bgRound: CuratorBackgroundOrder = {
+    let data = try! JSONEncoder().encode(bgOrder)
+    return try! JSONDecoder().decode(CuratorBackgroundOrder.self, from: data)
+}()
+precondition(bgRound == bgOrder && bgRound.curatedOrder.ids == ["c1"])
+precondition(CuratorBackgroundOrder(
+    order: bgOrder.curatedOrder, poolText: bgPoolText + "!").poolFingerprint
+    != bgOrder.poolFingerprint)

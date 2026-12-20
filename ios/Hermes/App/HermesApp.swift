@@ -6,7 +6,11 @@ import Network
 @main
 struct HermesApp: App {
     @UIApplicationDelegateAdaptor(PushDelegate.self) private var pushes
-    init() { UNUserNotificationCenter.current().delegate = PushRouter.shared }
+    init {
+        UNUserNotificationCenter.current().delegate = PushRouter.shared
+        // BGTaskScheduler handlers must exist before app finish launching.
+        CuratorBackgroundJob.register()
+    }
 
     /// Applies the appearance to every window, so open sheets (Settings) switch live too;
     /// `.preferredColorScheme` alone doesn't reach a sheet that is already showing.
@@ -19,6 +23,7 @@ struct HermesApp: App {
 
     @State private var store = AppStore()
     @AppStorage("appearance") private var appearance: AppearanceMode = .system
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
@@ -37,6 +42,10 @@ struct HermesApp: App {
                 }
                 .onAppear { applyAppearance(appearance) }
                 .onChange(of: appearance) { _, mode in applyAppearance(mode) }
+                .onChange(of: scenePhase) { _, phase in
+                    // Arm the idle-time FM pass every time we leave foreground.
+                    if phase == .background { CuratorBackgroundJob.schedule() }
+                }
         }
     }
 }

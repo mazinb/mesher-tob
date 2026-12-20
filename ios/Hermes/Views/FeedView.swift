@@ -616,6 +616,15 @@ struct FeedView: View {
            let poolSnap = CuratorService.decodeSnapshot(cf.text) {
             CandidateCache.store(cf.text) // last good pool, for offline rendering
             poolCount = poolSnap.pool.items.count
+            // Background pass already curated this exact pool -> render instantly.
+            if let bgOrder = CuratorBackgroundCache.matching(
+                CuratorBackgroundOrder.fingerprint(of: cf.text)) {
+                let out = deliver(CuratorService.render(bgOrder.curatedOrder, cards: poolSnap.cards))
+                logCuratorEvent(mode: "fm_bg", ok: true,
+                                itemsIn: poolCount, itemsOut: out, ms: 0,
+                                err: nil, pccFallback: nil)
+                return
+            }
             let curateStart = Date()
             let attempt = await CuratorService.curate(snapshot: poolSnap)
             curateMs = Int(Date().timeIntervalSince(curateStart) * 1000)
