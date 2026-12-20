@@ -13,6 +13,9 @@ snapshot the engine writes, and asks for changes via small request files:
       {"action": "describe","text": "..."}     # stored as a change proposal
       {"action": "pdf-password-set", "name": "...", "password": "...",
        "sender_contains": "...", "subject_contains": ["..."]}  # S11 vault
+      {"action": "tool", "tool": "space_create", "id": "<req id>",
+       "args": {...}}   # idea-card tool exec via spaces.py: space_create |
+                        # schedule_task | watch_sender | create_bot
   console/requests/done/        processed requests land here (audit trail)
   console/changes/<ts>.json     describe-requests parked as proposals; like
                                 every flow change they wait for approval.
@@ -42,6 +45,7 @@ import history
 import paths
 import runlog
 import feed
+import spaces
 import storage
 import vault_store
 
@@ -651,6 +655,9 @@ def apply_request(req, flows_path=None, pending_path=None):
         if not saved:
             return False, "answer-action: all answers empty"
         return True, "answers saved for %s: %s" % (slug, ", ".join(saved))
+    if action == "tool":
+        # idea-card tool exec (spaces.py); idempotent per req id in there
+        return spaces.run_tool(req)
     return False, "unknown action %r" % (action,)
 
 
@@ -765,7 +772,8 @@ def apply(dry_run=False, flows_path=None, pending_path=None,
                                            "describe", "test", "rerun",
                                            "update", "dismiss-capture",
                                            "run-action", "answer-action",
-                                           "pdf-password-set", "feed-feedback") and isinstance(req, dict)
+                                           "pdf-password-set", "feed-feedback",
+                                           "tool") and isinstance(req, dict)
                 detail = "dry-run: request looks %s" % \
                     ("valid" if ok else "INVALID")
             else:
