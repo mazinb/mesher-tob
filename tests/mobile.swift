@@ -252,3 +252,41 @@ precondition(CuratorTelemetry.parseTimestamp("2026-12-20T00:00:00Z") != nil)
 precondition(CuratorTelemetry.parseTimestamp("2026-12-20T00:00:00.500Z") != nil)
 let telAged = CuratorTelemetry.ageLabel(telClean, now: Date(timeIntervalSince1970: 1_763_600_000))
 precondition(!telAged.isEmpty)
+
+// FM decode resilience: relaxed id matching recovers near-miss model ids.
+let curatorIDs = Set(curatorRows.map { $0.id })
+precondition(CuratorInvariants.relaxedID(" c3 ", validIDs: curatorIDs) == "c3")
+precondition(CuratorInvariants.relaxedID("C3", validIDs: curatorIDs) == "c3")
+precondition(CuratorInvariants.relaxedID("c-3!", validIDs: curatorIDs) == "c3")
+precondition(CuratorInvariants.relaxedID("ghost", validIDs: curatorIDs) == nil)
+precondition(CuratorInvariants.relaxedID("   ", validIDs: curatorIDs) == nil)
+let ambiguousIDs = Set(["a1", "a.1"])
+precondition(CuratorInvariants.relaxedID("a1", validIDs: ambiguousIDs) == "a1") // exact wins
+precondition(CuratorInvariants.relaxedID("A-1", validIDs: ambiguousIDs) == nil) // ambiguous
+precondition(CuratorInvariants.resolve(
+    picks: [CuratorPick(id: "C3", title: "", evidence: "")], pool: curatorPool).ids == ["c3"])
+// Empty picks and overlong fields degrade deterministically, never empty feed.
+precondition(CuratorInvariants.resolve(picks: [], pool: curatorPool).ids == curatorPool.serverTopIDs)
+let curatorOverlong = CuratorInvariants.resolve(picks: [CuratorPick(
+    id: "c5", title: String(repeating: "t ", count: 30),
+    evidence: String(repeating: "e", count: 300))], pool: curatorPool)
+precondition(curatorOverlong.ids == ["c5"]
+    && curatorOverlong.titles["c5"]?.split(separator: " ").count == CuratorPolicy.maxTitleWords
+    && curatorOverlong.evidence["c5"]?.count == CuratorPolicy.maxEvidenceCharacters)
+// Failure codes: decode errors are structured and greppable; the recorded
+// reason after the retry is distinct and always JSONL-safe.
+do {
+    _ = try JSONDecoder().decode([String: String].self, from: Data("nope".utf8))
+} catch {
+    let code = CuratorRecovery.failureCode(error)
+    precondition(code.hasPrefix("fm_decode:") && !code.contains("\n"))
+    let exhausted = CuratorRecovery.retryExhausted(code)
+    precondition(exhausted.hasPrefix("fm_retry_failed:fm_decode:") && exhausted.count <= 120)
+}
+precondition(CuratorRecovery.failureCode(CancellationError()) == "fm_cancelled")
+struct CuratorProbe: Error {}
+precondition(CuratorRecovery.failureCode(CuratorProbe()).hasPrefix("fm_error:"))
+precondition(CuratorRecovery.truncate("  a\nb ", cap: 10) == "a b")
+precondition(CuratorRecovery.truncate(String(repeating: "x", count: 70)).count == 60)
+precondition(CuratorRecovery.retryExhausted(String(repeating: "y", count: 150)).count
+    == "fm_retry_failed:".count + 100)

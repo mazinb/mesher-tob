@@ -155,8 +155,9 @@ enum CuratorPolicy {
 // MARK: - Feed invariants (the hard rules enforced on any FM output)
 
 enum CuratorInvariants {
-    /// FM picks -> safe ordering. Unknown ids dropped, duplicates collapsed,
-    /// capped at `CuratorPolicy.maxCards`, rewrites clamped. Garbage in
+    /// FM picks -> safe ordering. Unknown ids relaxed-matched then dropped,
+    /// duplicates collapsed, capped at `CuratorPolicy.maxCards`, rewrites
+    /// clamped. Garbage in
     /// (nothing valid) falls back to the server-ranked order, so the feed is
     /// never empty or scrambled just because the model misbehaved.
     static func resolve(picks: [CuratorPick]?, pool: CandidatePool) -> CuratedOrder {
@@ -225,6 +226,53 @@ enum CuratorPCCFallback: String {
     case iosPre27 = "ios_pre27"
     /// PCC session was built but `respond` threw; `err` carries the detail.
     case runtimeError = "runtime_error"
+}
+
+/// Precise failure codes for one failed FM pass (telemetry `err`). Decode
+/// faults -- the intermittent on-device failure mode -- get a structured,
+/// greppable code; everything else keeps a length-capped description. Pure
+/// Foundation: the smoke compiles this on every push.
+enum CuratorRecovery {
+    /// One failed pass. Deliberately never the bare localizedDescription.
+    static func failureCode(_ error: Error) -> String {
+        if error is CancellationError { return "fm_cancelled" }
+        if let decode = error as? DecodingError {
+            return "fm_decode:\(decodingKind(decode)):\(decodeContext(decode))"
+        }
+        return "fm_error:\(truncate(error.localizedDescription))"
+    }
+
+    /// Reason recorded once the single retry has failed too.
+    static func retryExhausted(_ code: String) -> String {
+        "fm_retry_failed:\(truncate(code, cap: 100))"
+    }
+
+    static func decodingKind(_ e: DecodingError) -> String {
+        switch e {
+        case .dataCorrupted: return "dataCorrupted"
+        case .keyNotFound: return "keyNotFound"
+        case .typeMismatch: return "typeMismatch"
+        case .valueNotFound: return "valueNotFound"
+        default: return "decode"
+        }
+    }
+
+    static func decodeContext(_ e: DecodingError) -> String {
+        switch e {
+        case .dataCorrupted(let c): return c.debugDescription
+        case .keyNotFound(_, let c): return c.debugDescription
+        case .typeMismatch(_, let c): return c.debugDescription
+        case .valueNotFound(_, let c): return c.debugDescription
+        default: return ""
+        }
+    }
+
+    /// One-line and length-capped; `err` is a single JSONL field.
+    static func truncate(_ raw: String, cap: Int = 60) -> String {
+        let flat = raw.replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return flat.count <= cap ? flat : String(flat.prefix(cap))
+    }
 }
 
 // MARK: - Model tier ladder (on-device -> Private Cloud Compute)
@@ -586,18 +634,28 @@ enum CuratorService {
             }
             return CuratorAttempt(order: CuratorInvariants.resolve(picks: picks, pool: snapshot.pool),
                                   usedPCC: usedPCC, pccFallback: pccFallback)
-        } catch {
-            // Availability races, entitlement gaps, rate limits, malformed runs…
-            let message = error.localizedDescription
-            if usedPCC {
-                // The failed pass was the PCC one; keep the detail in `err`
-                // and mark the tier in `pcc_fallback` so on-device fallbacks
-                // are never mistaken for a completed PCC pass.
-                pccFallback = CuratorPCCFallback.runtimeError.rawValue
+            } catch {
+                // Availability races, entitlement gaps, rate limits, malformed
+                // runs… recorded as a precise reason code, never a bare
+                // localizedDescription, and never silently ok=true.
+                let code = CuratorRecovery.failureCode(error)
+                if usedPCC {
+                    // The failed pass was the PCC one; keep the detail in
+                    // `err` and mark the tier in `pcc_fallback` so on-device
+                    // fallbacks are never mistaken for a completed PCC pass.
+                    pccFallback = CuratorPCCFallback.runtimeError.rawValue
+                }
+                if error is CancellationError {
+                    return CuratorAttempt(order: nil, usedPCC: false, pccFallback: pccFallback,
+                                          error: code)
+                }
+                lastCode = code
             }
-            return CuratorAttempt(order: nil, usedPCC: false, pccFallback: pccFallback,
-                                  error: message.count > 120 ? String(message.prefix(120)) : message)
         }
+        // Both passes failed: a distinct, greppable reason separating decode
+        // faults from every other failure mode.
+        return CuratorAttempt(order: nil, usedPCC: false, pccFallback: pccFallback,
+                              error: CuratorRecovery.retryExhausted(lastCode ?? "fm_error:unknown"))
     }
 #endif
 
