@@ -49,7 +49,8 @@ class PromptTest(unittest.TestCase):
         text = idea_sift.composer_user_prompt(ev)
         self.assertIn("NEVER status cards", text)
         self.assertIn("scheduled-task", text)
-        self.assertIn("No two cards may share a feature tag", text)
+        self.assertIn("No two cards share a feature tag", text)
+        self.assertIn("2 proactive", text)
 
 
 class ParseTest(unittest.TestCase):

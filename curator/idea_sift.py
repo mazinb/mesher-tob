@@ -64,22 +64,27 @@ SYSTEM_PROMPT = (
     "You compose Ideas cards for the user's personal-assistant app. "
     "Output ONLY a JSON array, no markdown, no prose.")
 
-COMPOSER_PROMPT = """Turn this usage evidence into %(n)d Ideas cards: concrete things the user could DO NEXT in the app.
+COMPOSER_PROMPT = """Turn this usage evidence into %(n)d Ideas cards about what the user could DO NEXT in the app.
 
 Evidence (real, mined from the user's own history):
 untried features: %(untried)s
 repeated asks: %(asks)s
 finished work: %(done)s
 engaged topics (hearted/acted cards in the app): %(affinity)s
+trajectory themes: %(terms)s
+
+Required mix, exactly:
+- 2 tactical: automate or follow up on the repeated asks / finished work.
+- 2 proactive: things the user has NOT asked for yet — extrapolate one step ahead of the trajectory; the evidence line says why they will want it.
+- 1 ambitious: combine two capabilities into one new workflow that visibly saves the user's time.
 
 Rules:
-- Forward-looking actions only; NEVER status cards. Ban in titles: done, complete, built, running, pending, stuck.
-- Name the app capability that delivers each card (one of: %(features)s).
-- Strongest weight: engaged topics. Next: untried features that match a repeated behavior in the evidence. Every card cites one evidence line.
-- No two cards may share a feature tag.
+- Forward-looking only; NEVER status cards. Ban in titles: done, complete, built, running, pending, stuck.
+- Name the app capability that delivers each card (one of: %(features)s); the ambitious card names its primary capability.
+- Strongest weight: engaged topics; then untried features. Every card cites evidence. No two cards share a feature tag (the ambitious card is exempt when it combines two).
 
 Return a JSON array of %(n)d objects:
-[{"title": <=8 words, "body": <=140 chars, "feature": one of the tags, "evidence": <=80 chars quoting the evidence, "action": imperative prompt for the in-app chat to run it}]"""
+[{"title": <=8 words, "kind": "tactical"|"proactive"|"ambitious", "feature": tag, "body": <=140 chars, "evidence": <=80 chars quoting the evidence, "action": imperative prompt for the in-app chat to run it}]"""
 
 STOP = set("""the a an and or of to in on for with is are was were be been it its
 this that i you he she we they my your me him her them us our at as by from not
@@ -243,6 +248,7 @@ def composer_user_prompt(ev, n=N_CARDS):
         "done": "; ".join("%s (%s)" % (d["theme"], d["day"]) for d in ev["done"]) or "none",
         "affinity": "; ".join("%s x%s" % (a["topic"], a["score"])
                               for a in ev["affinity"]) or "none",
+        "terms": ", ".join(ev.get("top_terms") or []) or "none",
         "features": "|".join(FEATURES),
     }
 
@@ -282,6 +288,9 @@ def parse_cards(text, evidence):
         seen.add(feature)
         out.append({
             "title": title,
+            "kind": str(it.get("kind") or "") in ("tactical", "proactive",
+                                                  "ambitious")
+            and str(it.get("kind")) or "",
             "body": _clip(it.get("body"), CARD_MAX["body"]),
             "feature": feature,
             "evidence": _clip(it.get("evidence"), CARD_MAX["evidence"]),
@@ -347,6 +356,7 @@ def to_feed_cards(cards, now=None):
             "reason": "From how you actually work: %s" % c.get("evidence", ""),
             "timestamp": _now_iso(now), "importance": IMPORTANCE,
             "sift": True, "feature": c.get("feature"),
+            "sift_kind": c.get("kind") or "",
             "evidence": c.get("evidence", ""),
             "discuss_prompt": str(c.get("action") or ""),
         })

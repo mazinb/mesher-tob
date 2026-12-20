@@ -523,14 +523,30 @@ def build_feed_snapshot(console_dir=None, state_dir=None, feedback_file=None,
     # composed next-step ideas. When present they REPLACE the chat status
     # cards below (ask/commitment/stalled) per the total-sift direction.
     import idea_sift  # local module; lazy to avoid import cycles in tests
+    data_dir = (os.path.dirname(cdir)
+                if os.path.basename(cdir) == "console" else paths.data_dir())
     sift_doc = _read_json(os.path.join(sdir, "idea_sift.json"), {})
     sift_cards = idea_sift.to_feed_cards(
         [c for c in (sift_doc.get("cards") or []) if isinstance(c, dict)]
         if isinstance(sift_doc, dict) else [])
     for card in sift_cards:
         cid = str(card["id"])
-        if cid not in items_by_id:
-            items_by_id[cid] = card
+        if cid in items_by_id:
+            continue
+        if card.get("feature") == "bot":
+            # present as a real bot-creation idea: same picker/questions the
+            # starter:new-bot overlay builds; action becomes the full isolation prompt
+            card.setdefault("actions", [{"id": "sift-bot-act", "label": "Discuss",
+                                         "icon": "sparkles", "style": "primary",
+                                         "kind": "chat",
+                                         "prompt": card.get("discuss_prompt") or ""}])
+            try:
+                card = _apply_new_bot_overlay(
+                    card, cdir, sdir, load_ideas_prefs(ideas_prefs_path(cdir)),
+                    fb, data_dir)
+            except Exception:
+                pass
+        items_by_id[cid] = card
 
     # 6. Hermes-chat open loops (ideas-from-chats S3, state/chat_candidates.json).
     # The miner (chat_ideas.py scan/refine, hourly run_once step) owns the seen
