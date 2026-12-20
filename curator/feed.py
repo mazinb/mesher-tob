@@ -239,7 +239,7 @@ def save_feedback(doc, path=None):
 def record_feedback(item_id, action, kind="", topic="", path=None, ts=None):
     """Persist one heart/unheart/delete feedback event to feed_feedback.json."""
     act = str(action or "").strip().lower()
-    if act not in ("heart", "unheart", "delete", "discuss", "action"):
+    if act not in ("heart", "unheart", "delete", "discuss", "action", "seen"):
         raise ValueError("unsupported feedback action: %r" % action)
     iid = str(item_id or "").strip()
     if not iid:

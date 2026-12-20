@@ -217,7 +217,7 @@ class ChatIdeasTest(unittest.TestCase):
 
     def test_store_shape_and_atomic_file(self):
         doc = self._scan()
-        self.assertEqual(set(doc), {"generated", "candidates", "seen"})
+        self.assertEqual(set(doc), {"generated", "candidates", "seen", "session_ts"})
         path = chat_ideas.candidates_path()
         self.assertTrue(path.startswith(self.tmp.name))
         self.assertTrue(os.path.exists(path))

@@ -285,24 +285,51 @@ enum MuseConsoleIO {
     }
 
     static func recordFeedback(machine: Machine, bot: Bot, itemID: String, kind: String, topic: String, action: String) async {
+        await recordFeedbackBatch(machine: machine, bot: bot,
+                                  items: [(id: itemID, kind: kind, topic: topic)],
+                                  action: action)
+    }
+
+    /// Impression telemetry: mark feed items as seen (once per id ever, kept
+    /// in defaults), batched into a single read-modify-write so a full screen
+    /// of cards costs one write. Feeds the curator's rotate/double-down logic.
+    static func recordSeen(machine: Machine, bot: Bot, itemIDs: [String], kind: String, topic: String) async {
+        let defaults = UserDefaults.standard
+        let key = "feedSeenItemIds"
+        let known = Set(defaults.stringArray(forKey: key) ?? [])
+        let fresh = itemIDs.filter { !known.contains($0) }
+        guard !fresh.isEmpty else { return }
+        await recordFeedbackBatch(machine: machine, bot: bot,
+                                  items: fresh.map { (id: $0, kind: kind, topic: topic) },
+                                  action: "seen")
+        var updated = known.union(fresh)
+        if updated.count > 1000 { updated = Set(updated.suffix(1000)) }
+        defaults.set(Array(updated).sorted(), forKey: key)
+    }
+
+    private static func recordFeedbackBatch(machine: Machine, bot: Bot,
+                                            items: [(id: String, kind: String, topic: String)],
+                                            action: String) async {
         let path = basePath(for: bot) + "/feed_feedback.json"
         var doc = await loadFeedback(machine: machine, bot: bot)
         let now = ISO8601DateFormatter().string(from: Date())
         var hearted = Set(doc.hearted)
         var deleted = Set(doc.deleted)
-        switch action {
-        case "heart":
-            hearted.insert(itemID)
-            deleted.remove(itemID)
-        case "unheart":
-            hearted.remove(itemID)
-        case "delete":
-            deleted.insert(itemID)
-            hearted.remove(itemID)
-        default:
-            break
+        for item in items {
+            switch action {
+            case "heart":
+                hearted.insert(item.id)
+                deleted.remove(item.id)
+            case "unheart":
+                hearted.remove(item.id)
+            case "delete":
+                deleted.insert(item.id)
+                hearted.remove(item.id)
+            default:
+                break
+            }
+            doc.events.append(MuseFeedbackEvent(id: item.id, kind: item.kind, topic: item.topic, action: action, ts: now))
         }
-        doc.events.append(MuseFeedbackEvent(id: itemID, kind: kind, topic: topic, action: action, ts: now))
         if doc.events.count > 500 {
             doc.events = Array(doc.events.suffix(500))
         }
@@ -600,6 +627,14 @@ struct FeedView: View {
                     return copy
                 }
             items = rendered
+            // Impression telemetry: seen-once per id, batched single write.
+            if let (machine, bot) = MuseConsoleIO.primaryMachineAndBot(in: store) {
+                Task {
+                    await MuseConsoleIO.recordSeen(machine: machine, bot: bot,
+                                                   itemIDs: rendered.map(\.id),
+                                                   kind: "feed", topic: "ideas")
+                }
+            }
             return rendered.count
         }
 

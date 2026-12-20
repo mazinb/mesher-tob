@@ -269,18 +269,24 @@ def build_card(kind, session, msg):
 
 # ---- scan ------------------------------------------------------------------
 
-def scan_sessions(db_path, now):
-    """Yield (session_row, msgs) for in-window user-facing sessions."""
+def scan_sessions(db_path, now, only=None):
+    """Yield (session_row, msgs) for in-window user-facing sessions.
+
+    only: optional set of session ids (the delta since the last scan); None
+    scans everything (first run / explicit full pass).
+    """
     con = sqlite3.connect("file:%s?mode=ro" % db_path, uri=True)
     try:
-        sessions = con.execute(
-            "SELECT id, source, chat_type, user_id, session_key, started_at,"
-            " message_count FROM sessions"
-            " WHERE (source IN ('telegram','local','tui')"
-            " OR (source = 'api_server' AND chat_type = 'dm'))"
-            " AND started_at >= ? ORDER BY started_at DESC LIMIT ?",
-            (now - WINDOW_DAYS * DAY, MAX_SESSIONS)).fetchall()
-        for row in sessions:
+        sql = ("SELECT id, source, chat_type, user_id, session_key, started_at,"
+               " message_count FROM sessions"
+               " WHERE (source IN ('telegram','local','tui')"
+               " OR (source = 'api_server' AND chat_type = 'dm'))"
+               " AND started_at >= ?")
+        rows = con.execute(sql + " ORDER BY started_at DESC LIMIT ?",
+                           (now - WINDOW_DAYS * DAY, MAX_SESSIONS)).fetchall()
+        for row in rows:
+            if only is not None and str(row[0]) not in only:
+                continue
             msgs = [
                 {"id": r[0], "role": r[1], "content": r[2] or "", "ts": r[3]}
                 for r in con.execute(
@@ -295,13 +301,32 @@ def scan_sessions(db_path, now):
         con.close()
 
 
+def _session_latest(db_path):
+    """session_id -> last message epoch, for delta scans."""
+    con = sqlite3.connect("file:%s?mode=ro" % db_path, uri=True)
+    try:
+        return {str(r[0]): float(r[1] or 0) for r in con.execute(
+            "SELECT session_id, MAX(timestamp) FROM messages"
+            " WHERE role IN ('user','assistant') AND active = 1"
+            " GROUP BY session_id")}
+    finally:
+        con.close()
+
+
 def run_scan(db_path=None, now=None):
     now = time.time() if now is None else now
     db_path = db_path or default_db()
     store = load_store()
     seen = store["seen"]
+    session_ts = store.setdefault("session_ts", {})
     deleted = load_deleted()
     horizon = now - WINDOW_DAYS * DAY
+
+    # Delta: only sessions with messages newer than the last scan cursor get
+    # re-classified; everything else is already reflected in the pool.
+    latest = _session_latest(db_path)
+    dirty = {sid for sid, ts in latest.items()
+             if sid not in session_ts or ts > float(session_ts.get(sid) or 0)}
 
     # Prune candidates whose anchor left the window (seen keeps them suppressed).
     kept = [c for c in store["candidates"]
@@ -310,8 +335,9 @@ def run_scan(db_path=None, now=None):
     have = set(c["id"] for c in kept)
 
     fresh = []
-    for session, msgs in scan_sessions(db_path, now):
+    for session, msgs in scan_sessions(db_path, now, only=dirty):
         kind, anchor = classify_session(msgs, now)
+        session_ts[str(session["id"])] = latest.get(str(session["id"])) or 0
         if kind is None:
             continue
         card = build_card(kind, session, anchor)
@@ -325,7 +351,8 @@ def run_scan(db_path=None, now=None):
     # Newest first for a stable, readable pool.
     kept = sorted(kept + fresh,
                   key=lambda c: _parse_iso(c["timestamp"]) or 0, reverse=True)
-    doc = {"generated": _now_iso(now), "candidates": kept, "seen": seen}
+    doc = {"generated": _now_iso(now), "candidates": kept, "seen": seen,
+           "session_ts": session_ts}
     _atomic_write(candidates_path(), doc)
     return doc
 

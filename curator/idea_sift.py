@@ -40,12 +40,18 @@ import paths  # noqa: E402
 DAY = 86400.0
 HALFLIFE = 30 * DAY            # topic decay; floor keeps old themes alive
 FLOOR = 0.25
-N_CARDS = 5
+CARD_RANGE = (5, 10)           # composer decides inside this band; no fixed cap
+ROTATE_SEEN = 2                # seen >= N without engagement -> rotation candidate
+ROTATE_CYCLES = 3              # live this many cycles unseen -> rotate anyway
 IMPORTANCE = 0.78              # above chat (<=0.8 ceiling, base 0.55), <meeting 0.86
 CARD_MAX = {"title": 60, "body": 140, "evidence": 90}
 
 FEATURES = ("scheduled-task", "bot", "space", "web-artifact", "a2a",
             "vexa-autopilot", "watcher", "cleanup")
+FEATURE_ICON = {               # varied icons; the app renders what we send
+    "scheduled-task": "⏰", "bot": "🤖", "space": "🗂️", "web-artifact": "📊",
+    "a2a": "🔗", "vexa-autopilot": "🎙️", "watcher": "👀", "cleanup": "🧹",
+}
 FEATURE_PAT = {
     "scheduled-task": r"scheduled|cron|every morning|daily|remind me|timer|each day",
     "bot": r"\bbot\b|agent|watch|monitor",
@@ -64,7 +70,7 @@ SYSTEM_PROMPT = (
     "You compose Ideas cards for the user's personal-assistant app. "
     "Output ONLY a JSON array, no markdown, no prose.")
 
-COMPOSER_PROMPT = """Turn this usage evidence into %(n)d Ideas cards about what the user could DO NEXT in the app.
+COMPOSER_PROMPT = """Turn this usage evidence into Ideas cards about what the user could DO NEXT in the app.
 
 Evidence (real, mined from the user's own history):
 untried features: %(untried)s
@@ -73,17 +79,31 @@ finished work: %(done)s
 engaged topics (hearted/acted cards in the app): %(affinity)s
 trajectory themes: %(terms)s
 
-Required mix, exactly:
-- 2 tactical: automate or follow up on the repeated asks / finished work.
-- 2 proactive: things the user has NOT asked for yet — extrapolate one step ahead of the trajectory; the evidence line says why they will want it.
-- 1 ambitious: combine two capabilities into one new workflow that visibly saves the user's time.
+Cards the user has seen recently — do NOT repeat these ideas or titles:
+%(live)s
+Engaged suggestions (the user acted on these — they liked the direction):
+%(double)s
+
+Card count: between %(nmin)d and %(nmax)d. Decide based on the evidence: as
+many distinct cards as the evidence genuinely supports, no filler — when the
+evidence for a new distinct card runs out, stop.
+
+Required mix (flex by one when evidence is thin):
+- mostly tactical: automate or follow up on the repeated asks / finished work.
+- at least 1 proactive: things the user has NOT asked for — one step ahead of
+  the trajectory; the evidence line says why they will want it.
+- at least 1 ambitious: combine two capabilities into one new workflow that
+  visibly saves time.
+- If engagement directions are listed, at least 2 cards must be follow-ons
+  that go DEEPER along those directions (next step, not a rerun).
+- At least 2 cards must be outside the top affinity topics (variety).
 
 Rules:
 - Forward-looking only; NEVER status cards. Ban in titles: done, complete, built, running, pending, stuck.
-- Name the app capability that delivers each card (one of: %(features)s); the ambitious card names its primary capability.
-- Strongest weight: engaged topics; then untried features. Every card cites evidence. No two cards share a feature tag (the ambitious card is exempt when it combines two).
+- Name the app capability that delivers each card (one of: %(features)s).
+- Every card cites evidence. No two cards share a feature tag unless one is an engagement follow-on.
 
-Return a JSON array of %(n)d objects:
+Return a JSON array of the card objects:
 [{"title": <=8 words, "kind": "tactical"|"proactive"|"ambitious", "feature": tag, "body": <=140 chars, "evidence": <=80 chars quoting the evidence, "action": imperative prompt for the in-app chat to run it}]"""
 
 STOP = set("""the a an and or of to in on for with is are was were be been it its
@@ -238,9 +258,11 @@ def brain_env():
     return url, model
 
 
-def composer_user_prompt(ev, n=N_CARDS):
+def composer_user_prompt(ev, n=None, live=None):
+    """live: [(title, status)] of the cards currently in the feed."""
+    live = live or []
     return COMPOSER_PROMPT % {
-        "n": n,
+        "nmin": CARD_RANGE[0], "nmax": CARD_RANGE[1],
         "untried": ", ".join("%s (%s)" % (u["feature"], u["matched"] or "core")
                              for u in ev["untried"]) or "none",
         "asks": "; ".join("%s %s x%s" % (a["verb"], a["object"], a["score"])
@@ -250,17 +272,20 @@ def composer_user_prompt(ev, n=N_CARDS):
                               for a in ev["affinity"]) or "none",
         "terms": ", ".join(ev.get("top_terms") or []) or "none",
         "features": "|".join(FEATURES),
+        "live": "; ".join("%s [%s]" % (t, s) for t, s in live[:12]) or "none",
+        "double": "; ".join("%s (%s)" % (d["title"], d["feature"])
+                            for d in ev.get("double_down") or []) or "none",
     }
 
 
-def compose(evidence, url=None, model=None, timeout=25):
+def compose(evidence, url=None, model=None, timeout=25, live=None):
     """One best-effort brain call; returns validated cards or []."""
     url, model = url or brain_env()[0], model or brain_env()[1]
     payload = json.dumps({
         "model": model,
         "messages": [{"role": "system", "content": SYSTEM_PROMPT},
-                     {"role": "user", "content": composer_user_prompt(evidence)}],
-        "max_tokens": 700,
+                     {"role": "user", "content": composer_user_prompt(evidence, live=live)}],
+        "max_tokens": 1200,
         "chat_template_kwargs": {"thinking": False},
     }).encode()
     req = urllib.request.Request(url, data=payload,
@@ -271,21 +296,27 @@ def compose(evidence, url=None, model=None, timeout=25):
     return parse_cards(text, evidence)
 
 
-def parse_cards(text, evidence):
-    """Tolerant JSON-array extraction + validation -> card dicts."""
+def parse_cards(text, evidence, live_slugs=None):
+    """Tolerant JSON-array extraction + validation -> card dicts.
+
+    Accepts anywhere inside CARD_RANGE; dedupes by title slug (the card
+    identity), and drops cards whose slug is already live.
+    """
     start, end = text.find("["), text.rfind("]")
     if start < 0 or end <= start:
         raise ValueError("no JSON array in brain reply")
     items = json.loads(re.sub(r",\s*([\]}])", r"\1", text[start:end + 1]))
     out, seen = [], set()
+    live_slugs = set(live_slugs or ())
     for it in items if isinstance(items, list) else []:
         if not isinstance(it, dict):
             continue
         feature = str(it.get("feature") or "").strip()
         title = _clip(it.get("title"), CARD_MAX["title"])
-        if not title or feature not in FEATURES or feature in seen:
+        slug = card_slug(title)
+        if not title or feature not in FEATURES or slug in seen or slug in live_slugs:
             continue
-        seen.add(feature)
+        seen.add(slug)
         out.append({
             "title": title,
             "kind": str(it.get("kind") or "") in ("tactical", "proactive",
@@ -296,7 +327,7 @@ def parse_cards(text, evidence):
             "evidence": _clip(it.get("evidence"), CARD_MAX["evidence"]),
             "action": _clip(it.get("action") or ("Let's set up %s." % feature), 200),
         })
-        if len(out) >= N_CARDS:
+        if len(out) >= CARD_RANGE[1]:
             break
     if not out:
         raise ValueError("no valid cards after parse")
@@ -331,7 +362,7 @@ def fallback_cards(evidence):
                            "Recurring ask in your chats; make it hands-free.",
                            "scheduled-task", "asked repeatedly (x%s)" % a["score"],
                            "Automate my repeated '%s' requests." % label))
-    return cards[:N_CARDS]
+    return cards[:CARD_RANGE[1]]
 
 
 def _card(title, body, feature, evidence, action):
@@ -341,17 +372,22 @@ def _card(title, body, feature, evidence, action):
             "action": _clip(action, 200)}
 
 
+def card_slug(title):
+    """Content-addressed card id: the idea, not the feature tag."""
+    return re.sub(r"[^a-z0-9]+", "-", str(title or "").lower()).strip("-")[:48] or "idea"
+
+
 def to_feed_cards(cards, now=None):
     """App-visible shape, merged by feed.build_feed_snapshot (kind idea)."""
     out, seen = [], set()
     for c in cards:
-        slug = re.sub(r"[^a-z0-9]+", "-", str(c.get("feature", ""))).strip("-")
-        cid = "sift:%s" % (slug or "idea")
+        cid = "sift:%s" % card_slug(c.get("title"))
         if cid in seen:
             continue
         seen.add(cid)
         out.append({
             "id": cid, "kind": "idea", "topic": str(c.get("feature") or "sift"),
+            "icon": FEATURE_ICON.get(str(c.get("feature") or ""), "💡"),
             "title": str(c.get("title") or ""), "body": str(c.get("body") or ""),
             "reason": "From how you actually work: %s" % c.get("evidence", ""),
             "timestamp": _now_iso(now), "importance": IMPORTANCE,
@@ -367,20 +403,131 @@ def store_path():
     return paths.under("state", "idea_sift.json")
 
 
+def _feedback_counts():
+    """Per-id (seen, engaged) counts from the feed feedback events."""
+    seen, engaged = {}, set()
+    for ev in (_feedback().get("events") or []):
+        if not isinstance(ev, dict):
+            continue
+        iid = str(ev.get("id") or "")
+        act = str(ev.get("action") or "").lower()
+        if act == "seen":
+            seen[iid] = seen.get(iid, 0) + 1
+        elif act in ("heart", "discuss", "action"):
+            engaged.add(iid)
+    return seen, engaged
+
+
+def _since(rows, cursor):
+    """Rows after the last occurrence of the stored cursor value.
+
+    Timestamps are whatever the history db stores (epoch floats in tests,
+    'YYYYMMDD_hhmmss_hash' strings live); compare as given, in sort order.
+    """
+    if cursor is None:
+        return rows
+    idx = -1
+    for i, r in enumerate(rows):
+        if r[0] == cursor or str(r[0]) == str(cursor):
+            idx = i
+    return rows[idx + 1:] if idx >= 0 else rows
+
+
 def run(dry_run=False, now=None, rows=None, db_path=None):
-    """One pass. Never raises: brain failure -> heuristic cards."""
+    """One pass. Never raises: brain failure -> heuristic cards.
+
+    No-change by default: with no new history rows and no card that earned
+    rotation (engaged -> retire+double-down; seen-enough or stale -> rotate),
+    the previous cards stay untouched and the brain call is skipped.
+    """
     now = time.time() if now is None else now
-    evidence = mine(rows if rows is not None else history_rows(db_path), now)
-    cards = []
-    try:
-        cards = compose(evidence)
-    except Exception as exc:
-        print("idea_sift: brain compose failed (%s); heuristic fallback" % exc,
-              file=sys.stderr)
-    if not cards:
-        cards = fallback_cards(evidence)
-    doc = {"generated": _now_iso(now), "mode": "brain" if cards else "fallback",
-           "evidence": evidence, "cards": cards}
+    prev = _read_json(store_path(), {})
+    prev_cards = [c for c in prev.get("cards", []) if isinstance(c, dict)]
+    prev_cursor = prev.get("cursor")
+
+    all_rows = rows if rows is not None else history_rows(db_path)
+    since = _since(all_rows, prev_cursor) if prev else all_rows
+    seen_n, engaged_ids = _feedback_counts()
+
+    live, retired, double_down = [], [], []
+    for c in prev_cards:
+        cid = "sift:%s" % card_slug(c.get("title"))
+        meta = prev.get("ledger", {}).get(cid, {})
+        cycles = int(meta.get("cycles") or 0)
+        if cid in engaged_ids:
+            retired.append(c)
+            double_down.append({"title": c.get("title"), "feature": c.get("feature")})
+            continue
+        if seen_n.get(cid, 0) >= ROTATE_SEEN or cycles + 1 >= ROTATE_CYCLES:
+            retired.append(c)          # seen-but-idle or stale: make room
+            continue
+        live.append(c)
+        meta.update({"cycles": cycles + 1, "seen": seen_n.get(cid, 0),
+                     "engaged": False})
+        prev.setdefault("ledger", {})[cid] = meta
+
+    if since or not prev:
+        evidence = mine(since or all_rows, now)  # fresh signal only
+    else:
+        evidence = prev.get("evidence",
+            {"asks": [], "done": [], "untried": [], "affinity": [], "top_terms": []})
+    evidence["double_down"] = double_down
+
+    changed = bool(since) or bool(retired) or not prev_cards
+    cards = list(live)
+    if changed:
+        live_slugs = set(card_slug(c.get("title")) for c in live)
+        retired_slugs = set(card_slug(c.get("title")) for c in retired)
+        try:
+            fresh = compose(evidence, live=live and
+                            [(c["title"], "live") for c in live] or None)
+            used_brain = bool(fresh)
+        except Exception as exc:
+            print("idea_sift: brain compose failed (%s); heuristic fallback" % exc,
+                  file=sys.stderr)
+            fresh = []
+            used_brain = False
+        if not fresh:
+            fresh = fallback_cards(evidence)
+            used_brain = False
+        kept, seen_slugs = [], set(live_slugs)
+        for c in live:
+            kept.append(c); seen_slugs.discard(card_slug(c.get("title")))
+        for c in fresh:
+            s = card_slug(c.get("title"))
+            if s in seen_slugs or s in retired_slugs:
+                continue
+            seen_slugs.add(s)
+            c = dict(c)
+            kept.append(c)
+            prev.setdefault("ledger", {})["sift:%s" % s] = {
+                "title": c.get("title"), "feature": c.get("feature"),
+                "cycles": 0, "seen": 0, "engaged": False}
+        # Hard ceiling on what the user sees: the carried card with the most
+        # idle cycles retires first; fresh cards are never trimmed.
+        ledger = prev.setdefault("ledger", {})
+        while len(kept) > CARD_RANGE[1] and len(kept) > len(fresh):
+            worst_i, worst_c = None, -1
+            for i, c in enumerate(kept):
+                if c in live:
+                    cyc = int(ledger.get("sift:%s" % card_slug(c.get("title")),
+                                         {}).get("cycles") or 0)
+                    if cyc > worst_c:
+                        worst_i, worst_c = i, cyc
+            if worst_i is None:
+                break
+            gone = kept.pop(worst_i)
+            ledger.pop("sift:%s" % card_slug(gone.get("title")), None)
+        cards = kept
+
+    doc = {"generated": _now_iso(now),
+           "mode": "idle" if not changed else ("brain" if used_brain
+                                               else "fallback"),
+           "changed": changed,
+           "cursor": (all_rows[-1][0] if all_rows else prev_cursor),
+           "evidence": evidence,
+           "cards": cards,
+           "ledger": prev.get("ledger", {})}
     if not dry_run:
         _atomic_write(store_path(), doc)
     return doc
