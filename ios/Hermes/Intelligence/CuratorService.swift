@@ -586,7 +586,8 @@ final class BackgroundExpiredFlag: @unchecked Sendable {
 #endif
 
 
-
+#if canImport(FoundationModels)
+import FoundationModels
 // MARK: - Foundation Models types (iOS 26+; compiled only when the SDK has them)
 
 @available(iOS 26.0, *)

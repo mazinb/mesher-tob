@@ -6,7 +6,7 @@ import Network
 @main
 struct HermesApp: App {
     @UIApplicationDelegateAdaptor(PushDelegate.self) private var pushes
-    init {
+    init() {
         UNUserNotificationCenter.current().delegate = PushRouter.shared
         // BGTaskScheduler handlers must exist before app finish launching.
         CuratorBackgroundJob.register()
