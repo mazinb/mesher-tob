@@ -477,4 +477,4 @@ class IdeaActionsTest(unittest.TestCase):
             st = acts["sift:auto-check-first"][0]
             self.assertEqual((st["slug"], st["options"]["schedule"]), ("schedule_task", "weekly"))
             wa = acts["sift:watch-the-deploy-channel"][0]
-            self.assertEqual(wa["slug"], "watcher_create")
+            self.assertEqual(wa["slug"], "watch_sender")

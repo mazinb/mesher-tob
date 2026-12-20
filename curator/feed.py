@@ -1092,8 +1092,8 @@ def _idea_actions(card):
     if feature == "watcher":
         return [{"id": cid + "-act", "label": "Create watcher",
                  "icon": "eye", "style": "primary",
-                 "kind": "tool", "slug": "watcher_create", "prompt": act,
-                 "options": {"name": title, "target": act, "scope": "feed"}}]
+                 "kind": "tool", "slug": "watch_sender", "prompt": act,
+                 "options": {"name": title, "sender": "", "target": act, "scope": "feed"}}]
     # chat-execution features (vexa-autopilot, a2a, cleanup, bot overlay):
     return [{"id": cid + "-act", "label": "Discuss", "icon": "sparkles",
              "style": "primary", "kind": "chat", "slug": "", "prompt": act}]
