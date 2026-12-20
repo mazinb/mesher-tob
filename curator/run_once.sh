@@ -46,6 +46,9 @@ if [ -z "$DRY" ]; then
     "${PYTHON}" "${HERE}/chat_ideas.py" scan || echo "warn: chat ideas scan failed"
     "${PYTHON}" "${HERE}/chat_ideas.py" refine || echo "warn: chat ideas refine failed"
 
+    step "idea sift compose (ideas-total-sift S1)"
+    "${PYTHON}" "${HERE}/idea_sift.py" run || echo "warn: idea sift failed"
+
     step "muse feed + ideas snapshot"
     "${PYTHON}" "${HERE}/feed.py" refresh --respect-frequency || echo "warn: muse feed snapshot failed"
 

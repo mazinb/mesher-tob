@@ -519,13 +519,28 @@ def build_feed_snapshot(console_dir=None, state_dir=None, feedback_file=None,
             if idea.get(extra):
                 items_by_id[iid][extra] = idea[extra]
 
+    # 6a. total-sift idea cards (ideas-total-sift S1): evidence-mined, brain-
+    # composed next-step ideas. When present they REPLACE the chat status
+    # cards below (ask/commitment/stalled) per the total-sift direction.
+    import idea_sift  # local module; lazy to avoid import cycles in tests
+    sift_doc = _read_json(os.path.join(sdir, "idea_sift.json"), {})
+    sift_cards = idea_sift.to_feed_cards(
+        [c for c in (sift_doc.get("cards") or []) if isinstance(c, dict)]
+        if isinstance(sift_doc, dict) else [])
+    for card in sift_cards:
+        cid = str(card["id"])
+        if cid not in items_by_id:
+            items_by_id[cid] = card
+
     # 6. Hermes-chat open loops (ideas-from-chats S3, state/chat_candidates.json).
     # The miner (chat_ideas.py scan/refine, hourly run_once step) owns the seen
     # ledger and deleted suppression at scan time; here we only merge the top
     # MAX_CHAT_CARDS cards into the same pool so they flow through the normal
     # deleted/affinity/rank path with kind "chat" / topic "chats".
+    # Suppressed while sift cards exist: status updates lost to next-step ideas.
     chat_doc = _read_json(os.path.join(sdir, "chat_candidates.json"), {})
-    chat_cards = [c for c in (chat_doc.get("candidates") or []) if isinstance(c, dict)]
+    chat_cards = [] if sift_cards else [
+        c for c in (chat_doc.get("candidates") or []) if isinstance(c, dict)]
     chat_cards.sort(key=lambda c: (-float(c.get("importance") or 0),
                                    str(c.get("timestamp") or "")))
     for card in chat_cards[:MAX_CHAT_CARDS]:
