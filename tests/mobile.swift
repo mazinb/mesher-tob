@@ -215,6 +215,32 @@ precondition(telBack == telErr && telBack.mode == "fallback" && telBack.err == "
 precondition(CuratorTelemetryEvent(ts: "t", mode: "m", ok: false, itemsIn: 0, itemsOut: 0, ms: 0,
                                    fmAvailable: false, toggle: false)
     .jsonLine()!.contains(#""toggle":false"#))
+
+// PCC fallback telemetry: pcc_fallback present when set, omitted when nil, and
+// pre-PCC payloads (key absent) still decode -- schema is backward compatible.
+precondition(CuratorPCCFallback.sdkUnavailable.rawValue == "sdk_unavailable"
+             && CuratorPCCFallback.iosPre27.rawValue == "ios_pre27"
+             && CuratorPCCFallback.runtimeError.rawValue == "runtime_error")
+let telPcc = CuratorTelemetryEvent(ts: "2026-12-20T00:01:00Z", mode: "fm", ok: true,
+                                   itemsIn: 30, itemsOut: 6, ms: 900,
+                                   fmAvailable: true, toggle: true,
+                                   pccFallback: CuratorPCCFallback.iosPre27.rawValue)
+let telPccLine = telPcc.jsonLine()!
+precondition(telPccLine.contains(#""pcc_fallback":"ios_pre27""#)
+             && telPccLine.contains(#""mode":"fm""#))
+let telPccBack = try JSONDecoder().decode(CuratorTelemetryEvent.self,
+                                          from: Data(telPccLine.utf8))
+precondition(telPccBack == telPcc && telPccBack.pccFallback == "ios_pre27")
+let telNoPcc = CuratorTelemetryEvent(ts: "t", mode: "fm", ok: true, itemsIn: 1, itemsOut: 1,
+                                     ms: 1, fmAvailable: true, toggle: true)
+precondition(!telNoPcc.jsonLine()!.contains("pcc_fallback"))
+let telNoPccBack = try JSONDecoder().decode(CuratorTelemetryEvent.self,
+                                            from: Data(telNoPcc.jsonLine()!.utf8))
+precondition(telNoPccBack.pccFallback == nil && telNoPccBack == telNoPcc)
+let telOldPayload = #"{"ts":"t","mode":"fm","ok":true,"items_in":1,"items_out":1,"ms":1,"fm_available":true,"toggle":true}"#
+let telOldBack = try JSONDecoder().decode(CuratorTelemetryEvent.self,
+                                          from: Data(telOldPayload.utf8))
+precondition(telOldBack.pccFallback == nil && telOldBack.err == nil && telOldBack.mode == "fm")
 precondition(CuratorTelemetry.modeLabel("fm") == "on-device"
              && CuratorTelemetry.modeLabel("pcc") == "cloud"
              && CuratorTelemetry.modeLabel("offline_cache") == "offline cache")

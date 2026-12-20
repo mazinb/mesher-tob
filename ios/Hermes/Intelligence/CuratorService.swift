@@ -96,6 +96,9 @@ struct CuratorAttempt {
     var order: CuratedOrder? = nil
     /// True only when the completed pass ran on PrivateCloudComputeLanguageModel.
     var usedPCC: Bool = false
+    /// Why a tier-selected PCC pass did not run (CuratorPCCFallback raw value);
+    /// nil when PCC was not selected or the PCC pass completed.
+    var pccFallback: String? = nil
     var error: String? = nil
 }
 
@@ -164,8 +167,8 @@ enum CuratorInvariants {
         var evidence: [String: String] = [:]
 
         for pick in picks ?? [] {
-            let id = pick.id.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard validIDs.contains(id), !seen.contains(id) else { continue }
+            guard let id = relaxedID(pick.id, validIDs: validIDs),
+                  !seen.contains(id) else { continue }
             seen.insert(id)
             ids.append(id)
             if let title = CuratorPolicy.clampTitle(pick.title) { titles[id] = title }
@@ -192,6 +195,36 @@ enum CuratorInvariants {
         }
         return ids
     }
+
+    /// Exact (trimmed) pool id for a model-supplied id; else the unique pool
+    /// id with the same relaxed key (lowercased, letters and numbers only),
+    /// so a near-miss like "C3" or "c-3!" still resolves instead of the pick
+    /// being silently dropped. Nil when nothing or several pool ids match.
+    static func relaxedID(_ raw: String, validIDs: Set<String>) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if validIDs.contains(trimmed) { return trimmed }
+        let key = relaxedKey(trimmed)
+        guard !key.isEmpty else { return nil }
+        let matches = validIDs.filter { relaxedKey($0) == key }
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    static func relaxedKey(_ id: String) -> String {
+        String(id.lowercased().filter { $0.isLetter || $0.isNumber })
+    }
+}
+
+/// Why a tier-selected Private Cloud Compute pass did not run (telemetry
+/// `pcc_fallback`). Raw values are the telemetry contract: stable snake_case,
+/// append-only -- never rename an existing value.
+enum CuratorPCCFallback: String {
+    /// Built with the Xcode 26 SDK, whose FoundationModels predates
+    /// `PrivateCloudComputeLanguageModel`; the pass ran on-device instead.
+    case sdkUnavailable = "sdk_unavailable"
+    /// Device below iOS 27 at runtime; PCC is a 27+ symbol.
+    case iosPre27 = "ios_pre27"
+    /// PCC session was built but `respond` threw; `err` carries the detail.
+    case runtimeError = "runtime_error"
 }
 
 // MARK: - Model tier ladder (on-device -> Private Cloud Compute)
@@ -222,6 +255,10 @@ struct CuratorTelemetryEvent: Codable, Equatable {
     var fmAvailable: Bool
     var toggle: Bool
     var err: String?
+    /// Why the PCC tier fell back on-device (CuratorPCCFallback raw value).
+    /// Optional + appended key: events without it (pre-PCC telemetry) still
+    /// decode, and it is omitted from the JSON when nil, like `err`.
+    var pccFallback: String?
 
     enum CodingKeys: String, CodingKey {
         case ts, mode, ok
@@ -230,10 +267,12 @@ struct CuratorTelemetryEvent: Codable, Equatable {
         case ms
         case fmAvailable = "fm_available"
         case toggle, err
+        case pccFallback = "pcc_fallback"
     }
 
     init(ts: String, mode: String, ok: Bool, itemsIn: Int, itemsOut: Int,
-         ms: Int, fmAvailable: Bool, toggle: Bool, err: String? = nil) {
+         ms: Int, fmAvailable: Bool, toggle: Bool, err: String? = nil,
+         pccFallback: String? = nil) {
         self.ts = ts
         self.mode = mode
         self.ok = ok
@@ -243,6 +282,7 @@ struct CuratorTelemetryEvent: Codable, Equatable {
         self.fmAvailable = fmAvailable
         self.toggle = toggle
         self.err = err
+        self.pccFallback = pccFallback
     }
 
     init(from decoder: Decoder) throws {
@@ -256,6 +296,7 @@ struct CuratorTelemetryEvent: Codable, Equatable {
         fmAvailable = (try? c.decode(Bool.self, forKey: .fmAvailable)) ?? false
         toggle = (try? c.decode(Bool.self, forKey: .toggle)) ?? false
         err = try? c.decodeIfPresent(String.self, forKey: .err)
+        pccFallback = try? c.decodeIfPresent(String.self, forKey: .pccFallback)
     }
 
     /// One JSON line, keys stable (sorted); nil for malformed values never
@@ -386,11 +427,11 @@ struct CuratorFMPick {
 
 extension CuratorTier {
     /// Session factory per tier. NOTE(entitlement): Private Cloud Compute
-    /// requires the `com.apple.developer.private-cloud-compute` entitlement in
-    /// ios/Hermes/Hermes.entitlements (target Signing & Capabilities) and the
-    /// capability registered on the App ID. TODO(pbxproj): not added in P2 —
-    /// provisioning changes belong in a signing-capabilities pass; until then
-    /// PCC sessions fail at runtime and every caller falls back on-device.
+    /// requires the `com.apple.developer.private-cloud-compute` entitlement
+    /// (managed entitlement; present in ios/Hermes/Hermes.entitlements). The
+    /// App ID registration + provisioning side is manual -- see
+    /// docs/pcc-manual-mac-steps.md. A device missing the entitlement fails
+    /// at `respond` and is recorded as `pcc_fallback: runtime_error`.
     @available(iOS 26.0, *)
     static func makeSession(tier: CuratorTier, instructions: String) -> LanguageModelSession? {
         switch tier {
@@ -504,8 +545,16 @@ enum CuratorService {
         guard !poolSlice.isEmpty else { return CuratorAttempt(error: "empty_pool") }
         let instructions = Self.instructions(for: snapshot.pool)
         let prompt = Self.prompt(items: poolSlice)
-        var usedPCC = false
-        do {
+        // One retry on a failed pass: on-device decode faults ("Failed to
+        // deserialize a Generable type from model output") are intermittent,
+        // so an identical second attempt regularly succeeds. Cancelled passes
+        // are not retried -- the caller is going away.
+        var lastCode: String? = nil
+        var pccFallback: String? = nil
+        for _ in 1...2 {
+            var usedPCC = false
+            pccFallback = nil
+            do {
             let tier = CuratorTier.bestTier(
                 inputCharacterCount: CuratorPolicy.estimatedPromptCharacters(items: poolSlice,
                                                                              instructions: instructions))
@@ -514,13 +563,21 @@ enum CuratorService {
             case .onDevice:
                 session = LanguageModelSession(instructions: instructions)
             case .privateCloudCompute:
-                if #available(iOS 27.0, *),
-                   let pccSession = CuratorTier.makeSession(tier: .privateCloudCompute,
-                                                            instructions: instructions) {
-                    session = pccSession
-                    usedPCC = true
+                if #available(iOS 27.0, *) {
+                    if let pccSession = CuratorTier.makeSession(tier: .privateCloudCompute,
+                                                                instructions: instructions) {
+                        session = pccSession
+                        usedPCC = true
+                    } else {
+                        // iOS 27 runtime, but the binary was built with an SDK
+                        // whose FoundationModels lacks the PCC symbol.
+                        session = LanguageModelSession(instructions: instructions)
+                        pccFallback = CuratorPCCFallback.sdkUnavailable.rawValue
+                    }
                 } else {
+                    // PCC tier selected, device below iOS 27: on-device pass.
                     session = LanguageModelSession(instructions: instructions)
+                    pccFallback = CuratorPCCFallback.iosPre27.rawValue
                 }
             }
             let response = try await session.respond(to: prompt, generating: CuratorFMFeed.self)
@@ -528,11 +585,18 @@ enum CuratorService {
                 CuratorPick(id: $0.id, title: $0.title, evidence: $0.evidence)
             }
             return CuratorAttempt(order: CuratorInvariants.resolve(picks: picks, pool: snapshot.pool),
-                                  usedPCC: usedPCC)
+                                  usedPCC: usedPCC, pccFallback: pccFallback)
         } catch {
             // Availability races, entitlement gaps, rate limits, malformed runs…
             let message = error.localizedDescription
-            return CuratorAttempt(error: message.count > 120 ? String(message.prefix(120)) : message)
+            if usedPCC {
+                // The failed pass was the PCC one; keep the detail in `err`
+                // and mark the tier in `pcc_fallback` so on-device fallbacks
+                // are never mistaken for a completed PCC pass.
+                pccFallback = CuratorPCCFallback.runtimeError.rawValue
+            }
+            return CuratorAttempt(order: nil, usedPCC: false, pccFallback: pccFallback,
+                                  error: message.count > 120 ? String(message.prefix(120)) : message)
         }
     }
 #endif

@@ -605,6 +605,7 @@ struct FeedView: View {
 
         // FM execution telemetry state (one event per render decision).
         var curatorError: String? = nil
+        var curatorPccFallback: String? = nil
         var poolCount = 0
         var curateMs = 0
 
@@ -621,11 +622,13 @@ struct FeedView: View {
             if let order = attempt.order {
                 let out = deliver(CuratorService.render(order, cards: poolSnap.cards))
                 logCuratorEvent(mode: attempt.usedPCC ? "pcc" : "fm", ok: true,
-                                itemsIn: poolCount, itemsOut: out, ms: curateMs, err: nil)
+                                itemsIn: poolCount, itemsOut: out, ms: curateMs,
+                                err: nil, pccFallback: attempt.pccFallback)
                 return
             }
             // FM unavailable/failed -> fall through to today's exact rendering.
             curatorError = attempt.error ?? "fm_unavailable"
+            curatorPccFallback = attempt.pccFallback
         }
 
         let path = console + "/feed.json"
@@ -639,6 +642,7 @@ struct FeedView: View {
                 var order: CuratedOrder
                 var offlineMode = "offline_cache"
                 var offlineErr = curatorError
+                var offlinePccFallback = curatorPccFallback
                 if aiCuration {
                     let offlineStart = Date()
                     let attempt = await CuratorService.curate(snapshot: poolSnap)
@@ -647,16 +651,19 @@ struct FeedView: View {
                         order = fmOrder
                         offlineMode = attempt.usedPCC ? "pcc" : "fm"
                         offlineErr = nil
+                        offlinePccFallback = attempt.pccFallback
                     } else {
                         order = CuratorInvariants.resolve(picks: nil, pool: poolSnap.pool)
                         offlineErr = offlineErr ?? attempt.error
+                        offlinePccFallback = offlinePccFallback ?? attempt.pccFallback
                     }
                 } else {
                     order = CuratorInvariants.resolve(picks: nil, pool: poolSnap.pool)
                 }
                 let out = deliver(CuratorService.render(order, cards: poolSnap.cards))
                 logCuratorEvent(mode: offlineMode, ok: true, itemsIn: poolSnap.pool.items.count,
-                                itemsOut: out, ms: curateMs, err: offlineErr)
+                                itemsOut: out, ms: curateMs, err: offlineErr,
+                                pccFallback: offlinePccFallback)
             }
             return
         }
@@ -667,18 +674,21 @@ struct FeedView: View {
         if aiCuration {
             // Toggle on but the FM pass did not render: server order it is.
             logCuratorEvent(mode: "fallback", ok: false, itemsIn: poolCount, itemsOut: out,
-                            ms: curateMs, err: curatorError ?? "no_candidates")
+                            ms: curateMs, err: curatorError ?? "no_candidates",
+                            pccFallback: curatorPccFallback)
         } else {
             logCuratorEvent(mode: "legacy", ok: true, itemsIn: 0, itemsOut: out, ms: 0, err: nil)
         }
     }
 
     /// Exactly one telemetry line per render decision; fire-and-forget.
-    private func logCuratorEvent(mode: String, ok: Bool, itemsIn: Int, itemsOut: Int, ms: Int, err: String?) {
+    private func logCuratorEvent(mode: String, ok: Bool, itemsIn: Int, itemsOut: Int, ms: Int,
+                                 err: String?, pccFallback: String? = nil) {
         let event = CuratorTelemetryEvent(
             ts: ISO8601DateFormatter().string(from: Date()),
             mode: mode, ok: ok, itemsIn: itemsIn, itemsOut: itemsOut, ms: ms,
-            fmAvailable: CuratorService.onDeviceAvailable, toggle: aiCuration, err: err)
+            fmAvailable: CuratorService.onDeviceAvailable, toggle: aiCuration, err: err,
+            pccFallback: pccFallback)
         MuseConsoleIO.recordCuratorEvent(in: store, event: event)
     }
 
