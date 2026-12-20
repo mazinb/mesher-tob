@@ -622,6 +622,21 @@ def build_feed_snapshot(console_dir=None, state_dir=None, feedback_file=None,
         _atomic_write(os.path.join(cdir, "candidates.json"), candidates_doc)
     except OSError:
         pass
+    # Topic diversity: at most MAX_PER_TOPIC cards per topic in the rendered
+    # feed (two meetings, not five). The un-capped pool above still reaches
+    # the on-device FM curator.
+    per_topic = {}
+    diverse = []
+    for x in result:
+        if x.get("kind") == "chat":
+            diverse.append(x)  # chat ideas are distinct cards; capped upstream
+            continue
+        t = str(x.get("topic") or x.get("kind") or "general").lower()
+        if per_topic.get(t, 0) >= MAX_PER_TOPIC:
+            continue
+        per_topic[t] = per_topic.get(t, 0) + 1
+        diverse.append(x)
+    result = diverse
     return {
         "generated": ts_now,
         "prefs": prefs,
@@ -1077,6 +1092,23 @@ def _apply_new_bot_overlay(out, cdir, sdir, prefs, feedback, data_dir):
     return out
 
 
+def _starter_engaged(iid, fb):
+    '''True when the user already acted on this starter (action/discuss/delete).
+
+    Engaged starters hide for good: the user has done it once and knows it is
+    there — only data-driven cards belong in the feed after that.
+    '''
+    for ev in fb.get("events") or []:
+        if isinstance(ev, dict) and str(ev.get("id") or "") == iid \
+                and str(ev.get("action") or "").lower() in ("action", "discuss", "delete"):
+            return True
+    return False
+
+
+STARTER_ALWAYS = {"starter:space", "starter:bot"}
+MAX_PER_TOPIC = 2  # rendered-feed diversity cap; full pool stays in candidates.json
+
+
 def build_ideas_snapshot(console_dir=None, state_dir=None, feedback_file=None,
                          now=None):
     '''Build console/ideas.json from starter_ideas.json + live contextual state.
@@ -1116,6 +1148,19 @@ def build_ideas_snapshot(console_dir=None, state_dir=None, feedback_file=None,
     has_vault_pws = len(pdf_pws) > 0
     storage_snap = _read_json(os.path.join(cdir, "storage.json"), {})
     storage_scanned = bool(storage_snap.get("entries"))
+
+    # Real recurrence signal (ideas-rework): most frequent sender in the learned
+    # feed history. Two or more messages from one sender == a concrete watcher
+    # candidate; below that the generic scheduling starters stand down.
+    sender_counts = {}
+    for card in (_read_json(os.path.join(sdir, "feed.json"), {}).get("feed") or []):
+        if isinstance(card, dict):
+            s = str((card.get("meta") or {}).get("sender") or "").strip().lower()
+            if s:
+                sender_counts[s] = sender_counts.get(s, 0) + 1
+    recurring_sender, recurring_n = (
+        max(sender_counts.items(), key=lambda kv: (kv[1], kv[0]))
+        if sender_counts else ("", 0))
 
     starters = load_starter_ideas(data_dir=data_dir)
     ideas = []
@@ -1217,6 +1262,32 @@ def build_ideas_snapshot(console_dir=None, state_dir=None, feedback_file=None,
             cleanup_steps = [(storage_scanned, "Workspace storage scanned"), (False, "Summarize older transcripts"), (False, "Archive stale logs to free space")]
             out["status_label"] = _step_status_label(cleanup_steps, False)
             out["steps_md"] = _steps_md(cleanup_steps)
+        # Done-once + real-signal gates (ideas-rework): core starters stay for
+        # discovery; every other starter hides after first engagement, and
+        # generic ones only surface when real data backs them.
+        if iid not in STARTER_ALWAYS:
+            if _starter_engaged(iid, fb):
+                continue
+            if iid == "setup:storage-cleanup" and not storage_scanned:
+                continue
+            if iid in ("starter:scheduled-task", "starter:recurring-statement"):
+                if recurring_n < 2:
+                    continue  # no repeated sender to watch yet
+                if iid == "starter:scheduled-task":
+                    continue  # the concrete recurring-watcher card replaces it
+                pretty = recurring_sender.split("@")[-1]
+                out.update({
+                    "title": "Watch %s?" % pretty,
+                    "description": "%d messages from %s already — I can summarize or unlock them automatically on arrival." % (recurring_n, recurring_sender),
+                    "configured": False,
+                    "status_label": "From your inbox",
+                    "reason": "Repeated sender spotted in your feed history (%d messages)." % recurring_n,
+                })
+                for q in out.get("questions") or []:
+                    if q.get("id") == "sender_hint" and not q.get("default"):
+                        q["default"] = recurring_sender
+            if iid == "starter:web-artifact":
+                continue  # no curator-side artifact signal yet; chat ideas cover this
         ideas.append(out)
 
     # Bot-published ideas (bot_ideas.json, written by `feed.py add-idea`)

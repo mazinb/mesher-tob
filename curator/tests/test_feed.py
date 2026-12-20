@@ -351,7 +351,7 @@ class MuseFeedIdeasTest(unittest.TestCase):
             }
         })
         fb_file = feed.feedback_path(self.cdir)
-        feed.record_feedback("setup:vexa", "discuss", kind="idea", topic="meetings", path=fb_file)
+        feed.record_feedback("meet:recap:9", "discuss", kind="meeting", topic="meetings", path=fb_file)
         doc = feed.build_feed_snapshot(console_dir=self.cdir, state_dir=self.sdir)
         by_id = {it["id"]: it for it in doc["items"]}
         self.assertIn("meet:recap:1", by_id)
@@ -383,6 +383,40 @@ class MuseFeedIdeasTest(unittest.TestCase):
         self.assertNotIn("setup:vault-pdf", work_ids)
 
 
+
+    def test_engaged_starters_hide_core_stay(self):
+        # done-once: any action/discuss/delete on a non-core starter hides it
+        fb_file = feed.feedback_path(self.cdir)
+        feed.record_feedback("starter:a2a", "action", kind="idea", topic="a2a", path=fb_file)
+        feed.record_feedback("setup:vexa", "discuss", kind="idea", topic="meetings", path=fb_file)
+        doc = feed.build_ideas_snapshot(console_dir=self.cdir, state_dir=self.sdir)
+        ids = [i["id"] for i in doc["ideas"]]
+        self.assertNotIn("starter:a2a", ids)
+        self.assertNotIn("setup:vexa", ids)
+        # core discovery starters survive engagement
+        feed.record_feedback("starter:space", "action", kind="idea", topic="spaces", path=fb_file)
+        doc2 = feed.build_ideas_snapshot(console_dir=self.cdir, state_dir=self.sdir)
+        ids2 = [i["id"] for i in doc2["ideas"]]
+        self.assertIn("starter:space", ids2)
+        self.assertIn("starter:bot", ids2)
+
+    def test_rendered_feed_caps_per_topic_pool_uncapped(self):
+        rows = []
+        for n in range(4):
+            rows.append({
+                "id": "meet:recap:%d" % n, "title": "M%d" % n,
+                "body": "b", "evidence": "r", "meta": {},
+                "kind": "meeting", "timestamp": "2026-12-20T0%d:00:00+00:00" % n,
+                "importance": 0.9 - n * 0.01,
+            })
+        self._write(os.path.join(self.sdir, "meetings.json"), {"meetings": {}})
+        feed._atomic_write(os.path.join(self.sdir, "feed.json"), {"feed": rows})
+        doc = feed.build_feed_snapshot(console_dir=self.cdir, state_dir=self.sdir)
+        meet_count = sum(1 for it in doc["items"] if it["id"].startswith("meet:recap:"))
+        self.assertLessEqual(meet_count, feed.MAX_PER_TOPIC)
+        cand = feed._read_json(os.path.join(self.cdir, "candidates.json"), {})
+        cand_meets = sum(1 for it in cand["items"] if it["id"].startswith("meet:recap:"))
+        self.assertGreaterEqual(cand_meets, 3)  # pool stays un-capped for FM
 
     def test_learning_loop_prompt_concise_and_frequency_gating(self):
         fb_file = feed.feedback_path(self.cdir)
