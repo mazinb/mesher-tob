@@ -41,7 +41,7 @@ targets:
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_ENTITLEMENTS: HermesWatch/HermesWatch.entitlements
-        PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]: Local Agent Watch AppStore CI
+        PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]: Local Agent Watch AppStore CI g3
     dependencies:
       - target: Hermes Watch Widgets
   Hermes Watch Widgets:
@@ -69,6 +69,7 @@ targets:
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_ENTITLEMENTS: HermesWatch/WatchWidgets.entitlements
+        PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]: Local Agent Watch Widgets AppStore CI
   Hermes:
     type: application
     platform: iOS
