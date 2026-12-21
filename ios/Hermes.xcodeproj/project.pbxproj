@@ -46,7 +46,6 @@
 		983520D21EE3CD4737611746 /* ToolActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABC8E37933B3BC3DA2C41E7F /* ToolActivity.swift */; };
 		98A3E984B00743CC6D8B6216 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E75F048C866A335B7D24F36C /* HomeView.swift */; };
 		9C1FD1DCA4DA3BD2290CA9F8 /* Hermes Watch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = FDF102A127494E8FBABB075D /* Hermes Watch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
-		9F772E3AB06A5310A0E963D9 /* WatchWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5508A5C69ED54D06BBAC1DB0 /* WatchWidgets.swift */; };
 		A2CF4A547A947870E9BAC1CE /* JSONValue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86E498C634A59AFE1CAA5726 /* JSONValue.swift */; };
 		A8ABA1B5DC4A86C23CBABF2F /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF9EE6D2E5659615A2C9586B /* Theme.swift */; };
 		A9E6E3BC304A2B53187C6934 /* Accounts.swift in Sources */ = {isa = PBXBuildFile; fileRef = A595D1F2C2B511B468AEAEBA /* Accounts.swift */; };
@@ -515,7 +514,6 @@
 				CE40391D67FF91530F8D86B9 /* WatchRelayMessages.swift in Sources */,
 				01FE29F51EEE1747C5EFC3E2 /* WatchStore.swift in Sources */,
 				D483C185CEEC52FBA22F1520 /* WatchWidgetShared.swift in Sources */,
-				9F772E3AB06A5310A0E963D9 /* WatchWidgets.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
