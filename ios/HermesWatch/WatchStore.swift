@@ -30,10 +30,12 @@ final class WatchStore: NSObject, ObservableObject {
         let at: Date
     }
 
-    /// One-word home status. Lowercase by design; `rec` while the mic is live.
+    /// One-word home status. Lowercase by design; `rec` the whole time the mic is
+    /// live, `err` when the last attempt failed (caption tells why).
     var statusWord: String {
         if recording { return "rec" }
         if waitingForReply { return "thinking" }
+        if micIssue != nil { return "err" }
         if linkState != "activated" { return "offline" }
         return "ready"
     }
@@ -140,14 +142,16 @@ final class WatchStore: NSObject, ObservableObject {
         recording = false
         let elapsed = clipStarted.map { Date().timeIntervalSince($0) } ?? 0
         clipStarted = nil
-        if elapsed >= 0.5, let url = clipURL {
+        if elapsed >= 1.0, let url = clipURL {
             // A usable clip relays to the phone, which transcribes it on the box and
             // answers via apply(reply:transcript:). The phone's error path also lands
             // here as an agentReply.
             waitingForReply = true
             link.sendClip(url)
         } else {
-            micIssue = "Too quick — tap, talk, tap again."
+            // Under ~1 s there is nothing worth whispering on — say so instead of
+            // relaying a blank clip (build 41's blank-capture symptom).
+            micIssue = "Too short — tap, talk, tap again."
         }
         // clipURL stays put until the link's didFinish drops the relayed file.
         publishWidget()
