@@ -70,6 +70,8 @@ final class WatchStore: NSObject, ObservableObject {
     }
 
     let link = WatchLink()
+    /// DIRECT watch→box leg (primary); `link`'s phone relay is the fallback.
+    let direct = GatewayDirect()
 
     override init() {
         super.init()
@@ -173,11 +175,10 @@ final class WatchStore: NSObject, ObservableObject {
         let elapsed = clipStarted.map { Date().timeIntervalSince($0) } ?? 0
         clipStarted = nil
         if elapsed >= 1.0, let url = clipURL {
-            // A usable clip relays to the phone, which transcribes it on the box and
-            // answers via apply(reply:transcript:). The phone's error path also lands
-            // here as an agentReply.
+            // A usable clip turns into a gateway reply: direct socket when it
+            // can, the phone relay silently otherwise (relayClip below).
             waitingForReply = true
-            link.sendClip(url)
+            relayClip(url)
         } else {
             // Under ~1 s there is nothing worth whispering on — say so instead of
             // relaying a blank clip (build 41's blank-capture symptom).
@@ -185,6 +186,35 @@ final class WatchStore: NSObject, ObservableObject {
         }
         // clipURL stays put until the link's didFinish drops the relayed file.
         publishWidget()
+    }
+
+    /// Direct leg first, phone relay as the silent fallback — never both for
+    /// the same clip (a post-submit direct failure is NOT re-relayed: the turn
+    /// already exists on the gateway and a duplicate would double-post).
+    private func relayClip(_ url: URL) {
+        guard direct.canTry else {
+            link.sendClip(url)
+            return
+        }
+        GatewayDirect.log.info("direct leg: carrying the turn watch→box")
+        Task {
+            let outcome = await direct.submit(
+                clip: url,
+                bot: selectedBot?.name,
+                onTranscript: { self.apply(transcript: $0) },
+                onReply: { text, transcript in self.apply(reply: text, transcript: transcript) })
+            switch outcome {
+            case .replied:
+                try? FileManager.default.removeItem(at: url)
+            case .failedBeforeSubmit:
+                GatewayDirect.log.info("direct leg unavailable; falling back to the phone relay")
+                link.sendClip(url)
+            case .lostAfterSubmit:
+                GatewayDirect.log.info("direct leg lost the turn AFTER submit; surfacing err, no relay duplicate")
+                noteClipDropped()
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
     }
 
     // MARK: inbound relay
@@ -383,6 +413,8 @@ final class WatchLink: NSObject, WCSessionDelegate {
                 store?.apply(reply: msg.text ?? "", transcript: msg.transcript)
             case .transcript:
                 store?.apply(transcript: msg.transcript)
+            case .gatewayAuth:
+                if let host = msg.host, let token = msg.text { store?.direct.absorb(host: host, token: token) }
             default:
                 break
             }
@@ -405,6 +437,8 @@ final class WatchLink: NSObject, WCSessionDelegate {
                 store?.apply(reply: msg.text ?? "", transcript: msg.transcript)
             case .transcript:
                 store?.apply(transcript: msg.transcript)
+            case .gatewayAuth:
+                if let host = msg.host, let token = msg.text { store?.direct.absorb(host: host, token: token) }
             default:
                 break
             }

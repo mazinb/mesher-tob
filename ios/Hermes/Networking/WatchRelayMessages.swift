@@ -24,6 +24,10 @@ enum WatchRelayKind: String, Codable {
     /// watch → phone: the watch's APNs token (direct watch delivery; the phone files it
     /// in the engine's plans/devices.json next to its own token).
     case pushToken
+    /// phone → watch: bootstrap for the watch's DIRECT gateway leg — `text` is the
+    /// access token, `host` the gateway base URL. Re-sent on activation/reachability
+    /// so a rotated token refreshes the watch with no UI there.
+    case gatewayAuth
 }
 
 /// Envelope for `sendMessage` / `sendMessageData` / application-context payloads.
@@ -35,6 +39,8 @@ struct WatchRelayMessage: Codable, Equatable {
     /// watch → phone: the bot the watch picked (profile name); the phone routes
     /// the turn's chat there. nil = phone's default bot.
     var target: String? = nil
+    /// phone → watch (gatewayAuth): gateway base URL the watch dials directly.
+    var host: String? = nil
     var createdAt: Date
 
     init(kind: WatchRelayKind, text: String? = nil, target: String? = nil) {

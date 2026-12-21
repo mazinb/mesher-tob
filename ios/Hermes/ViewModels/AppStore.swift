@@ -92,6 +92,10 @@ final class AppStore {
         m.onConnected = { [weak self] machine in
             guard let self else { return }
             Task { await machine.catchUp() }
+            // Watch direct leg: refresh the credentials the watch dials the
+            // gateway with (no-op for the watch until its link is up; the
+            // envelope queues exactly like a reply).
+            WatchRelayHub.shared.pushGatewayCredentials()
             if let c = self.chat, c.machine === machine { Task { await c.attach() } }
             if let g = self.group, g.machine === machine { Task { await g.poll() } }
         }

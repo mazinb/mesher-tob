@@ -163,6 +163,23 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
         (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int ?? 0
     }
 
+    // MARK: direct-leg bootstrap (watch → gateway without this phone in the path)
+
+    /// Hands the watch the credentials for its own gateway socket: the same base
+    /// URL + access token this app signed in with. Idempotent; re-sent on every
+    /// activation / reachability / machine connect so a rotated token refreshes
+    /// the watch silently — the envelope rides the ordinary queued relay.
+    func pushGatewayCredentials() {
+        let machine = AppStore.shared.machines.first(where: \.isConnected) ?? AppStore.shared.machines.first
+        guard let machine, let token = machine.tokens?.accessToken, !token.isEmpty else { return }
+        var msg = WatchRelayMessage(kind: .gatewayAuth, text: token)
+        msg.host = machine.url.absoluteString
+        log.info("hop phone→watch: gateway credentials for the direct leg (\(machine.label, privacy: .public))")
+        guard let data = try? JSONEncoder().encode(msg),
+              let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+        enqueue(dict)
+    }
+
     // MARK: watch-bound delivery (queued; never dropped)
 
     private func deliver(_ reply: String, transcript: String?) {
@@ -305,6 +322,7 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
         }
         Task { @MainActor in
             self.flushOutbox()
+            self.pushGatewayCredentials()
             self.refreshGlance()
         }
     }
@@ -351,6 +369,7 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
         guard session.isReachable else { return }
         Task { @MainActor in
             self.flushOutbox()
+            self.pushGatewayCredentials()
             self.refreshGlance()
         }
     }

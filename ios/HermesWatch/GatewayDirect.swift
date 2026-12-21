@@ -1,0 +1,260 @@
+import Foundation
+import os
+
+// The DIRECT watch→box leg: primary carrier of a watch turn, with the phone
+// WCSession relay (`WatchLink.sendClip`) as the automatic fallback.
+//
+// Bootstrap with no watch-side account UI: the phone pushes this app's own
+// gateway base URL + access token across the relay (`gatewayAuth` envelopes,
+// refreshed on every activation/reachability/machine connect — `token` rotates
+// are picked up with no user action). Credentials live in UserDefaults here.
+//
+// One turn, direct: open the gateway socket (`GatewayClient`, shared source —
+// the exact RPCs the phone relay issues), whisper the clip on the box (:8150,
+// same endpoint the phone's relay uses), `session.create` + `prompt.submit`, and
+// the reply comes back over the same socket as a `message.complete` event.
+//
+// Failure law: if the socket can't reach `ready` within the connect budget, or
+// direct fails `failureLimit` times in a row, the turn falls back to the phone
+// relay silently — a broken direct path must never block the relay. The stored
+// enable flag stays ON; the stand-down is session-scoped so a healthy later
+// session tries direct again. The user only ever sees the ordinary status words.
+
+@MainActor
+final class GatewayDirect: ObservableObject {
+    static let enabledKey = "watch.directEnabled" // master switch, default ON
+    static let hostKey = "watch.directHost"
+    static let tokenKey = "watch.directToken"
+    /// Consecutive failures before direct stands down for this session.
+    static let failureLimit = 3
+    /// Seconds the socket gets to reach `ready` before the turn falls back.
+    /// A connect still cooking when the budget expires keeps running in the
+    /// background and may warm the socket for the NEXT turn.
+    static let connectBudget: Double = 6
+    /// How long to hold the socket for the agent's reply once the turn is
+    /// submitted (the phone relay's watch side waits indefinitely; direct is
+    /// bounded so a lost socket becomes a clean fallback/err, not a hang).
+    static let replyTimeout: Double = 300
+
+    static let log = Logger(subsystem: "com.getzoro.localagent", category: "watch.direct")
+
+    private let client = GatewayClient()
+    private var connecting: Task<Void, Never>?
+    private var replyWaiter: (sid: String, cont: CheckedContinuation<String, Error>)?
+    private var replyTimeoutTask: Task<Void, Never>?
+    private var consecutiveFailures = 0
+    /// Session-scoped stand-down; cleared by the next fully-successful turn.
+    private var disabledThisSession = false
+
+    enum Outcome {
+        case replied
+        /// Never reached the gateway — the clip can be re-sent via the phone relay.
+        case failedBeforeSubmit
+        /// The turn IS on the gateway; a relay duplicate would double-post.
+        case lostAfterSubmit
+    }
+
+    var isEnabled: Bool {
+        UserDefaults.standard.object(forKey: Self.enabledKey) as? Bool ?? true
+    }
+
+    var hasCredentials: Bool {
+        host != nil && token != nil
+    }
+
+    /// True when the next turn should attempt the direct leg.
+    var canTry: Bool {
+        isEnabled && !disabledThisSession && hasCredentials
+    }
+
+    private var host: String? { UserDefaults.standard.string(forKey: Self.hostKey) }
+    private var token: String? { UserDefaults.standard.string(forKey: Self.tokenKey) }
+
+    init() {
+        client.onEvent = { [weak self] event in
+            Task { @MainActor in self?.absorb(event: event) }
+        }
+        client.onState = { [weak self] state in
+            Task { @MainActor in
+                guard let self, case .closed = state, let w = self.replyWaiter else { return }
+                Self.log.info("direct socket closed mid-turn; reply wait ends")
+                self.replyWaiter = nil
+                self.replyTimeoutTask?.cancel()
+                w.cont.resume(throwing: GatewayClient.RPCError(code: -2, message: "direct socket closed"))
+            }
+        }
+    }
+
+    /// Phone-pushed bootstrap / token refresh (relay kind `.gatewayAuth`).
+    func absorb(host: String, token: String) {
+        let changed = host != self.host || token != self.token
+        UserDefaults.standard.set(host, forKey: Self.hostKey)
+        UserDefaults.standard.set(token, forKey: Self.tokenKey)
+        if changed {
+            Self.log.info("direct leg: credentials stored/refreshed")
+        }
+    }
+
+    // MARK: one watch turn, direct
+
+    func submit(clip: URL, bot: String?,
+                onTranscript: @escaping (String) -> Void,
+                onReply: @escaping (String, String?) -> Void) async -> Outcome {
+        guard let host, let token, let url = URL(string: host) else { return .failedBeforeSubmit }
+        var submitted = false
+        do {
+            try await awaitReady(url: url, token: token)
+            Self.log.info("hop watch→box: direct socket ready")
+
+            let heard = try await Self.transcribe(clip, baseURL: url)
+            guard !heard.isEmpty else {
+                finishTurn(success: true)
+                onReply("Couldn't hear anything in that clip.", nil)
+                return .replied
+            }
+            // Same early-preview the phone relay pushes: show what was heard now.
+            onTranscript(heard)
+
+            // The watch's pick comes from the phone-relayed roster, so it is a
+            // real profile; the bare name is what `session.create` expects.
+            let profile = bot ?? "hermes"
+            var create: [String: Any] = ["profile": profile, "follow_profile_config": true]
+            if client.canonical {
+                create["request_id"] = UUID().uuidString.lowercased()
+                create["source"] = "watch"
+            }
+            guard let sid = try await client.request("session.create", create)["session_id"]?.string else {
+                throw GatewayClient.RPCError(code: -1, message: "gateway didn't open a chat for the watch turn")
+            }
+            var submitParams: [String: Any] = ["session_id": sid, "text": heard, "profile": profile]
+            if client.canonical { submitParams["submission_id"] = UUID().uuidString.lowercased() }
+            _ = try await client.request("prompt.submit", submitParams)
+            submitted = true
+            Self.log.info("hop watch→box: turn submitted (session \(sid, privacy: .public), transcript \(heard.prefix(60), privacy: .public))")
+
+            let reply = try await awaitReply(sid: sid)
+            finishTurn(success: true)
+            client.disconnect(reason: "turn complete")
+            onReply(reply.isEmpty ? "(empty reply)" : reply, heard)
+            Self.log.info("hop box→watch: reply delivered over the direct socket")
+            return .replied
+        } catch {
+            note(error, submitted: submitted)
+            return submitted ? .lostAfterSubmit : .failedBeforeSubmit
+        }
+    }
+
+    private func awaitReady(url: URL, token: String) async throws {
+        if client.state == .ready { return }
+        startConnect(url: url, token: token)
+        let deadline = Date().addingTimeInterval(Self.connectBudget)
+        while Date() < deadline {
+            if client.state == .ready { return }
+            try await Task.sleep(nanoseconds: 150_000_000)
+        }
+        if client.state == .ready { return }
+        throw GatewayClient.RPCError(code: -1, message: "direct socket not ready within \(Int(Self.connectBudget))s")
+    }
+
+    /// One connect attempt at a time; a budget-expired attempt keeps cooking in
+    /// the background and clears itself when done (landing warm for next turn).
+    private func startConnect(url: URL, token: String) {
+        guard connecting == nil else { return }
+        let client = self.client
+        connecting = Task { [weak self] in
+            _ = try? await client.connect(baseURL: url, accessToken: token)
+            self?.connecting = nil
+        }
+    }
+
+    private func awaitReply(sid: String) async throws -> String {
+        try await withCheckedThrowingContinuation { cont in
+            replyWaiter = (sid, cont)
+            replyTimeoutTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(Self.replyTimeout * 1_000_000_000))
+                guard let self, let w = self.replyWaiter, w.sid == sid else { return }
+                Self.log.error("direct reply timed out")
+                self.replyWaiter = nil
+                w.cont.resume(throwing: GatewayClient.RPCError(code: -3, message: "reply timed out"))
+            }
+        }
+    }
+
+    private func absorb(event: GatewayClient.Event) {
+        guard let w = replyWaiter, w.sid == event.sessionID else { return }
+        switch event.type {
+        case "message.complete":
+            replyWaiter = nil
+            replyTimeoutTask?.cancel()
+            w.cont.resume(returning: event.payload["text"]?.string ?? "")
+        case "error":
+            replyWaiter = nil
+            replyTimeoutTask?.cancel()
+            w.cont.resume(throwing: GatewayClient.RPCError(code: -1, message: "gateway error event"))
+        default:
+            break
+        }
+    }
+
+    private func finishTurn(success: Bool) {
+        replyWaiter = nil
+        replyTimeoutTask?.cancel()
+        if success {
+            consecutiveFailures = 0
+            disabledThisSession = false
+        }
+    }
+
+    private func note(_ error: Error, submitted: Bool) {
+        finishTurn(success: false)
+        consecutiveFailures += 1
+        Self.log.error("direct leg attempt failed (\(self.consecutiveFailures)/\(Self.failureLimit), \(submitted ? "after submit" : "before submit")): \(String(describing: error), privacy: .public)")
+        if consecutiveFailures >= Self.failureLimit, !disabledThisSession {
+            disabledThisSession = true
+            Self.log.warning("direct leg disabled for this session; turns ride the phone relay until it succeeds again")
+        }
+    }
+
+    // MARK: box whisper (same contract the phone relay exercises)
+
+    /// POST multipart to the box's whisper server; returns the `text` field.
+    /// Kept in step with `WatchRelayHub.transcribe` (phone side) — same endpoint,
+    /// same shape; the watch target doesn't compile that class.
+    static func transcribe(_ clip: URL, baseURL: URL) async throws -> String {
+        var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)!
+        comps.port = 8150
+        guard let endpoint = comps.url else {
+            throw GatewayClient.RPCError(code: -1, message: "Bad machine address")
+        }
+        var req = URLRequest(url: endpoint.appendingPathComponent("v1/audio/transcriptions"))
+        req.httpMethod = "POST"
+        req.timeoutInterval = 120
+        let boundary = "hermes.watch.\(UUID().uuidString)"
+        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+
+        var body = Data()
+        func part(_ name: String, _ value: String) {
+            body.append("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n")
+        }
+        part("response_format", "json")
+        let audioData = try Data(contentsOf: clip)
+        body.append("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"clip.m4a\"\r\n")
+        body.append("Content-Type: audio/mp4\r\n\r\n")
+        body.append(audioData)
+        body.append("\r\n--\(boundary)--\r\n")
+        req.httpBody = body
+
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw GatewayClient.RPCError(code: -1, message: "Whisper server answered \(String(data: data, encoding: .utf8) ?? "nothing")")
+        }
+        let obj = try JSONSerialization.jsonObject(with: data)
+        return (obj as? [String: Any])?["text"] as? String ?? ""
+    }
+}
+
+private extension Data {
+    mutating func append(_ string: String) {
+        append(string.data(using: .utf8) ?? Data())
+    }
+}
