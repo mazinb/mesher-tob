@@ -309,7 +309,13 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
     // MARK: WCSessionDelegate (phone side)
 
     nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
-        Self.log.info("phone link activation: \\(activationState.rawValue, privacy: .public)\\(error.map { " error \\($0.localizedDescription)" } ?? "", privacy: .public)")
+        let detail: String
+        if let error {
+            detail = "phone link activation: \(activationState.rawValue) error \(error.localizedDescription)"
+        } else {
+            detail = "phone link activation: \(activationState.rawValue)"
+        }
+        Self.log.info("\(detail, privacy: .public)")
         guard activationState == .activated else {
             if error != nil {
                 // A failed activation stays failed forever unless poked; one retry.
@@ -337,7 +343,7 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
         let bot = file.metadata?["bot"] as? String
         // Hop log fires BEFORE anything can fail: background redelivery of a
         // watch clip must be visible even if the move below throws.
-        Self.log.info("hop watch→phone: file delegate fired (kind \(kind ?? "nil", privacy: .public), \(byteCount(file.fileURL), privacy: .public) bytes)")
+        Self.log.info("hop watch→phone: file delegate fired (kind \(kind ?? "nil", privacy: .public), \(Self.byteCount(file.fileURL), privacy: .public) bytes)")
         guard kind == WatchRelayKind.voiceClip.rawValue else { return }
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("watch-clip-\(UUID().uuidString).m4a")
         do {

@@ -362,7 +362,8 @@ final class WatchLink: NSObject, WCSessionDelegate {
         if let bot = store?.selectedBot?.name { meta["bot"] = bot } // the turn's addressee
         clipMeta[url] = meta
         let queued = session?.activationState == .activated
-        Self.log.info("hop watch→phone: clip queued for transfer (\(queued ? "session activated" : "session NOT activated yet", privacy: .public), bot \(store?.selectedBot?.name ?? "default", privacy: .public))")
+        let botName = store?.selectedBot?.name ?? "default"
+        Self.log.info("hop watch→phone: clip queued for transfer (\(queued ? "session activated" : "session NOT activated yet", privacy: .public), bot \(botName, privacy: .public))")
         session?.transferFile(url, metadata: meta)
     }
 
@@ -449,8 +450,8 @@ final class WatchLink: NSObject, WCSessionDelegate {
         let url = fileTransfer.file.fileURL
         if let error {
             // The clip never made it: re-queue (bounded) instead of losing the turn.
-            Self.log.error("hop watch→phone: transfer failed, retry \\(clipRetries[url] ?? 0, privacy: .public)+1 (\(error.localizedDescription, privacy: .public))")
             let tries = (clipRetries[url] ?? 0) + 1
+            Self.log.error("hop watch→phone: transfer failed, retry \(tries, privacy: .public) (\(error.localizedDescription, privacy: .public))")
             guard tries <= 3 else {
                 Self.log.error("hop watch→phone: retries exhausted, dropping clip")
                 try? FileManager.default.removeItem(at: url)
