@@ -28,6 +28,7 @@
 		63304C082D9F1D4A92EE2187 /* JSONValue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86E498C634A59AFE1CAA5726 /* JSONValue.swift */; };
 		641132D07AC7029F430728B9 /* BotEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1DC78D6FAD92117DC55368E /* BotEditorView.swift */; };
 		644307AEEA0AEFF157E7380A /* CarPlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0344663B9B1ED205E06F08E /* CarPlay.swift */; };
+		71C74DC7F4E7131ED24EA41E /* GlanceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DBDDE43E8368887737F0959 /* GlanceView.swift */; };
 		770CE7D6ACE12107FD2484F3 /* Vault.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B01C7E99A6B67974F729118 /* Vault.swift */; };
 		78939907A4E0A12D1DA46763 /* Hermes.entitlements.bak in Resources */ = {isa = PBXBuildFile; fileRef = F44EF45D61F772632D8A3FDA /* Hermes.entitlements.bak */; };
 		7AA8346C48844360D373D9F3 /* WidgetInfo.plist in Resources */ = {isa = PBXBuildFile; fileRef = A84B9FE3D8B5E0CE6369B3A2 /* WidgetInfo.plist */; };
@@ -126,6 +127,7 @@
 		04979BD4E268FCBFA8BF5D85 /* Voice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Voice.swift; sourceTree = "<group>"; };
 		0A473043A390CB11530CF580 /* HermesApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HermesApp.swift; sourceTree = "<group>"; };
 		0B01C7E99A6B67974F729118 /* Vault.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Vault.swift; sourceTree = "<group>"; };
+		0DBDDE43E8368887737F0959 /* GlanceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlanceView.swift; sourceTree = "<group>"; };
 		0F319300F05931003339DE62 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		1210C66C3362399C479AF588 /* WatchWidgets.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = WatchWidgets.entitlements; sourceTree = "<group>"; };
 		16E4296A43753AB9028AF0E4 /* Hermes.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Hermes.entitlements; sourceTree = "<group>"; };
@@ -208,6 +210,7 @@
 		3CDED54A07EA5294B0F1C9B4 /* HermesWatch */ = {
 			isa = PBXGroup;
 			children = (
+				0DBDDE43E8368887737F0959 /* GlanceView.swift */,
 				4581BC30F7C227A417FB2DAD /* HermesWatch.entitlements */,
 				69B885343F2509C814678FFA /* HermesWatchApp.swift */,
 				E75F048C866A335B7D24F36C /* HomeView.swift */,
@@ -430,15 +433,15 @@
 				TargetAttributes = {
 					0E6BBD27C01321DF120D5CE7 = {
 						DevelopmentTeam = Y4KNF8GPPR;
-						ProvisioningStyle = Automatic;
+						ProvisioningStyle = Manual;
 					};
 					6323EBC93973267DFF276769 = {
 						DevelopmentTeam = Y4KNF8GPPR;
-						ProvisioningStyle = Automatic;
+						ProvisioningStyle = Manual;
 					};
 					B904B433AFC15B980A2A5867 = {
 						DevelopmentTeam = Y4KNF8GPPR;
-						ProvisioningStyle = Automatic;
+						ProvisioningStyle = Manual;
 					};
 				};
 			};
@@ -500,6 +503,7 @@
 			files = (
 				B41E8CA754101D5F801FB3E2 /* Artifacts.swift in Sources */,
 				EC1FA580FE5334E5D50B2561 /* GatewayClient.swift in Sources */,
+				71C74DC7F4E7131ED24EA41E /* GlanceView.swift in Sources */,
 				09694B3C1F089E062FEF1DCA /* HermesWatchApp.swift in Sources */,
 				98A3E984B00743CC6D8B6216 /* HomeView.swift in Sources */,
 				A2CF4A547A947870E9BAC1CE /* JSONValue.swift in Sources */,
@@ -590,7 +594,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = HermesWatch/WatchWidgets.entitlements;
-				CODE_SIGN_STYLE = Automatic;
+				CODE_SIGN_STYLE = Manual;
 				CURRENT_PROJECT_VERSION = 40;
 				DEVELOPMENT_TEAM = Y4KNF8GPPR;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -614,7 +618,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = HermesWatch/WatchWidgets.entitlements;
-				CODE_SIGN_STYLE = Automatic;
+				CODE_SIGN_STYLE = Manual;
 				CURRENT_PROJECT_VERSION = 40;
 				DEVELOPMENT_TEAM = Y4KNF8GPPR;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -695,7 +699,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = HermesWatch/HermesWatch.entitlements;
-				CODE_SIGN_STYLE = Automatic;
+				CODE_SIGN_STYLE = Manual;
 				CURRENT_PROJECT_VERSION = 40;
 				DEVELOPMENT_TEAM = Y4KNF8GPPR;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -719,7 +723,7 @@
 				CODE_SIGN_ENTITLEMENTS = Hermes/Hermes.entitlements;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Hermes/CarPlay.simulator.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CODE_SIGN_STYLE = Automatic;
+				CODE_SIGN_STYLE = Manual;
 				CURRENT_PROJECT_VERSION = 40;
 				DEVELOPMENT_TEAM = Y4KNF8GPPR;
 				GCC_ENABLE_OBJC_EXCEPTIONS = YES;
@@ -731,7 +735,7 @@
 				);
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.getzoro.localagent;
-				"PROVISIONING_PROFILE_SPECIFIER[sdk=iphoneos*]" = "Local Agent AppStore CI Push";
+				"PROVISIONING_PROFILE_SPECIFIER[sdk=iphoneos*]" = "Local Agent AppStore CI Push 2";
 				SDKROOT = iphoneos;
 				SWIFT_OBJC_BRIDGING_HEADER = Hermes/ViewModels/MicrophoneGuard.h;
 				SWIFT_VERSION = 5.0;
@@ -744,7 +748,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = HermesWatch/HermesWatch.entitlements;
-				CODE_SIGN_STYLE = Automatic;
+				CODE_SIGN_STYLE = Manual;
 				CURRENT_PROJECT_VERSION = 40;
 				DEVELOPMENT_TEAM = Y4KNF8GPPR;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -768,7 +772,7 @@
 				CODE_SIGN_ENTITLEMENTS = Hermes/Hermes.entitlements;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Hermes/CarPlay.simulator.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CODE_SIGN_STYLE = Automatic;
+				CODE_SIGN_STYLE = Manual;
 				CURRENT_PROJECT_VERSION = 40;
 				DEVELOPMENT_TEAM = Y4KNF8GPPR;
 				GCC_ENABLE_OBJC_EXCEPTIONS = YES;
@@ -780,7 +784,7 @@
 				);
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.getzoro.localagent;
-				"PROVISIONING_PROFILE_SPECIFIER[sdk=iphoneos*]" = "Local Agent AppStore CI Push";
+				"PROVISIONING_PROFILE_SPECIFIER[sdk=iphoneos*]" = "Local Agent AppStore CI Push 2";
 				SDKROOT = iphoneos;
 				SWIFT_OBJC_BRIDGING_HEADER = Hermes/ViewModels/MicrophoneGuard.h;
 				SWIFT_VERSION = 5.0;
