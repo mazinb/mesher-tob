@@ -40,8 +40,9 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: Y4KNF8GPPR
         CODE_SIGN_ENTITLEMENTS: HermesWatch/HermesWatch.entitlements
-        PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]: Local Agent Watch AppStore CI g3
+        PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]: Local Agent Watch AppStore CI g4
     dependencies:
       - target: Hermes Watch Widgets
   Hermes Watch Widgets:
@@ -68,8 +69,9 @@ targets:
         TARGETED_DEVICE_FAMILY: "4"
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: Y4KNF8GPPR
         CODE_SIGN_ENTITLEMENTS: HermesWatch/WatchWidgets.entitlements
-        PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]: Local Agent Watch Widgets AppStore CI
+        PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]: Local Agent Watch Widgets AppStore CI 2
   Hermes:
     type: application
     platform: iOS
@@ -79,6 +81,7 @@ targets:
       - target: Hermes Watch
     settings:
       base:
+        DEVELOPMENT_TEAM: Y4KNF8GPPR
         PRODUCT_BUNDLE_IDENTIFIER: com.getzoro.localagent
         INFOPLIST_FILE: Hermes/Info.plist
         GENERATE_INFOPLIST_FILE: NO
