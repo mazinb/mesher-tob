@@ -59,6 +59,7 @@
 		C81B3424047B828A0014FB1A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 0F319300F05931003339DE62 /* Assets.xcassets */; };
 		C84981E9B9D779F5B76CBAA5 /* Hermes Watch Widgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 96D53A3FD40538D8F8F9898A /* Hermes Watch Widgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		C953B03AAED4178C6D7135D0 /* CuratorService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19A12B6BD11AFB2D5D5F66C6 /* CuratorService.swift */; };
+		CCB82DCAE6810E59361F5DAF /* GatewayDirect.swift in Sources */ = {isa = PBXBuildFile; fileRef = CEE8BBBF2B9DE69DE9A7C6A7 /* GatewayDirect.swift */; };
 		CE40391D67FF91530F8D86B9 /* WatchRelayMessages.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9240B5752C66AB16F1781C6D /* WatchRelayMessages.swift */; };
 		CFFED014FFBEF8F1114C955A /* BotsHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8909E8CA3318D2C8F96FD172 /* BotsHomeView.swift */; };
 		D483C185CEEC52FBA22F1520 /* WatchWidgetShared.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8C4AC9F6619AA74DE34EE2D /* WatchWidgetShared.swift */; };
@@ -177,6 +178,7 @@
 		C11BA5249CC50500B11D7E5F /* GroupChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupChatView.swift; sourceTree = "<group>"; };
 		CA7300215777EC5793BDA26A /* ChatsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatsView.swift; sourceTree = "<group>"; };
 		CDB6165A4A9C1636AF1BE1C4 /* MicrophoneGuard.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MicrophoneGuard.h; sourceTree = "<group>"; };
+		CEE8BBBF2B9DE69DE9A7C6A7 /* GatewayDirect.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GatewayDirect.swift; sourceTree = "<group>"; };
 		CF9EE6D2E5659615A2C9586B /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		D6D02224C00257AD3011D4BB /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
 		E1DC78D6FAD92117DC55368E /* BotEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotEditorView.swift; sourceTree = "<group>"; };
@@ -203,6 +205,7 @@
 		3CDED54A07EA5294B0F1C9B4 /* HermesWatch */ = {
 			isa = PBXGroup;
 			children = (
+				CEE8BBBF2B9DE69DE9A7C6A7 /* GatewayDirect.swift */,
 				4581BC30F7C227A417FB2DAD /* HermesWatch.entitlements */,
 				69B885343F2509C814678FFA /* HermesWatchApp.swift */,
 				E75F048C866A335B7D24F36C /* HomeView.swift */,
@@ -492,6 +495,7 @@
 			files = (
 				B41E8CA754101D5F801FB3E2 /* Artifacts.swift in Sources */,
 				EC1FA580FE5334E5D50B2561 /* GatewayClient.swift in Sources */,
+				CCB82DCAE6810E59361F5DAF /* GatewayDirect.swift in Sources */,
 				09694B3C1F089E062FEF1DCA /* HermesWatchApp.swift in Sources */,
 				98A3E984B00743CC6D8B6216 /* HomeView.swift in Sources */,
 				A2CF4A547A947870E9BAC1CE /* JSONValue.swift in Sources */,
