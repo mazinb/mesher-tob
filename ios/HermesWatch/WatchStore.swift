@@ -47,11 +47,13 @@ final class WatchStore: NSObject, ObservableObject {
         return bots.first
     }
 
-    /// Bot picker: one tap on the avatar cycles the roster. No list, no keyboard.
-    func cycleBot() {
-        guard !bots.isEmpty else { return }
+    /// Bot picker: the name row pages the roster (`+1` next, `-1` previous,
+    /// wrapping). No list, no keyboard; the pick persists via the UserDefaults
+    /// didSet on `selectedBotName`.
+    func stepBot(_ delta: Int) {
+        guard bots.count > 1 else { return }
         let idx = bots.firstIndex(where: { $0.name == selectedBot?.name }) ?? 0
-        selectedBotName = bots[(idx + 1) % bots.count].name
+        selectedBotName = bots[(idx + delta + bots.count) % bots.count].name
     }
 
     /// One-word home status. Lowercase by design; `rec` the whole time the mic is
@@ -135,6 +137,7 @@ final class WatchStore: NSObject, ObservableObject {
             seconds = 0
             transcript = ""
             reply = ""
+            userTurnShown = false // fresh utterance: the next transcript/reply pair owns the bubble
             waitingForReply = false
             recording = true
             runTicker()
@@ -210,10 +213,30 @@ final class WatchStore: NSObject, ObservableObject {
         link.send(.taskCreate, text: String(title.prefix(120)))
     }
 
+    /// The phone's whisper result, pushed the moment it exists (kind
+    /// `.transcript`) — the user sees what was understood on the Transcript page
+    /// before the reply lands, not only after.
+    func apply(transcript t: String?) {
+        guard let t, !t.isEmpty, !userTurnShown else { return }
+        transcript = t
+        userTurnShown = true
+        history.insert(Turn(mine: true, text: t, at: Date()), at: 0)
+        trimHistory()
+    }
+
+    /// True once this utterance's user turn is on the transcript — set by the
+    /// early `.transcript` push or, when that never arrived, by the reply; reset
+    /// when the next recording starts. Keeps the two paths from doubling the
+    /// bubble.
+    private var userTurnShown = false
+
     func apply(reply text: String, transcript t: String?) {
         if let t, !t.isEmpty {
             transcript = t
-            history.insert(Turn(mine: true, text: t, at: Date()), at: 0)
+            if !userTurnShown {
+                userTurnShown = true
+                history.insert(Turn(mine: true, text: t, at: Date()), at: 0)
+            }
         }
         if !text.isEmpty {
             reply = text
@@ -346,8 +369,14 @@ final class WatchLink: NSObject, WCSessionDelegate {
     func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any]) {
         guard let msg = relayMessageLocal(from: userInfo) else { return }
         Task { @MainActor in
-            guard msg.kind == .agentReply else { return }
-            store?.apply(reply: msg.text ?? "", transcript: msg.transcript)
+            switch msg.kind {
+            case .agentReply:
+                store?.apply(reply: msg.text ?? "", transcript: msg.transcript)
+            case .transcript:
+                store?.apply(transcript: msg.transcript)
+            default:
+                break
+            }
         }
     }
 
@@ -364,6 +393,8 @@ final class WatchLink: NSObject, WCSessionDelegate {
             switch msg.kind {
             case .agentReply:
                 store?.apply(reply: msg.text ?? "", transcript: msg.transcript)
+            case .transcript:
+                store?.apply(transcript: msg.transcript)
             default:
                 break
             }

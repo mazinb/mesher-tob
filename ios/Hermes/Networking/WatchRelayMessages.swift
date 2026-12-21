@@ -16,6 +16,9 @@ enum WatchRelayKind: String, Codable {
     case taskToggle
     /// phone → watch: final transcript plus the agent's reply for the live transcript view.
     case agentReply
+    /// phone → watch: the whisper transcript alone, sent the moment it exists so
+    /// the watch can show what was understood before the reply arrives.
+    case transcript
     /// phone → watch: glance snapshot (today's tasks, pinned-plan checklist) via applicationContext.
     case glance
     /// watch → phone: the watch's APNs token (direct watch delivery; the phone files it

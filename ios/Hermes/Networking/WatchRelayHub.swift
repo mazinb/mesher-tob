@@ -24,8 +24,9 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
     static let shared = WatchRelayHub()
     /// Where the box's whisper.cpp server listens (verified: POST /v1/audio/transcriptions, multipart `file`, JSON `{text}`).
     static let whisperPort = 8150
-    /// UserDefaults key for the spoken-reply opt-in (Settings → Voice). Default ON:
-    /// the watch screen is tiny, the phone speaker is the natural outbound channel.
+    /// UserDefaults key for the spoken-reply opt-in (Settings → Voice). Default
+    /// OFF (build-45 feedback): the reply is text on the watch screen; speech is
+    /// an explicit opt-in, not the default channel.
     static let speakRepliesKey = "watch.speakReplies"
 
     private let log = Logger(subsystem: "com.getzoro.localagent", category: "watchrelay")
@@ -67,6 +68,8 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
         case "message.complete":
             let p = pending.removeValue(forKey: sid)
             let reply = event.payload["text"]?.string ?? ""
+            // Closes the relay loop: this reply belongs to a watch utterance.
+            log.info("hop gateway→phone: reply resolved for watch turn (session \(sid, privacy: .public))")
             deliver(reply.isEmpty ? "(empty reply)" : reply, transcript: p?.transcript)
         case "error":
             pending.removeValue(forKey: sid)
@@ -102,7 +105,11 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
             var sid: String?
             do {
                 if transcript == nil {
-                    transcript = try await Self.transcribe(clip, baseURL: machine.url)
+                    let heard = try await Self.transcribe(clip, baseURL: machine.url)
+                    transcript = heard
+                    // Hop phone→watch: show the user what was understood now, the
+                    // reply follows when the agent finishes.
+                    deliverTranscript(heard)
                 }
                 guard let transcript, !transcript.isEmpty else {
                     deliver("Couldn't hear anything in that clip.", transcript: nil)
@@ -124,7 +131,7 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
                 var submit: [String: Any] = ["session_id": sid, "text": transcript, "profile": Self.botProfile(named: bot, on: machine)]
                 if machine.gateway.canonical { submit["submission_id"] = UUID().uuidString.lowercased() }
                 _ = try await machine.gateway.request("prompt.submit", submit)
-                log.info("hop phone→gateway: prompt submitted (session \(sid, privacy: .public))")
+                log.info("hop phone→gateway: user turn persisted in session, prompt submitted (session \(sid, privacy: .public), transcript \(transcript.prefix(60), privacy: .public))")
                 return
             } catch {
                 // Drop this attempt's registration; the retry opens a fresh chat.
@@ -162,6 +169,17 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
               let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
         enqueue(dict)
         speak(reply)
+    }
+
+    /// Early push of just the transcript (kind `.transcript`): the watch renders
+    /// the user's own words while the agent is still thinking.
+    private func deliverTranscript(_ heard: String) {
+        log.info("hop phone→watch: transcript preview (\(heard.prefix(60), privacy: .public))")
+        let msg = WatchRelayMessage(kind: .transcript)
+        msg.transcript = heard
+        guard let data = try? JSONEncoder().encode(msg),
+              let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+        enqueue(dict)
     }
 
     /// Live-send when the watch is reachable, hand to WCSession's queue when not,
@@ -207,7 +225,7 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
     /// Reads the agent's reply aloud on the phone — the outbound half of the watch
     /// voice loop (watch mic in, phone speaker out). Opt out in Settings → Voice.
     private func speak(_ text: String) {
-        guard UserDefaults.standard.object(forKey: Self.speakRepliesKey) as? Bool ?? true else { return }
+        guard UserDefaults.standard.object(forKey: Self.speakRepliesKey) as? Bool ?? false else { return }
         let clean = Self.spokenText(from: text)
         guard !clean.isEmpty else { return }
         let session = AVAudioSession.sharedInstance()
@@ -335,7 +353,7 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
             Task { await toggleTask(msg.text ?? "", bot: msg.target) }
         case .pushToken:
             if let token = msg.text, !token.isEmpty { PushService.shared.relayWatchToken(token) }
-        case .voiceClip, .agentReply, .glance:
+        case .voiceClip, .agentReply, .glance, .transcript:
             break // voice rides as a file; the others are phone→watch
         }
     }

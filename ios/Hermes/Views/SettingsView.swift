@@ -15,7 +15,7 @@ struct SettingsView: View {
     @State private var browserCleared = false
     @AppStorage("appearance") private var appearance: AppearanceMode = .system
     @AppStorage(CuratorService.settingsKey) private var aiCuration = true
-    @AppStorage(WatchRelayHub.speakRepliesKey) private var watchSpeak = true
+    @AppStorage(WatchRelayHub.speakRepliesKey) private var watchSpeak = false
 
     var body: some View {
         NavigationStack {
