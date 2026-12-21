@@ -45,7 +45,7 @@ struct TranscriptView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .background(.bar)
+                .background(Color.black.opacity(0.25))
             }
         }
     }

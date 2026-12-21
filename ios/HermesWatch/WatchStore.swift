@@ -28,7 +28,7 @@ final class WatchStore: NSObject, ObservableObject {
     /// The bot picker's roster, relayed in the phone's snapshot; empty until it lands.
     @Published var bots: [WatchBot] = []
     /// The bot every new utterance addresses; survives launches.
-    @Published var selectedBotName: String? = UserDefaults.standard.string(forKey: Self.selectedBotKey) {
+    @Published var selectedBotName: String? = UserDefaults.standard.string(forKey: WatchStore.selectedBotKey) {
         didSet { UserDefaults.standard.set(selectedBotName, forKey: Self.selectedBotKey) }
     }
 
@@ -286,6 +286,7 @@ final class WatchLink: NSObject, WCSessionDelegate {
     weak var store: WatchStore?
     /// Bounded re-send budget per clip so a poison file can't loop forever.
     private var clipRetries: [URL: Int] = [:]
+    private var clipMeta: [URL: [String: Any]] = [:]
 
     func activate() {
         guard WCSession.isSupported(), WCSession.default.activationState != .activated else { return }
@@ -297,18 +298,19 @@ final class WatchLink: NSObject, WCSessionDelegate {
         WCSession.isSupported() ? WCSession.default : nil
     }
 
-    func sendClip(_ url: URL) {
+    @MainActor func sendClip(_ url: URL) {
         // transferFile queues server-side: no reachability needed, it flushes when
         // the phone appears (didFinish below drops the local copy once relayed).
         var meta: [String: Any] = ["kind": WatchRelayKind.voiceClip.rawValue]
         if let bot = store?.selectedBot?.name { meta["bot"] = bot } // the turn's addressee
+        clipMeta[url] = meta
         session?.transferFile(url, metadata: meta)
     }
 
     /// Watch→phone envelope (task create/toggle). sendMessage when the phone is in
     /// range, transferUserInfo queue otherwise — the same reachability policy as the
     /// clip path; the phone's WatchRelayHub decodes both (message AND userInfo).
-    func send(_ kind: WatchRelayKind, text: String) {
+    @MainActor func send(_ kind: WatchRelayKind, text: String) {
         let msg = WatchRelayMessage(kind: kind, text: text, target: store?.selectedBot?.name)
         guard let data = try? JSONEncoder().encode(msg),
               let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
@@ -380,10 +382,11 @@ final class WatchLink: NSObject, WCSessionDelegate {
                 return
             }
             clipRetries[url] = tries
-            session.transferFile(url, metadata: fileTransfer.metadata)
+            session.transferFile(url, metadata: clipMeta[url] ?? ["kind": "voiceClip"])
             return
         }
         clipRetries[url] = nil
+        clipMeta[url] = nil
         try? FileManager.default.removeItem(at: url) // clip relayed; drop local copy
     }
 }
