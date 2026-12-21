@@ -40,7 +40,35 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: HermesWatch/HermesWatch.entitlements
         PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]: Local Agent Watch AppStore CI
+    dependencies:
+      - target: Hermes Watch Widgets
+  Hermes Watch Widgets:
+    type: app-extension
+    platform: watchOS
+    sources:
+      - path: HermesWatch/WatchWidgets.swift
+      - path: HermesWatch/WatchWidgetShared.swift
+    info:
+      path: HermesWatch/WidgetInfo.plist
+      properties:
+        CFBundleDisplayName: Hermes Widgets
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.getzoro.localagent.watchkitapp.widgets
+        INFOPLIST_FILE: HermesWatch/WidgetInfo.plist
+        GENERATE_INFOPLIST_FILE: NO
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "40"
+        TARGETED_DEVICE_FAMILY: "4"
+        SWIFT_VERSION: "5.0"
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: HermesWatch/WatchWidgets.entitlements
   Hermes:
     type: application
     platform: iOS

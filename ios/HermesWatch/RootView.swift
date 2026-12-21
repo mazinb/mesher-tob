@@ -1,8 +1,7 @@
 import SwiftUI
 
-/// Watch root: page through Talk / Quick task / Glance. Single state model
-/// (`WatchStore`, seeded until S4): the WatchLink delegate writes the same store,
-/// swapping seeded rows for live relay data.
+/// Watch root: Home (tap anywhere to talk) / Talk / Transcript. One state object
+/// (`WatchStore`); the WatchLink delegate writes the same store the views read.
 ///
 /// `-screen <n>` launch argument pins the initial page — used by simulator
 /// verification shots and handy when debugging a single surface.
@@ -19,12 +18,9 @@ struct RootView: View {
 
     var body: some View {
         TabView(selection: $page) {
-            NavigationStack { TalkView().navigationTitle("Hermes") }
-                .tag(0)
-            NavigationStack { QuickCaptureView() }
-                .tag(1)
-            NavigationStack { GlanceView().navigationTitle("Today") }
-                .tag(2)
+            HomeView().tag(0)
+            NavigationStack { TalkView().navigationTitle("Talk") }.tag(1)
+            NavigationStack { TranscriptView().navigationTitle("Transcript") }.tag(2)
         }
         .environmentObject(store)
     }

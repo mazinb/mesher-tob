@@ -1,19 +1,21 @@
 import SwiftUI
 
-/// Push-to-talk + live transcript + agent reply. Hold to record; release relays the
-/// clip to the phone (S4), which transcribes it on the box and answers over the
-/// link — the reply lands in `store.apply(reply:transcript:)`, per
-/// docs/watch-companion-architecture.md §2.
+/// Big record control + the latest exchange. Same single recorder flow as Home
+/// (`store.toggleRecording()` — tap to start, tap to stop); the full log lives on
+/// the Transcript page. The old long-press gesture is gone: on device it fought
+/// the system's press-and-hold (Siri) and double-fired.
 struct TalkView: View {
     @EnvironmentObject var store: WatchStore
-    @State private var held = false
-    @State private var seconds = 0
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 10) {
-                pttsButton
-                transcriptPanel
+            VStack(spacing: 12) {
+                recordControl
+                if let issue = store.micIssue {
+                    Label(issue, systemImage: "exclamationmark.bubble")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                }
                 if store.waitingForReply {
                     HStack(spacing: 6) {
                         ProgressView()
@@ -22,145 +24,42 @@ struct TalkView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                if !store.transcript.isEmpty {
+                    panel("You said", store.transcript)
+                }
+                if !store.reply.isEmpty {
+                    panel("Hermes", store.reply)
+                }
             }
         }
     }
 
-    private var pttsButton: some View {
-        // Push-to-talk: press-and-hold. `pressing:` drives record start/stop; the
-        // completion closure stays empty (minimumDuration .infinity never fires it).
-        Image(systemName: store.recording ? "stop.circle.fill" : "mic.circle.fill")
-            .font(.system(size: 56))
-            .foregroundStyle(store.recording ? .orange : .green)
-            .background {
-                if store.recording {
-                    Circle()
-                        .stroke(.orange, lineWidth: 2)
-                        .scaleEffect(1.15)
-                        .opacity(0.6)
-                        .animation(.easeInOut(duration: 0.8).repeatForever(), value: held)
-                }
+    private var recordControl: some View {
+        Button {
+            store.toggleRecording()
+        } label: {
+            VStack(spacing: 6) {
+                Image(systemName: store.recording ? "stop.circle.fill" : "mic.circle.fill")
+                    .font(.system(size: 56))
+                    .foregroundStyle(store.recording ? Color.orange : .green)
+                Text(store.recording ? "Listening… \(store.seconds)s" : "Tap to talk")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
-            .onLongPressGesture(minimumDuration: .infinity, pressing: { pressing in
-                guard pressing != held else { return }
-                held = pressing
-                if pressing {
-                    seconds = 0
-                    store.startRecording()
-                } else if store.recording {
-                    stopRecording()
-                }
-            }, perform: {})
-            .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
-                guard store.recording else { return }
-                seconds += 1
-                if seconds >= 60 { stopRecording() } // clip cap: 60s
-            }
+        }
+        .buttonStyle(.plain)
     }
 
-    private func stopRecording() {
-        store.stopRecording() // S4: relay happens in the store; reply arrives via the link
-    }
-
-    private var transcriptPanel: some View {
+    private func panel(_ title: String, _ text: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Label(store.recording
-                  ? "Recording \(seconds)s"
-                  : (store.reply.isEmpty ? "Push to talk" : "You said"),
-                  systemImage: store.recording ? "waveform" : "text.bubble")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-            Text(store.transcriptLine)
-                .font(.footnote)
-            if !store.reply.isEmpty {
-                Divider()
-                Text(store.reply)
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(.green)
+            HStack(spacing: 4) {
+                Circle().fill(Color.secondary).frame(width: 6, height: 6)
+                Text(title).font(.caption2).foregroundStyle(.secondary)
             }
+            Text(text).font(.footnote)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(8)
         .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
-    }
-}
-
-/// Quick task capture: one field, one button; queues on the watch (pendingTasks)
-/// until S4 relays task creation through the phone.
-struct QuickCaptureView: View {
-    @EnvironmentObject var store: WatchStore
-    @State private var draft = ""
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        VStack(spacing: 8) {
-            TextField("Remind me to…", text: $draft)
-                .focused($focused)
-            Button {
-                store.addTask(draft)
-                draft = ""
-                focused = false
-            } label: {
-                Label("Add task", systemImage: "plus.circle.fill")
-            }
-        }
-        .navigationTitle("Quick task")
-    }
-}
-
-/// Glance: today's tasks + pinned-plan checklist, the watch rendering of
-/// `WatchGlanceSnapshot` (stale-but-present by design). Quick captures lead the
-/// list so nothing captured on the watch is invisible before the relay lands.
-struct GlanceView: View {
-    @EnvironmentObject var store: WatchStore
-
-    private var today: [WatchGlanceSnapshot.Task] { store.pendingTasks + store.glance.tasks }
-
-    var body: some View {
-        List {
-            Section("Today") {
-                if today.isEmpty {
-                    Text("Nothing yet — capture one.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                ForEach(today) { task in
-                    Button {
-                        store.toggleTask(task.id)
-                    } label: {
-                        HStack {
-                            Image(systemName: task.done ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle(task.done ? .green : .secondary)
-                            Text(task.title)
-                                .strikethrough(task.done)
-                                .font(.footnote)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            ForEach(store.glance.plans) { plan in
-                Section(plan.title) {
-                    ForEach(plan.steps) { step in
-                        HStack(spacing: 6) {
-                            Circle().fill(statusColor(step.status)).frame(width: 7, height: 7)
-                            Text("\(step.id) \(step.title)")
-                                .font(.caption2)
-                            Spacer()
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private func statusColor(_ raw: String) -> Color {
-        guard let status = PlanStepStatus(rawValue: raw) else { return .gray }
-        switch status {
-        case .done: return .green
-        case .running: return .blue
-        case .needsApproval: return .orange
-        case .blocked: return .red
-        case .todo, .skipped: return .gray
-        }
     }
 }

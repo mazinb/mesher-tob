@@ -15,6 +15,7 @@ struct SettingsView: View {
     @State private var browserCleared = false
     @AppStorage("appearance") private var appearance: AppearanceMode = .system
     @AppStorage(CuratorService.settingsKey) private var aiCuration = true
+    @AppStorage(WatchRelayHub.speakRepliesKey) private var watchSpeak = true
 
     var body: some View {
         NavigationStack {
@@ -89,7 +90,11 @@ struct SettingsView: View {
                 }
                 Section("Voice") {
                     Toggle("Read replies aloud", isOn: $voice.readAloud).tint(Theme.success)
-
+                    Toggle("Speak watch replies", isOn: $watchSpeak).tint(Theme.success)
+                    if watchSpeak {
+                        Text("The phone reads Hermes's watch replies out loud.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
 
                 Section("Browser") {

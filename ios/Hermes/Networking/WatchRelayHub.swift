@@ -1,5 +1,6 @@
 import Foundation
 import WatchConnectivity
+import AVFAudio
 
 /// Phone-side half of the watch voice pipeline (watch-companion S4). Receives the
 /// voice clip the watch records, transcribes it ON THE BOX (whisper.cpp :8150 —
@@ -16,6 +17,11 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
     static let shared = WatchRelayHub()
     /// Where the box's whisper.cpp server listens (verified: POST /v1/audio/transcriptions, multipart `file`, JSON `{text}`).
     static let whisperPort = 8150
+    /// UserDefaults key for the spoken-reply opt-in (Settings → Voice). Default ON:
+    /// the watch screen is tiny, the phone speaker is the natural outbound channel.
+    static let speakRepliesKey = "watch.speakReplies"
+
+    private let synthesizer = AVSpeechSynthesizer()
 
     private var activated = false
     /// gateway session id → the watch turn awaiting its reply.
@@ -103,6 +109,35 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
         let session = WCSession.isSupported() ? WCSession.default : nil
         guard let session, session.activationState == .activated, session.isReachable else { return }
         session.sendMessage(dict, replyHandler: nil, errorHandler: nil)
+        speak(reply)
+    }
+
+    // MARK: spoken replies (phone TTS relay)
+
+    /// Reads the agent's reply aloud on the phone — the outbound half of the watch
+    /// voice loop (watch mic in, phone speaker out). Opt out in Settings → Voice.
+    private func speak(_ text: String) {
+        guard UserDefaults.standard.object(forKey: Self.speakRepliesKey) as? Bool ?? true else { return }
+        let clean = Self.spokenText(from: text)
+        guard !clean.isEmpty else { return }
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .spokenAudio)
+        try? session.setActive(true, options: [])
+        let utterance = AVSpeechUtterance(string: clean)
+        utterance.voice = AVSpeechSynthesisVoice(language: Locale.current.identifier)
+            ?? AVSpeechSynthesisVoice(language: "en-US")
+        synthesizer.speak(utterance)
+    }
+
+    /// Replies are rendered for the screen (markdown, lists); strip the markup so
+    /// the voice doesn't read asterisks and backticks.
+    static func spokenText(from text: String) -> String {
+        var s = text
+        for marker in ["**", "__", "`", "### ", "## ", "# "] {
+            s = s.replacingOccurrences(of: marker, with: "")
+        }
+        s = s.replacingOccurrences(of: "- ", with: "")
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     // MARK: whisper.cpp (on the box)

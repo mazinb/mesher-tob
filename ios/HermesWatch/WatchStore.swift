@@ -1,107 +1,156 @@
 import Foundation
 import AVFoundation
 import WatchConnectivity
+import WidgetKit
 
 // Watch-side state + phone link. The relay contract lives in Hermes/Networking/WatchRelayMessages.swift
 // (shared, both targets); transport policy per docs/watch-companion-architecture.md §1–§2:
 // everything goes over WatchConnectivity, the watch holds no gateway credentials.
+//
+// Recording law: one native AVAudioRecorder flow, driven by WatchStore. Every failure
+// lands in `micIssue` and is rendered by the UI — the old build swallowed AVFoundation
+// errors behind `try?`, so the mic icon flashed, captured nothing, and never said why.
 
 @MainActor
 final class WatchStore: NSObject, ObservableObject {
     @Published var recording = false
-    @Published var clipSeconds: TimeInterval = 0
-    @Published var clipReady = false          // recorded, awaiting relay to the phone
+    @Published var seconds = 0                // live recording length, capped at 60
+    @Published var waitingForReply = false
     @Published var transcript = ""            // box transcript of the last clip (S4 fills this)
     @Published var reply = ""                 // last agent reply
-    @Published var waitingForReply = false
-    @Published var pendingTasks: [WatchGlanceSnapshot.Task] = [] // quick captures not yet on the phone
-    @Published var glance = WatchGlanceSnapshot()
+    @Published var history: [Turn] = []       // read-only chat log; newest first
+    @Published var micIssue: String?          // nil = healthy; else why recording didn't happen
     @Published var linkState = "not activated"
+    @Published var glance = WatchGlanceSnapshot()
+
+    struct Turn: Identifiable, Equatable {
+        let id = UUID()
+        let mine: Bool
+        let text: String
+        let at: Date
+    }
+
+    /// One-word home status. Lowercase by design; `rec` while the mic is live.
+    var statusWord: String {
+        if recording { return "rec" }
+        if waitingForReply { return "thinking" }
+        if linkState != "activated" { return "offline" }
+        return "ready"
+    }
 
     let link = WatchLink()
 
     override init() {
         super.init()
         link.store = self
-        seedGlance()
         link.activate()
     }
 
-    /// S3 renders seeded rows so every surface is visible on the simulator; the S4
-    /// relay replaces them via apply(glance:) the first time the phone publishes.
-    private func seedGlance() {
-        glance = WatchGlanceSnapshot(
-            tasks: [
-                .init(id: "t1", title: "Reply to builder quote", done: false),
-                .init(id: "t2", title: "Renew passport photo slot", done: false),
-                .init(id: "t3", title: "Water the citrus", done: true),
-            ],
-            plans: [
-                .init(
-                    id: "hermes-watch-companion",
-                    title: "Hermes watch companion",
-                    state: "active",
-                    steps: [
-                        .init(id: "S1", title: "Design", status: "done"),
-                        .init(id: "S2", title: "XcodeGen target", status: "done"),
-                        .init(id: "S3", title: "Watch UI v1", status: "running"),
-                        .init(id: "S4", title: "Voice end to end", status: "todo"),
-                    ]),
-            ])
-    }
-
-    // MARK: push-to-talk
+    // MARK: push-to-talk (single recorder flow; every surface calls toggleRecording)
 
     private var recorder: AVAudioRecorder?
     private var clipURL: URL?
     private var clipStarted: Date?
+    private var ticker: Task<Void, Never>?
+
+    func toggleRecording() {
+        if recording { stopRecording() } else { startRecording() }
+    }
 
     func startRecording() {
+        guard !recording else { return }
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playAndRecord, mode: .default)
-        try? session.setActive(true)
-        let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("clip-\(Int(Date().timeIntervalSince1970)).m4a")
-        let settings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatMPEG4AAC,
-            AVSampleRateKey: 16_000,
-            AVNumberOfChannelsKey: 1,
-        ]
-        guard let rec = try? AVAudioRecorder(url: url, settings: settings) else { return }
-        guard rec.record() else { return }
-        recorder = rec
-        clipURL = url
-        clipStarted = Date()
-        clipReady = false
-        clipSeconds = 0
-        transcript = ""
-        reply = ""
-        waitingForReply = false
-        recording = true
+        switch session.recordPermission {
+        case .granted:
+            beginRecording()
+        case .denied:
+            // The permission prompt only ever appears via requestRecordPermission; a
+            // denied grant must be visible, not a silently dead recorder.
+            micIssue = "Microphone is off — allow it in watch Settings."
+        case .undetermined:
+            session.requestRecordPermission { [weak self] granted in
+                Task { @MainActor in
+                    guard let self else { return }
+                    if granted {
+                        self.beginRecording()
+                    } else {
+                        self.micIssue = "Microphone is off — allow it in watch Settings."
+                    }
+                }
+            }
+        @unknown default:
+            beginRecording()
+        }
+    }
+
+    private func beginRecording() {
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(.playAndRecord, mode: .default)
+            try session.setActive(true)
+            let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("clip-\(Int(Date().timeIntervalSince1970)).m4a")
+            let settings: [String: Any] = [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: 16_000,
+                AVNumberOfChannelsKey: 1,
+            ]
+            let rec = try AVAudioRecorder(url: url, settings: settings)
+            guard rec.record() else {
+                micIssue = "Couldn't start the microphone. Tap to retry."
+                return
+            }
+            recorder = rec
+            clipURL = url
+            clipStarted = Date()
+            micIssue = nil
+            seconds = 0
+            transcript = ""
+            reply = ""
+            waitingForReply = false
+            recording = true
+            runTicker()
+            publishWidget()
+        } catch {
+            micIssue = "Mic error: \(error.localizedDescription)"
+            publishWidget()
+        }
+    }
+
+    /// One tick per second while recording; hard cap at 60 s so a forgotten session
+    /// still relays instead of filling the watch's cache.
+    private func runTicker() {
+        ticker?.cancel()
+        ticker = Task { [weak self] in
+            while let self, !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard self.recording else { break }
+                self.seconds += 1
+                if self.seconds >= 60 { self.stopRecording() }
+            }
+        }
     }
 
     func stopRecording() {
+        guard recording else { return }
+        ticker?.cancel()
+        ticker = nil
         recorder?.stop()
         recorder = nil
         recording = false
-        if let started = clipStarted {
-            clipSeconds = Date().timeIntervalSince(started)
-            clipReady = clipSeconds >= 0.5
-        }
-        // S4: a usable clip relays to the phone, which transcribes it on the box and
-        // answers via apply(reply:transcript:). Until the reply lands the panel shows
-        // the waiting state; the phone's error path also arrives as an agentReply.
-        if clipReady, let url = clipURL {
+        let elapsed = clipStarted.map { Date().timeIntervalSince($0) } ?? 0
+        clipStarted = nil
+        if elapsed >= 0.5, let url = clipURL {
+            // A usable clip relays to the phone, which transcribes it on the box and
+            // answers via apply(reply:transcript:). The phone's error path also lands
+            // here as an agentReply.
             waitingForReply = true
             link.sendClip(url)
+        } else {
+            micIssue = "Too quick — tap, talk, tap again."
         }
-    }
-
-    func discardClip() {
-        if let url = clipURL { try? FileManager.default.removeItem(at: url) }
-        clipURL = nil
-        clipReady = false
-        clipSeconds = 0
+        // clipURL stays put until the link's didFinish drops the relayed file.
+        publishWidget()
     }
 
     // MARK: inbound relay
@@ -111,37 +160,49 @@ final class WatchStore: NSObject, ObservableObject {
     }
 
     func apply(reply text: String, transcript t: String?) {
-        if let t { transcript = t }
-        reply = text
-        waitingForReply = false
-        clipReady = false
-    }
-
-    // MARK: quick task capture (S4 relays; until then it queues on the watch)
-
-    func addTask(_ title: String) {
-        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        let task = WatchGlanceSnapshot.Task(id: UUID().uuidString, title: trimmed, done: false)
-        pendingTasks.insert(task, at: 0)
-        link.sendTask(title: trimmed)
-    }
-
-    /// Optimistic local toggle; the relay call below is the S4 seam (queued until
-    /// the phone side listens).
-    func toggleTask(_ id: String) {
-        if let i = pendingTasks.firstIndex(where: { $0.id == id }) {
-            pendingTasks[i].done.toggle()
-        } else if let i = glance.tasks.firstIndex(where: { $0.id == id }) {
-            glance.tasks[i].done.toggle()
+        if let t, !t.isEmpty {
+            transcript = t
+            history.insert(Turn(mine: true, text: t, at: Date()), at: 0)
         }
-        link.sendTaskToggle(taskID: id)
+        if !text.isEmpty {
+            reply = text
+            history.insert(Turn(mine: false, text: text, at: Date()), at: 0)
+        }
+        waitingForReply = false
+        trimHistory()
+        publishWidget()
     }
 
-    /// Panel line: live placeholder while waiting, prompt before the first clip.
-    var transcriptLine: String {
-        if waitingForReply { return transcript.isEmpty ? "…" : transcript }
-        return transcript.isEmpty ? "Hold the mic and talk." : transcript
+    /// Bounded log: the watch is a glance surface, not the archive (the phone chat is).
+    private func trimHistory() {
+        if history.count > 40 { history.removeLast(history.count - 40) }
+    }
+
+    func noteLinkState(_ state: String) {
+        linkState = state
+        publishWidget()
+    }
+
+    // MARK: complication feed
+
+    /// The widget shows one word plus a short human line — never raw JSON, never
+    /// a transcript dump.
+    private func publishWidget() {
+        let detail: String
+        if let issue = micIssue {
+            detail = issue
+        } else if !reply.isEmpty {
+            detail = reply
+        } else {
+            detail = "Tap Hermes to talk."
+        }
+        WatchWidgetSnapshot(
+            status: statusWord,
+            detail: String(detail.prefix(80)),
+            updatedAt: Date()
+        )
+        .save()
+        WidgetCenter.shared.reloadAllTimelines()
     }
 }
 
@@ -160,22 +221,6 @@ final class WatchLink: NSObject, WCSessionDelegate {
         WCSession.isSupported() ? WCSession.default : nil
     }
 
-    var phoneReachable: Bool { session?.isReachable ?? false }
-
-    func sendTask(title: String) {
-        let msg = WatchRelayMessage(kind: .taskCreate, text: title)
-        guard let data = try? JSONEncoder().encode(msg) else { return }
-        // sendMessage needs reachability; queue a dataMessage anyway so it flushes when the
-        // phone appears (WCSession delivers queued data messages on activation).
-        session?.sendMessageData(data, replyHandler: nil, errorHandler: nil)
-    }
-
-    func sendTaskToggle(taskID: String) {
-        let msg = WatchRelayMessage(kind: .taskToggle, text: taskID)
-        guard let data = try? JSONEncoder().encode(msg) else { return }
-        session?.sendMessageData(data, replyHandler: nil, errorHandler: nil)
-    }
-
     func sendClip(_ url: URL) {
         // transferFile queues server-side: no reachability needed, it flushes when
         // the phone appears (didFinish below drops the local copy once relayed).
@@ -187,7 +232,7 @@ final class WatchLink: NSObject, WCSessionDelegate {
     func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState,
                  error: Error?) {
         let state = error.map { "error: \($0.localizedDescription)" } ?? activationState.label
-        Task { @MainActor in store?.linkState = state }
+        Task { @MainActor in store?.noteLinkState(state) }
     }
 
     func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
