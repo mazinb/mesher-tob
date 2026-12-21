@@ -598,6 +598,7 @@
 				);
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.getzoro.localagent.watchkitapp.widgets;
+				"PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]" = "Local Agent Watch Widgets AppStore CI";
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
 				SWIFT_VERSION = 5.0;
@@ -620,6 +621,7 @@
 				);
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.getzoro.localagent.watchkitapp.widgets;
+				"PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]" = "Local Agent Watch Widgets AppStore CI";
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
 				SWIFT_VERSION = 5.0;
@@ -694,7 +696,7 @@
 				INFOPLIST_FILE = HermesWatch/Info.plist;
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.getzoro.localagent.watchkitapp;
-				"PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]" = "Local Agent Watch AppStore CI";
+				"PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]" = "Local Agent Watch AppStore CI g3";
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
 				SWIFT_VERSION = 5.0;
@@ -741,7 +743,7 @@
 				INFOPLIST_FILE = HermesWatch/Info.plist;
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.getzoro.localagent.watchkitapp;
-				"PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]" = "Local Agent Watch AppStore CI";
+				"PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]" = "Local Agent Watch AppStore CI g3";
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
 				SWIFT_VERSION = 5.0;
