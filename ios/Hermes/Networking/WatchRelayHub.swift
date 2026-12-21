@@ -72,7 +72,7 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
             let p = pending.removeValue(forKey: sid)
             let reply = event.payload["text"]?.string ?? ""
             // Closes the relay loop: this reply belongs to a watch utterance.
-            log.info("hop gateway→phone: reply resolved for watch turn (session \(sid, privacy: .public))")
+            Self.log.info("hop gateway→phone: reply resolved for watch turn (session \(sid, privacy: .public))")
             deliver(reply.isEmpty ? "(empty reply)" : reply, transcript: p?.transcript)
         case "error":
             pending.removeValue(forKey: sid)
@@ -85,7 +85,7 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
     // MARK: clip → transcript → agent → watch
 
     private func handleClip(at url: URL, bot: String?) {
-        log.info("hop watch→phone: clip received (\(Self.byteCount(url), privacy: .public) bytes, bot \(bot ?? "default", privacy: .public))")
+        Self.log.info("hop watch→phone: clip received (\(Self.byteCount(url), privacy: .public) bytes, bot \(bot ?? "default", privacy: .public))")
         Task {
             await relayClip(bot: bot, clip: url)
             try? FileManager.default.removeItem(at: url)
@@ -100,7 +100,7 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
         var transcript: String?
         for attempt in 0..<8 {
             guard let machine = AppStore.shared.machines.first(where: \.isConnected) else {
-                log.warning("relay attempt \(attempt): no connected machine yet")
+                Self.log.warning("relay attempt \(attempt): no connected machine yet")
                 if attempt == 7 { break }
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
                 continue
@@ -118,7 +118,7 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
                     deliver("Couldn't hear anything in that clip.", transcript: nil)
                     return
                 }
-                log.info("hop phone: transcribed, submitting to gateway as \(Self.botProfile(named: bot, on: machine), privacy: .public)")
+                Self.log.info("hop phone: transcribed, submitting to gateway as \(Self.botProfile(named: bot, on: machine), privacy: .public)")
                 // Fresh dedicated chat per utterance (chat-is-the-editor law): same
                 // session.create/prompt.submit pair BotChat uses, minimal params.
                 var create: [String: Any] = ["profile": Self.botProfile(named: bot, on: machine), "follow_profile_config": true]
@@ -134,19 +134,19 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
                 var submit: [String: Any] = ["session_id": sid, "text": transcript, "profile": Self.botProfile(named: bot, on: machine)]
                 if machine.gateway.canonical { submit["submission_id"] = UUID().uuidString.lowercased() }
                 _ = try await machine.gateway.request("prompt.submit", submit)
-                log.info("hop phone→gateway: user turn persisted in session, prompt submitted (session \(sid, privacy: .public), transcript \(transcript.prefix(60), privacy: .public))")
+                Self.log.info("hop phone→gateway: user turn persisted in session, prompt submitted (session \(sid, privacy: .public), transcript \(transcript.prefix(60), privacy: .public))")
                 return
             } catch {
                 // Drop this attempt's registration; the retry opens a fresh chat.
                 if let sid { pending.removeValue(forKey: sid) }
-                log.error("relay attempt \(attempt) failed: \(String(describing: error), privacy: .public)")
+                Self.log.error("relay attempt \(attempt) failed: \(String(describing: error), privacy: .public)")
                 if attempt == 7 { break }
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
             }
         }
         // Exhausted: tell the watch in one human line — the transcript the watch
         // already recorded still lands, so nothing the user said is lost.
-        log.error("relay giving up; queuing failure notice to watch")
+        Self.log.error("relay giving up; queuing failure notice to watch")
         deliver("Hermes lost the connection — ask again in a moment.", transcript: transcript)
     }
 
@@ -174,7 +174,7 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
         guard let machine, let token = machine.tokens?.accessToken, !token.isEmpty else { return }
         var msg = WatchRelayMessage(kind: .gatewayAuth, text: token)
         msg.host = machine.url.absoluteString
-        log.info("hop phone→watch: gateway credentials for the direct leg (\(machine.label, privacy: .public))")
+        Self.log.info("hop phone→watch: gateway credentials for the direct leg (\(machine.label, privacy: .public))")
         guard let data = try? JSONEncoder().encode(msg),
               let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
         enqueue(dict)
@@ -194,7 +194,7 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
     /// Early push of just the transcript (kind `.transcript`): the watch renders
     /// the user's own words while the agent is still thinking.
     private func deliverTranscript(_ heard: String) {
-        log.info("hop phone→watch: transcript preview (\(heard.prefix(60), privacy: .public))")
+        Self.log.info("hop phone→watch: transcript preview (\(heard.prefix(60), privacy: .public))")
         var msg = WatchRelayMessage(kind: .transcript)
         msg.transcript = heard
         guard let data = try? JSONEncoder().encode(msg),
@@ -221,7 +221,7 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
         let session = WCSession.isSupported() ? WCSession.default : nil
         guard let session, session.activationState == .activated else { return }
         if !outbox.isEmpty {
-            log.info("hop phone→watch: flushing \\(outbox.count, privacy: .public) queued envelope(s)")
+            Self.log.info("hop phone→watch: flushing \(outbox.count, privacy: .public) queued envelope(s)")
         }
         while let dict = outbox.first {
             outbox.removeFirst()
@@ -395,8 +395,8 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
             Task { await toggleTask(msg.text ?? "", bot: msg.target) }
         case .pushToken:
             if let token = msg.text, !token.isEmpty { PushService.shared.relayWatchToken(token) }
-        case .voiceClip, .agentReply, .glance, .transcript:
-            break // voice rides as a file; the others are phone→watch
+        case .voiceClip, .agentReply, .glance, .transcript, .gatewayAuth:
+            break // voice rides as a file; the others are phone→watch (gatewayAuth is consumed watch-side)
         }
     }
 }
