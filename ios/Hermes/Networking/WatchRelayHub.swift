@@ -175,7 +175,7 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
     /// the user's own words while the agent is still thinking.
     private func deliverTranscript(_ heard: String) {
         log.info("hop phone→watch: transcript preview (\(heard.prefix(60), privacy: .public))")
-        let msg = WatchRelayMessage(kind: .transcript)
+        var msg = WatchRelayMessage(kind: .transcript)
         msg.transcript = heard
         guard let data = try? JSONEncoder().encode(msg),
               let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
