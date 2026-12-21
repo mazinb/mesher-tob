@@ -30,7 +30,6 @@
 		644307AEEA0AEFF157E7380A /* CarPlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0344663B9B1ED205E06F08E /* CarPlay.swift */; };
 		71C74DC7F4E7131ED24EA41E /* GlanceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DBDDE43E8368887737F0959 /* GlanceView.swift */; };
 		770CE7D6ACE12107FD2484F3 /* Vault.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B01C7E99A6B67974F729118 /* Vault.swift */; };
-		78939907A4E0A12D1DA46763 /* Hermes.entitlements.bak in Resources */ = {isa = PBXBuildFile; fileRef = F44EF45D61F772632D8A3FDA /* Hermes.entitlements.bak */; };
 		7AA8346C48844360D373D9F3 /* WidgetInfo.plist in Resources */ = {isa = PBXBuildFile; fileRef = A84B9FE3D8B5E0CE6369B3A2 /* WidgetInfo.plist */; };
 		7D8EC3D56A2A37F39032EA5B /* GroupChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C11BA5249CC50500B11D7E5F /* GroupChatView.swift */; };
 		8254A562C767BAB23C73940E /* GroupChat.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C7818AD86A07FC963B78A68 /* GroupChat.swift */; };
@@ -189,7 +188,6 @@
 		E75F048C866A335B7D24F36C /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
 		EEB6AA680DEA96B08BEBB2E4 /* Artifacts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Artifacts.swift; sourceTree = "<group>"; };
 		EEF53783D0EDB0D8B3B99C97 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
-		F44EF45D61F772632D8A3FDA /* Hermes.entitlements.bak */ = {isa = PBXFileReference; path = Hermes.entitlements.bak; sourceTree = "<group>"; };
 		FDF102A127494E8FBABB075D /* Hermes Watch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Hermes Watch.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		FEA24D442AC1FA3DEA0D41F4 /* BotChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotChatView.swift; sourceTree = "<group>"; };
 		FEC5F4B9751A92ACA6FC9E83 /* Plans.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Plans.swift; sourceTree = "<group>"; };
@@ -283,7 +281,6 @@
 			children = (
 				BFF5677F700344E7A880D177 /* CarPlay.simulator.entitlements */,
 				16E4296A43753AB9028AF0E4 /* Hermes.entitlements */,
-				F44EF45D61F772632D8A3FDA /* Hermes.entitlements.bak */,
 				A4AE3E2AA72F5E704E81395E /* Info.plist */,
 				71D84CC3240709534FFC2849 /* App */,
 				E8CA2FDB58D0119FFBFF27F3 /* Intelligence */,
@@ -480,7 +477,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				B21BFA8A06EDF47B14DA4253 /* Assets.xcassets in Resources */,
-				78939907A4E0A12D1DA46763 /* Hermes.entitlements.bak in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -604,7 +600,7 @@
 				);
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.getzoro.localagent.watchkitapp.widgets;
-				"PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]" = "Local Agent Watch Widgets AppStore CI 2";
+				"PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]" = "Local Agent Watch Widgets AppStore CI 3";
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
 				SWIFT_VERSION = 5.0;
@@ -628,7 +624,7 @@
 				);
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.getzoro.localagent.watchkitapp.widgets;
-				"PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]" = "Local Agent Watch Widgets AppStore CI 2";
+				"PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]" = "Local Agent Watch Widgets AppStore CI 3";
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
 				SWIFT_VERSION = 5.0;
@@ -704,7 +700,7 @@
 				INFOPLIST_FILE = HermesWatch/Info.plist;
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.getzoro.localagent.watchkitapp;
-				"PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]" = "Local Agent Watch AppStore CI g4";
+				"PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]" = "Local Agent Watch AppStore CI g5";
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
 				SWIFT_VERSION = 5.0;
@@ -753,7 +749,7 @@
 				INFOPLIST_FILE = HermesWatch/Info.plist;
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.getzoro.localagent.watchkitapp;
-				"PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]" = "Local Agent Watch AppStore CI g4";
+				"PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]" = "Local Agent Watch AppStore CI g5";
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
 				SWIFT_VERSION = 5.0;

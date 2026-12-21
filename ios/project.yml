@@ -40,9 +40,10 @@ targets:
         TARGETED_DEVICE_FAMILY: "4"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_VERSION: "5.0"
-        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_STYLE: Manual
         DEVELOPMENT_TEAM: Y4KNF8GPPR
         CODE_SIGN_ENTITLEMENTS: HermesWatch/HermesWatch.entitlements
+        PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]: Local Agent Watch AppStore CI g5
     dependencies:
       - target: Hermes Watch Widgets
   Hermes Watch Widgets:
@@ -68,14 +69,16 @@ targets:
         CURRENT_PROJECT_VERSION: "40"
         TARGETED_DEVICE_FAMILY: "4"
         SWIFT_VERSION: "5.0"
-        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_STYLE: Manual
         DEVELOPMENT_TEAM: Y4KNF8GPPR
         CODE_SIGN_ENTITLEMENTS: HermesWatch/WatchWidgets.entitlements
+        PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]: Local Agent Watch Widgets AppStore CI 3
   Hermes:
     type: application
     platform: iOS
     sources:
       - path: Hermes
+        excludes: ["*.bak"]
     dependencies:
       - target: Hermes Watch
     settings:
@@ -86,6 +89,7 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        PROVISIONING_PROFILE_SPECIFIER[sdk=iphoneos*]: Local Agent AppStore CI Push 2
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "40"
         SWIFT_OBJC_BRIDGING_HEADER: Hermes/ViewModels/MicrophoneGuard.h
@@ -93,6 +97,6 @@ targets:
         GCC_ENABLE_OBJC_EXCEPTIONS: YES
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"
-        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_STYLE: Manual
         CODE_SIGN_ENTITLEMENTS: Hermes/Hermes.entitlements
         "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": Hermes/CarPlay.simulator.entitlements
