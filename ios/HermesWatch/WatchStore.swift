@@ -163,6 +163,22 @@ final class WatchStore: NSObject, ObservableObject {
         glance = snapshot
     }
 
+    // MARK: outbound tasks (watch → phone; the phone writes the engine's curator store)
+
+    /// Glance checkbox: optimistic flip now, the next phone snapshot reconciles.
+    func toggleTask(_ id: String) {
+        guard let i = glance.tasks.firstIndex(where: { $0.id == id }) else { return }
+        glance.tasks[i].done.toggle()
+        link.send(.taskToggle, text: id)
+    }
+
+    /// Quick-add from the glance; the phone relays it into the engine's task queue.
+    func addTask(_ raw: String) {
+        let title = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return }
+        link.send(.taskCreate, text: String(title.prefix(120)))
+    }
+
     func apply(reply text: String, transcript t: String?) {
         if let t, !t.isEmpty {
             transcript = t
@@ -229,6 +245,20 @@ final class WatchLink: NSObject, WCSessionDelegate {
         // transferFile queues server-side: no reachability needed, it flushes when
         // the phone appears (didFinish below drops the local copy once relayed).
         session?.transferFile(url, metadata: ["kind": WatchRelayKind.voiceClip.rawValue])
+    }
+
+    /// Watch→phone envelope (task create/toggle). sendMessage when the phone is in
+    /// range, transferUserInfo queue otherwise — the same reachability policy as the
+    /// clip path; the phone's WatchRelayHub decodes both.
+    func send(_ kind: WatchRelayKind, text: String) {
+        let msg = WatchRelayMessage(kind: kind, text: text)
+        guard let data = try? JSONEncoder().encode(msg),
+              let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+        if let session, session.activationState == .activated, session.isReachable {
+            session.sendMessage(dict, replyHandler: nil, errorHandler: nil)
+        } else {
+            session?.transferUserInfo(dict)
+        }
     }
 
     // WCSessionDelegate

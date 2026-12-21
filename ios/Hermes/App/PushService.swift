@@ -79,21 +79,23 @@ final class PushService {
     }
 
     func uploadAll(force: Bool = false) async {
-        guard let token else { return }
-        for m in AppStore.shared.machines where m.isConnected {
-            let key = "push.uploaded.\(m.id.uuidString)"
-            let stamp = "\(token)|\(isOn)|\(Self.apnsEnvironment)"
-            if !force, UserDefaults.standard.string(forKey: key) == stamp { continue }
-            do {
-                try await register(on: m, token: token)
-                UserDefaults.standard.set(stamp, forKey: key)
-            } catch {
-                _ = error
+        if let token {
+            for m in AppStore.shared.machines where m.isConnected {
+                let key = "push.uploaded.\(m.id.uuidString)"
+                let stamp = "\(token)|\(isOn)|\(Self.apnsEnvironment)"
+                if !force, UserDefaults.standard.string(forKey: key) == stamp { continue }
+                do {
+                    try await register(on: m, token: token)
+                    UserDefaults.standard.set(stamp, forKey: key)
+                } catch {
+                    _ = error
+                }
             }
         }
+        await uploadWatchToken()
     }
 
-    private func register(on m: Machine, token: String) async throws {
+    private func register(on m: Machine, token: String, bundle: String? = nil, name: String? = nil) async throws {
         guard let bot = m.bots.first(where: \.isDefault) ?? m.bots.first else { return }
         let path = (bot.path.isEmpty ? "~/.hermes" : bot.path) + "/plans/devices.json"
         var list: [[String: Any]] = []
@@ -104,14 +106,46 @@ final class PushService {
         }
         let iso = ISO8601DateFormatter().string(from: Date())
         list.append(["token": token,
-                     "bundle": Bundle.main.bundleIdentifier ?? "",
+                     "bundle": bundle ?? Bundle.main.bundleIdentifier ?? "",
                      "env": Self.apnsEnvironment,
                      "machine": m.id.uuidString,
-                     "name": UIDevice.current.name,
+                     "name": name ?? UIDevice.current.name,
                      "enabled": isOn,
                      "updated": iso])
         let data = try JSONSerialization.data(withJSONObject: ["devices": list], options: [.prettyPrinted, .sortedKeys])
         try await m.writeText(path: path, text: String(decoding: data, as: UTF8.self) + "\n", profile: bot.name)
+    }
+
+    // MARK: watch push token (companion relay, watch-companion S5)
+
+    /// The watch target's bundle id — the APNs topic for direct watch delivery.
+    static let watchBundle = "com.getzoro.localagent.watchkitapp"
+
+    private(set) var watchToken: String? = UserDefaults.standard.string(forKey: "push.watchToken")
+
+    /// WatchRelayHub hands the watch's APNs token here; it lands in the same
+    /// devices.json the engine's push_notify reads, as its own topic entry.
+    func relayWatchToken(_ hex: String) {
+        let changed = hex != watchToken
+        watchToken = hex
+        UserDefaults.standard.set(hex, forKey: "push.watchToken")
+        guard changed else { return }
+        Task { await uploadWatchToken() }
+    }
+
+    private func uploadWatchToken() async {
+        guard let watchToken, isOn else { return }
+        for m in AppStore.shared.machines where m.isConnected {
+            let key = "push.watchUploaded.\(m.id.uuidString)"
+            let stamp = "\(watchToken)|\(isOn)|\(Self.apnsEnvironment)"
+            if UserDefaults.standard.string(forKey: key) == stamp { continue }
+            do {
+                try await register(on: m, token: watchToken, bundle: Self.watchBundle, name: "Watch")
+                UserDefaults.standard.set(stamp, forKey: key)
+            } catch {
+                _ = error
+            }
+        }
     }
 }
 

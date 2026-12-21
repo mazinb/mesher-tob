@@ -685,6 +685,18 @@ final class Machine: Identifiable {
                         truncated: j["truncated"]?.bool == true, binary: j["binary"]?.bool == true)
     }
 
+    /// `POST /api/files/mkdir`: best-effort parent creation before a first write into a
+    /// new subdirectory (write-text requires the parent to exist).
+    func makeDirectory(path: String, profile: String) async {
+        var comps = URLComponents(url: url.appendingPathComponent("api/files/mkdir"), resolvingAgainstBaseURL: false)!
+        comps.queryItems = [.init(name: "profile", value: profile)]
+        var req = URLRequest(url: comps.url!)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["path": path])
+        _ = try? await http(req)
+    }
+
     /// `POST /api/fs/write-text`: replaces the file atomically (the Webapp's spot editor).
     func writeText(path: String, text: String, profile: String) async throws {
         var comps = URLComponents(url: url.appendingPathComponent("api/fs/write-text"), resolvingAgainstBaseURL: false)!

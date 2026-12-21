@@ -18,6 +18,9 @@ enum WatchRelayKind: String, Codable {
     case agentReply
     /// phone → watch: glance snapshot (today's tasks, pinned-plan checklist) via applicationContext.
     case glance
+    /// watch → phone: the watch's APNs token (direct watch delivery; the phone files it
+    /// in the engine's plans/devices.json next to its own token).
+    case pushToken
 }
 
 /// Envelope for `sendMessage` / `sendMessageData` / application-context payloads.

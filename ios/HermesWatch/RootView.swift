@@ -21,6 +21,7 @@ struct RootView: View {
             HomeView().tag(0)
             NavigationStack { TalkView().navigationTitle("Talk") }.tag(1)
             NavigationStack { TranscriptView().navigationTitle("Transcript") }.tag(2)
+            NavigationStack { GlanceView().navigationTitle("Tasks") }.tag(3)
         }
         .environmentObject(store)
     }

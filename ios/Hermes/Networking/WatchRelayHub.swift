@@ -26,6 +26,10 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
     private var activated = false
     /// gateway session id → the watch turn awaiting its reply.
     private var pending: [String: PendingReply] = [:]
+    /// Last time background gateway traffic triggered a glance refresh (S5): the
+    /// snapshot is rebuilt at most every five minutes from ordinary activity, and
+    /// immediately on reachability, activation and watch task actions.
+    private var lastGlanceRefresh = Date.distantPast
 
     struct PendingReply {
         let transcript: String
@@ -42,6 +46,11 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
     // MARK: gateway event fan-out (hooked from AppStore.route)
 
     func absorb(_ event: GatewayClient.Event) {
+        // The glance mirrors engine state; ordinary traffic is the cheapest hint
+        // that plans/tasks moved. Throttled — the paths below are the real hooks.
+        if event.type == "message.complete" {
+            refreshGlanceIfQuiet()
+        }
         guard let sid = event.sessionID, pending[sid] != nil else { return }
         switch event.type {
         case "message.complete":
@@ -177,7 +186,10 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
 
     // MARK: WCSessionDelegate (phone side)
 
-    nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {}
+    nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
+        guard activationState == .activated else { return }
+        Task { @MainActor in self.refreshGlance() }
+    }
 
     nonisolated func sessionDidBecomeInactive(_ session: WCSession) {}
     nonisolated func sessionDidDeactivate(_ session: WCSession) {
@@ -193,8 +205,187 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
     }
 
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
-        // Watch→phone envelope (task quick-capture and friends); voice rides as a file above.
+        // Watch→phone envelope: task quick-capture/toggle and the watch's push token;
+        // voice rides as a file (didReceive above).
+        guard let data = try? JSONSerialization.data(withJSONObject: message, options: []),
+              let msg = try? JSONDecoder().decode(WatchRelayMessage.self, from: data) else { return }
+        Task { @MainActor in self.handle(msg) }
     }
+
+    nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
+        guard session.isReachable else { return }
+        Task { @MainActor in self.refreshGlance() }
+    }
+
+    /// One decoded watch→phone envelope.
+    private func handle(_ msg: WatchRelayMessage) {
+        switch msg.kind {
+        case .taskCreate:
+            Task { await createTask(msg.text ?? "") }
+        case .taskToggle:
+            Task { await toggleTask(msg.text ?? "") }
+        case .pushToken:
+            if let token = msg.text, !token.isEmpty { PushService.shared.relayWatchToken(token) }
+        case .voiceClip, .agentReply, .glance:
+            break // voice rides as a file; the others are phone→watch
+        }
+    }
+}
+
+// MARK: - Watch task relay + glance (watch-companion S5)
+
+extension WatchRelayHub {
+    /// The machine+bot every watch write rides: connected machine, default bot —
+    /// the same resolution PushService uses for devices.json.
+    private func relayTarget() -> (Machine, Bot)? {
+        let machine = AppStore.shared.machines.first(where: \.isConnected) ?? AppStore.shared.machines.first
+        guard let machine else { return nil }
+        guard let bot = machine.bots.first(where: \.isDefault) ?? machine.bots.first else { return nil }
+        return (machine, bot)
+    }
+
+    static func home(_ bot: Bot) -> String {
+        bot.path.isEmpty ? "~/.hermes" : bot.path
+    }
+
+    // MARK: task create (engine contract: console/task-requests/*.json, drained by curator run_once)
+
+    func createTask(_ raw: String) async {
+        let title = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, let (machine, bot) = relayTarget() else { return }
+        let dir = Self.home(bot) + "/curator/console/task-requests"
+        let req: [String: Any] = [
+            "title": String(title.prefix(200)),
+            "source": "watch",
+            "ts": ISO8601DateFormatter().string(from: Date()),
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: req, options: [.prettyPrinted, .sortedKeys]) else { return }
+        let name = "watch-" + UUID().uuidString.lowercased().prefix(8) + ".json"
+        await machine.makeDirectory(path: dir, profile: bot.name)
+        try? await machine.writeText(path: dir + "/" + name, text: String(decoding: data, as: UTF8.self) + "\n", profile: bot.name)
+    }
+
+    // MARK: task toggle (mirror of the engine's own mark_fed transition, plus done)
+
+    func toggleTask(_ id: String) async {
+        let id = id.trimmingCharacters(in: .whitespaces)
+        guard !id.isEmpty, let (machine, bot) = relayTarget() else { return }
+        let home = Self.home(bot)
+        async let pendingRaw = Self.readFile(machine: machine, path: home + "/curator/state/tasks_pending.json", profile: bot.name)
+        async let ledgerRaw = Self.readFile(machine: machine, path: home + "/curator/state/tasks.json", profile: bot.name)
+        guard let pending = await pendingRaw, let ledger = await ledgerRaw,
+              let (newPending, newLedger) = Self.toggled(pending: pending, ledger: ledger, id: id) else { return }
+        try? await machine.writeText(path: home + "/curator/state/tasks_pending.json", text: JSONSerializationPretty(newPending), profile: bot.name)
+        try? await machine.writeText(path: home + "/curator/state/tasks.json", text: JSONSerializationPretty(newLedger), profile: bot.name)
+        await refreshGlance()
+    }
+
+    /// Pure heart of the toggle, mirroring `tasks_ingest.mark_fed` + a done status:
+    /// pending id → consumed into the ledger as done; ledger id → done⇄fed flip.
+    static func toggled(pending: [String: Any], ledger: [String: Any], id: String)
+        -> (pending: [String: Any], ledger: [String: Any])? {
+        var pending = pending
+        var ledger = ledger
+        var tasks = (pending["pending"] as? [String: Any]) ?? [:]
+        if var task = tasks[id] as? [String: Any] {
+            tasks.removeValue(forKey: id)
+            task["status"] = "done"
+            var fed = (ledger["tasks"] as? [String: Any]) ?? [:]
+            fed[id] = task
+            ledger["tasks"] = fed
+            pending["pending"] = tasks
+            return (pending, ledger)
+        }
+        var fed = (ledger["tasks"] as? [String: Any]) ?? [:]
+        guard var task = fed[id] as? [String: Any] else { return nil }
+        let done = (task["status"] as? String) == "done"
+        task["status"] = done ? "fed" : "done"
+        fed[id] = task
+        ledger["tasks"] = fed
+        return (pending, ledger)
+    }
+
+    static func readFile(machine: Machine, path: String, profile: String) async -> [String: Any]? {
+        guard let f = try? await machine.readText(path: path, profile: profile), !f.binary,
+              let data = f.text.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return obj
+    }
+
+    // MARK: glance (phone → watch applicationContext)
+
+    private func refreshGlanceIfQuiet() {
+        guard Date().timeIntervalSince(lastGlanceRefresh) > 300 else { return }
+        refreshGlance()
+    }
+
+    /// Rebuilds the snapshot from engine state and pushes it to the watch. Fire and
+    /// forget; the watch renders the last known snapshot until this lands.
+    func refreshGlance() {
+        lastGlanceRefresh = Date()
+        Task { [weak self] in
+            guard let self, let (machine, bot) = relayTarget() else { return }
+            async let tasks = Self.glanceTasks(machine: machine, bot: bot)
+            async let plans = Self.glancePlans(machine: machine, bot: bot)
+            await self.publish(WatchGlanceSnapshot(tasks: await tasks, plans: await plans))
+        }
+    }
+
+    /// Watch checklist rows: queued tasks are open, ledger tasks are done once the
+    /// user (watch toggle) marked them so — the engine's own task store, no app copy.
+    static func glanceTasks(machine: Machine, bot: Bot) async -> [WatchGlanceSnapshot.Task] {
+        let home = Self.home(bot)
+        async let pending = Self.readFile(machine: machine, path: home + "/curator/state/tasks_pending.json", profile: bot.name)
+        async let ledger = Self.readFile(machine: machine, path: home + "/curator/state/tasks.json", profile: bot.name)
+        var rows: [(ts: String, id: String, title: String, done: Bool)] = []
+        func row(_ id: String, _ task: [String: Any], done: Bool) {
+            let title = (task["title"] as? String).map { String($0.prefix(80)) } ?? ""
+            guard !title.isEmpty else { return }
+            rows.append((task["ts"] as? String ?? "", id, title, done))
+        }
+        if let p = await pending?["pending"] as? [String: Any] {
+            for (id, t) in p { if let t = t as? [String: Any] { row(id, t, done: false) } }
+        }
+        if let l = await ledger?["tasks"] as? [String: Any] {
+            for (id, t) in l { if let t = t as? [String: Any] { row(id, t, done: (t["status"] as? String) == "done") } }
+        }
+        return rows.sorted { $0.ts > $1.ts }.prefix(12)
+            .map { WatchGlanceSnapshot.Task(id: $0.id, title: $0.title, done: $0.done) }
+    }
+
+    /// Pinned plans, parsed with the app's own PlanParser — the same files the
+    /// plan panel reads, capped to what a glance can hold.
+    static func glancePlans(machine: Machine, bot: Bot) async -> [WatchGlanceSnapshot.Plan] {
+        guard let paths = try? await machine.pinnedPlans(profile: bot.name) else { return [] }
+        var plans: [WatchGlanceSnapshot.Plan] = []
+        for path in paths.prefix(3) {
+            guard let f = try? await machine.readText(path: path, profile: bot.name), !f.binary,
+                  let doc = PlanParser.parse(f.text) else { continue }
+            plans.append(WatchGlanceSnapshot.Plan(
+                id: doc.slug.isEmpty ? path : doc.slug,
+                title: String(doc.title.prefix(60)),
+                state: doc.state.rawValue,
+                steps: doc.steps.prefix(8).map {
+                    .init(id: $0.id, title: String($0.title.prefix(60)), status: $0.status.rawValue)
+                }))
+        }
+        return plans
+    }
+
+    /// The watch treats the whole application context as one `WatchGlanceSnapshot`.
+    private func publish(_ snapshot: WatchGlanceSnapshot) {
+        guard let data = try? JSONEncoder().encode(snapshot),
+              let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+        let session = WCSession.isSupported() ? WCSession.default : nil
+        guard let session, session.activationState == .activated, session.isPaired else { return }
+        try? session.updateApplicationContext(dict)
+    }
+}
+
+/// The engine writes these stores sorted+indented; match it so diffs stay clean.
+private func JSONSerializationPretty(_ obj: [String: Any]) -> String {
+    guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]) else { return "" }
+    return String(decoding: data, as: UTF8.self) + "\n"
 }
 
 private extension Data {
