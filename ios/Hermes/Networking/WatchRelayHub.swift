@@ -221,7 +221,8 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
         let session = WCSession.isSupported() ? WCSession.default : nil
         guard let session, session.activationState == .activated else { return }
         if !outbox.isEmpty {
-            Self.log.info("hop phone→watch: flushing \(outbox.count, privacy: .public) queued envelope(s)")
+            let queuedCount = outbox.count
+            Self.log.info("hop phone→watch: flushing \(queuedCount, privacy: .public) queued envelope(s)")
         }
         while let dict = outbox.first {
             outbox.removeFirst()
