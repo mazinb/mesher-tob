@@ -21,7 +21,11 @@ struct HermesApp: App {
         }
     }
 
-    @State private var store = AppStore()
+    // The ONE store (watch-relay law: no parallel state). WatchRelayHub, PushService
+    // and CarPlay all read AppStore.shared — a second instance here connected its
+    // machines while the hub stared at an ever-empty singleton, so watch clips
+    // waited forever for a "connected machine" and never reached whisper/gateway.
+    @State private var store = AppStore.shared
     @AppStorage("appearance") private var appearance: AppearanceMode = .system
     @Environment(\.scenePhase) private var scenePhase
 

@@ -29,7 +29,10 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
     /// an explicit opt-in, not the default channel.
     static let speakRepliesKey = "watch.speakReplies"
 
-    private let log = Logger(subsystem: "com.getzoro.localagent", category: "watchrelay")
+    /// Static so the nonisolated WCSessionDelegate entry points can hop-log before
+    /// any MainActor hop — a "never delivered" report must show whether the phone
+    /// got the file at all, even if the hop downstream dies.
+    private static let log = Logger(subsystem: "com.getzoro.localagent", category: "watchrelay")
     private let synthesizer = AVSpeechSynthesizer()
 
     private var activated = false
@@ -82,7 +85,7 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
     // MARK: clip → transcript → agent → watch
 
     private func handleClip(at url: URL, bot: String?) {
-        log.info("hop watch→phone: clip received (\(self.byteCount(url), privacy: .public) bytes, bot \(bot ?? "default", privacy: .public))")
+        log.info("hop watch→phone: clip received (\(Self.byteCount(url), privacy: .public) bytes, bot \(bot ?? "default", privacy: .public))")
         Task {
             await relayClip(bot: bot, clip: url)
             try? FileManager.default.removeItem(at: url)
@@ -156,7 +159,7 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
         return machine.bots.first(where: \.isDefault)?.name ?? machine.bots.first?.name ?? "hermes"
     }
 
-    private func byteCount(_ url: URL) -> Int {
+    private nonisolated static func byteCount(_ url: URL) -> Int {
         (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int ?? 0
     }
 
@@ -200,6 +203,9 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
     private func flushOutbox() {
         let session = WCSession.isSupported() ? WCSession.default : nil
         guard let session, session.activationState == .activated else { return }
+        if !outbox.isEmpty {
+            log.info("hop phone→watch: flushing \\(outbox.count, privacy: .public) queued envelope(s)")
+        }
         while let dict = outbox.first {
             outbox.removeFirst()
             if session.isReachable {
@@ -286,6 +292,7 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
     // MARK: WCSessionDelegate (phone side)
 
     nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
+        Self.log.info("phone link activation: \\(activationState.rawValue, privacy: .public)\\(error.map { " error \\($0.localizedDescription)" } ?? "", privacy: .public)")
         guard activationState == .activated else {
             if error != nil {
                 // A failed activation stays failed forever unless poked; one retry.
@@ -309,10 +316,20 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
 
     nonisolated func session(_ session: WCSession, didReceive file: WCSessionFile) {
         let kind = file.metadata?["kind"] as? String
-        guard kind == WatchRelayKind.voiceClip.rawValue else { return }
         let bot = file.metadata?["bot"] as? String
+        // Hop log fires BEFORE anything can fail: background redelivery of a
+        // watch clip must be visible even if the move below throws.
+        Self.log.info("hop watch→phone: file delegate fired (kind \(kind ?? "nil", privacy: .public), \(byteCount(file.fileURL), privacy: .public) bytes)")
+        guard kind == WatchRelayKind.voiceClip.rawValue else { return }
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("watch-clip-\(UUID().uuidString).m4a")
-        try? FileManager.default.moveItem(at: file.fileURL, to: tmp)
+        do {
+            try FileManager.default.moveItem(at: file.fileURL, to: tmp)
+        } catch {
+            // The delegate's copy is reclaimed on return; a failed move means the
+            // clip is gone — say so instead of handing handleClip a dead URL.
+            Self.log.error("hop watch→phone: clip move failed (\(error.localizedDescription, privacy: .public))")
+            return
+        }
         Task { @MainActor in self.handleClip(at: tmp, bot: bot) }
     }
 

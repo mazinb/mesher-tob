@@ -2,6 +2,7 @@ import Foundation
 import AVFoundation
 import WatchConnectivity
 import WidgetKit
+import os
 
 // Watch-side state + phone link. The relay contract lives in Hermes/Networking/WatchRelayMessages.swift
 // (shared, both targets); transport policy per docs/watch-companion-architecture.md §1–§2:
@@ -306,6 +307,9 @@ final class WatchStore: NSObject, ObservableObject {
 // confirmed back via didSendUserInfo/didFinish before the local copy is dropped.
 
 final class WatchLink: NSObject, WCSessionDelegate {
+    /// Hop logger: one line per leg so a "never delivered" report attributes the
+    /// break (watch-send / phone-receive / gateway / deliver).
+    static let log = Logger(subsystem: "com.getzoro.localagent", category: "watch.watchlink")
     weak var store: WatchStore?
     /// Bounded re-send budget per clip so a poison file can't loop forever.
     private var clipRetries: [URL: Int] = [:]
@@ -327,6 +331,8 @@ final class WatchLink: NSObject, WCSessionDelegate {
         var meta: [String: Any] = ["kind": WatchRelayKind.voiceClip.rawValue]
         if let bot = store?.selectedBot?.name { meta["bot"] = bot } // the turn's addressee
         clipMeta[url] = meta
+        let queued = session?.activationState == .activated
+        Self.log.info("hop watch→phone: clip queued for transfer (\(queued ? "session activated" : "session NOT activated yet", privacy: .public), bot \(store?.selectedBot?.name ?? "default", privacy: .public))")
         session?.transferFile(url, metadata: meta)
     }
 
@@ -349,12 +355,14 @@ final class WatchLink: NSObject, WCSessionDelegate {
     func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState,
                  error: Error?) {
         let state = error.map { "error: \($0.localizedDescription)" } ?? activationState.label
+        Self.log.info("watch link activation: \(state, privacy: .public)")
         Task { @MainActor in store?.noteLinkState(state) }
     }
 
     func sessionReachabilityDidChange(_ session: WCSession) {
         // Reachability, not activation, is what makes the home word `offline` honest:
         // the phone app suspended == no live path, even though WCSession is activated.
+        Self.log.info("watch link reachability: \(session.isReachable, privacy: .public)")
         Task { @MainActor in store?.noteReachable(session.isReachable) }
     }
 
@@ -368,6 +376,7 @@ final class WatchLink: NSObject, WCSessionDelegate {
     /// watch UI consumes both paths identically.
     func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any]) {
         guard let msg = relayMessageLocal(from: userInfo) else { return }
+        Self.log.info("hop phone→watch: \(msg.kind.rawValue, privacy: .public) via userInfo")
         Task { @MainActor in
             switch msg.kind {
             case .agentReply:
@@ -389,6 +398,7 @@ final class WatchLink: NSObject, WCSessionDelegate {
 
     func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
         guard let msg = relayMessageLocal(from: message) else { return }
+        Self.log.info("hop phone→watch: \(msg.kind.rawValue, privacy: .public) via message")
         Task { @MainActor in
             switch msg.kind {
             case .agentReply:
@@ -405,8 +415,10 @@ final class WatchLink: NSObject, WCSessionDelegate {
         let url = fileTransfer.file.fileURL
         if let error {
             // The clip never made it: re-queue (bounded) instead of losing the turn.
+            Self.log.error("hop watch→phone: transfer failed, retry \\(clipRetries[url] ?? 0, privacy: .public)+1 (\(error.localizedDescription, privacy: .public))")
             let tries = (clipRetries[url] ?? 0) + 1
             guard tries <= 3 else {
+                Self.log.error("hop watch→phone: retries exhausted, dropping clip")
                 try? FileManager.default.removeItem(at: url)
                 clipRetries[url] = nil
                 Task { @MainActor in store?.noteClipDropped() }
@@ -416,6 +428,7 @@ final class WatchLink: NSObject, WCSessionDelegate {
             session.transferFile(url, metadata: clipMeta[url] ?? ["kind": "voiceClip"])
             return
         }
+        Self.log.info("hop watch→phone: transfer finished, local copy dropped")
         clipRetries[url] = nil
         clipMeta[url] = nil
         try? FileManager.default.removeItem(at: url) // clip relayed; drop local copy
