@@ -29,12 +29,16 @@ struct WatchRelayMessage: Codable, Equatable {
     var kind: WatchRelayKind
     var text: String?
     var transcript: String? = nil // agentReply: the box transcript the reply answers
+    /// watch → phone: the bot the watch picked (profile name); the phone routes
+    /// the turn's chat there. nil = phone's default bot.
+    var target: String? = nil
     var createdAt: Date
 
-    init(kind: WatchRelayKind, text: String? = nil) {
+    init(kind: WatchRelayKind, text: String? = nil, target: String? = nil) {
         self.id = UUID()
         self.kind = kind
         self.text = text
+        self.target = target
         self.createdAt = Date()
     }
 }
@@ -42,18 +46,21 @@ struct WatchRelayMessage: Codable, Equatable {
 /// Glance payload published in `updateApplicationContext`. Versioned so the watch can discard
 /// stale snapshots it cannot decode; the watch renders the last known snapshot stale-but-present.
 struct WatchGlanceSnapshot: Codable, Equatable {
-    static let currentVersion = 1
+    static let currentVersion = 2
 
     var version: Int
     var generatedAt: Date
     var tasks: [Task]
     var plans: [Plan]
+    /// The roster the watch's bot picker cycles (watch-companion bot picker).
+    var bots: [WatchBot]
 
-    init(tasks: [Task] = [], plans: [Plan] = []) {
+    init(tasks: [Task] = [], plans: [Plan] = [], bots: [WatchBot] = []) {
         self.version = Self.currentVersion
         self.generatedAt = Date()
         self.tasks = tasks
         self.plans = plans
+        self.bots = bots
     }
 
     struct Task: Codable, Equatable, Identifiable {
@@ -74,4 +81,15 @@ struct WatchGlanceSnapshot: Codable, Equatable {
             var status: String    // PlanStepStatus raw value (todo/running/done/…)
         }
     }
+}
+
+/// One bot the watch may talk to. `avatar` is a small PNG the PHONE rendered from
+/// the bot's look (the same face `BotAvatar` draws) — kept ≤32KB so a full roster
+/// still fits a WCSession application context; nil → the watch draws its own mark.
+struct WatchBot: Codable, Equatable, Identifiable {
+    var name: String          // profile name, as `session.create` expects
+    var displayName: String
+    var avatar: Data?
+
+    var id: String { name }
 }

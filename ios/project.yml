@@ -27,7 +27,6 @@ targets:
         WKApplication: true
         WKCompanionAppBundleIdentifier: com.getzoro.localagent
         WKRunsIndependentlyOfCompanionApp: true
-        CFBundleIconFiles: [AppIcon]
         NSMicrophoneUsageDescription: Push-to-talk voice for Hermes; the clip relays to your phone for transcription.
         UILaunchScreen: {}
     settings:

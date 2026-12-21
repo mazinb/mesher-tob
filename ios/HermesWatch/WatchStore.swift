@@ -13,6 +13,8 @@ import WidgetKit
 
 @MainActor
 final class WatchStore: NSObject, ObservableObject {
+    static let selectedBotKey = "watch.selectedBot"
+
     @Published var recording = false
     @Published var seconds = 0                // live recording length, capped at 60
     @Published var waitingForReply = false
@@ -21,22 +23,46 @@ final class WatchStore: NSObject, ObservableObject {
     @Published var history: [Turn] = []       // read-only chat log; newest first
     @Published var micIssue: String?          // nil = healthy; else why recording didn't happen
     @Published var linkState = "not activated"
+    @Published var phoneReachable = false     // live link to the phone app, not just WCSession
     @Published var glance = WatchGlanceSnapshot()
+    /// The bot picker's roster, relayed in the phone's snapshot; empty until it lands.
+    @Published var bots: [WatchBot] = []
+    /// The bot every new utterance addresses; survives launches.
+    @Published var selectedBotName: String? = UserDefaults.standard.string(forKey: Self.selectedBotKey) {
+        didSet { UserDefaults.standard.set(selectedBotName, forKey: Self.selectedBotKey) }
+    }
 
     struct Turn: Identifiable, Equatable {
         let id = UUID()
         let mine: Bool
         let text: String
         let at: Date
+        var botName: String? = nil       // which bot answered, for the transcript byline
+    }
+
+    /// The bot the next utterance goes to: the pick while it's still on the roster,
+    /// else the phone's first — never nil UI, the fallback is the Hermes mark.
+    var selectedBot: WatchBot? {
+        if let selectedBotName, let hit = bots.first(where: { $0.name == selectedBotName }) { return hit }
+        return bots.first
+    }
+
+    /// Bot picker: one tap on the avatar cycles the roster. No list, no keyboard.
+    func cycleBot() {
+        guard !bots.isEmpty else { return }
+        let idx = bots.firstIndex(where: { $0.name == selectedBot?.name }) ?? 0
+        selectedBotName = bots[(idx + 1) % bots.count].name
     }
 
     /// One-word home status. Lowercase by design; `rec` the whole time the mic is
-    /// live, `err` when the last attempt failed (caption tells why).
+    /// live, `err` when the last attempt failed locally, `offline` whenever the
+    /// phone link (session or reachability) is down. Why lives on the Transcript
+    /// footer — the home screen stays one word.
     var statusWord: String {
         if recording { return "rec" }
         if waitingForReply { return "thinking" }
         if micIssue != nil { return "err" }
-        if linkState != "activated" { return "offline" }
+        if linkState != "activated" || !phoneReachable { return "offline" }
         return "ready"
     }
 
@@ -161,6 +187,11 @@ final class WatchStore: NSObject, ObservableObject {
 
     func apply(glance snapshot: WatchGlanceSnapshot) {
         glance = snapshot
+        // Bot-picker roster rides the snapshot; keep the pick while it's offered.
+        bots = snapshot.bots
+        if let sel = selectedBotName, !snapshot.bots.contains(where: { $0.name == sel }) {
+            selectedBotName = snapshot.bots.first?.name
+        }
     }
 
     // MARK: outbound tasks (watch → phone; the phone writes the engine's curator store)
@@ -186,7 +217,7 @@ final class WatchStore: NSObject, ObservableObject {
         }
         if !text.isEmpty {
             reply = text
-            history.insert(Turn(mine: false, text: text, at: Date()), at: 0)
+            history.insert(Turn(mine: false, text: text, at: Date(), botName: selectedBot?.displayName), at: 0)
         }
         waitingForReply = false
         trimHistory()
@@ -200,6 +231,24 @@ final class WatchStore: NSObject, ObservableObject {
 
     func noteLinkState(_ state: String) {
         linkState = state
+        publishWidget()
+    }
+
+    /// Live-link truth from the reachability delegate: WCSession can be activated
+    /// while the phone app itself is suspended — that difference is the whole
+    /// `offline` word.
+    func noteReachable(_ reachable: Bool) {
+        phoneReachable = reachable
+        if reachable { linkState = "activated" }
+        publishWidget()
+    }
+
+    /// Every re-send budget spent: say so instead of leaving a silent `thinking`.
+    func noteClipDropped() {
+        if !recording, !waitingForReply {
+            micIssue = "Couldn't reach the phone — try again."
+        }
+        waitingForReply = false
         publishWidget()
     }
 
@@ -227,9 +276,16 @@ final class WatchStore: NSObject, ObservableObject {
 }
 
 // MARK: - WCSession plumbing (watch side)
+//
+// Delivery law: nothing the watch sends is fire-and-forget. Clips ride
+// transferFile (system-queued) and are re-queued if the transfer errors; envelopes
+// ride sendMessage when live, transferUserInfo otherwise; a finished transfer is
+// confirmed back via didSendUserInfo/didFinish before the local copy is dropped.
 
 final class WatchLink: NSObject, WCSessionDelegate {
     weak var store: WatchStore?
+    /// Bounded re-send budget per clip so a poison file can't loop forever.
+    private var clipRetries: [URL: Int] = [:]
 
     func activate() {
         guard WCSession.isSupported(), WCSession.default.activationState != .activated else { return }
@@ -244,14 +300,16 @@ final class WatchLink: NSObject, WCSessionDelegate {
     func sendClip(_ url: URL) {
         // transferFile queues server-side: no reachability needed, it flushes when
         // the phone appears (didFinish below drops the local copy once relayed).
-        session?.transferFile(url, metadata: ["kind": WatchRelayKind.voiceClip.rawValue])
+        var meta: [String: Any] = ["kind": WatchRelayKind.voiceClip.rawValue]
+        if let bot = store?.selectedBot?.name { meta["bot"] = bot } // the turn's addressee
+        session?.transferFile(url, metadata: meta)
     }
 
     /// Watch→phone envelope (task create/toggle). sendMessage when the phone is in
     /// range, transferUserInfo queue otherwise — the same reachability policy as the
-    /// clip path; the phone's WatchRelayHub decodes both.
+    /// clip path; the phone's WatchRelayHub decodes both (message AND userInfo).
     func send(_ kind: WatchRelayKind, text: String) {
-        let msg = WatchRelayMessage(kind: kind, text: text)
+        let msg = WatchRelayMessage(kind: kind, text: text, target: store?.selectedBot?.name)
         guard let data = try? JSONEncoder().encode(msg),
               let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
         if let session, session.activationState == .activated, session.isReachable {
@@ -269,15 +327,37 @@ final class WatchLink: NSObject, WCSessionDelegate {
         Task { @MainActor in store?.noteLinkState(state) }
     }
 
+    func sessionReachabilityDidChange(_ session: WCSession) {
+        // Reachability, not activation, is what makes the home word `offline` honest:
+        // the phone app suspended == no live path, even though WCSession is activated.
+        Task { @MainActor in store?.noteReachable(session.isReachable) }
+    }
+
     func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
         guard let data = try? JSONSerialization.data(withJSONObject: applicationContext, options: []),
               let snap = try? JSONDecoder().decode(WatchGlanceSnapshot.self, from: data) else { return }
         Task { @MainActor in store?.apply(glance: snap) }
     }
 
+    /// Queued phone→watch replies land here whenever the live send missed; the
+    /// watch UI consumes both paths identically.
+    func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any]) {
+        guard let msg = relayMessageLocal(from: userInfo) else { return }
+        Task { @MainActor in
+            guard msg.kind == .agentReply else { return }
+            store?.apply(reply: msg.text ?? "", transcript: msg.transcript)
+        }
+    }
+
+    /// WatchRelayHub is phone-target code; decode locally so the watch target
+    /// (which doesn't compile that class) stays self-sufficient.
+    private func relayMessageLocal(from dict: [String: Any]) -> WatchRelayMessage? {
+        guard let data = try? JSONSerialization.data(withJSONObject: dict, options: []) else { return nil }
+        return try? JSONDecoder().decode(WatchRelayMessage.self, from: data)
+    }
+
     func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
-        guard let data = try? JSONSerialization.data(withJSONObject: message, options: []),
-              let msg = try? JSONDecoder().decode(WatchRelayMessage.self, from: data) else { return }
+        guard let msg = relayMessageLocal(from: message) else { return }
         Task { @MainActor in
             switch msg.kind {
             case .agentReply:
@@ -289,7 +369,22 @@ final class WatchLink: NSObject, WCSessionDelegate {
     }
 
     func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
-        try? FileManager.default.removeItem(at: fileTransfer.file.fileURL) // clip relayed; drop local copy
+        let url = fileTransfer.file.fileURL
+        if let error {
+            // The clip never made it: re-queue (bounded) instead of losing the turn.
+            let tries = (clipRetries[url] ?? 0) + 1
+            guard tries <= 3 else {
+                try? FileManager.default.removeItem(at: url)
+                clipRetries[url] = nil
+                Task { @MainActor in store?.noteClipDropped() }
+                return
+            }
+            clipRetries[url] = tries
+            session.transferFile(url, metadata: fileTransfer.metadata)
+            return
+        }
+        clipRetries[url] = nil
+        try? FileManager.default.removeItem(at: url) // clip relayed; drop local copy
     }
 }
 

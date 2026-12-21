@@ -1,21 +1,52 @@
 import SwiftUI
 
-/// Read-only log of watch conversations — what you said, what Hermes answered —
+/// Read-only log of watch conversations — what you said, which bot answered —
 /// newest first. The watch never edits text (no keyboard on this surface by
 /// design); corrections and longer threads live in the phone app's chats.
+/// The footer is the only place failure detail lives: the home screen carries
+/// the one-word state, this page explains it.
 struct TranscriptView: View {
     @EnvironmentObject var store: WatchStore
 
     var body: some View {
-        if store.history.isEmpty {
-            emptyState
-        } else {
-            List {
-                ForEach(store.history) { turn in
-                    row(turn)
+        Group {
+            if store.history.isEmpty {
+                emptyState
+            } else {
+                List {
+                    ForEach(store.history) { turn in
+                        row(turn)
+                    }
                 }
+                .listStyle(.plain)
             }
-            .listStyle(.plain)
+        }
+        .safeAreaInset(edge: .bottom) { footer }
+    }
+
+    /// Status detail: the last mic/relay issue and the phone-link state. Empty
+    /// while healthy, so it never crowds the transcript.
+    private var footer: some View {
+        Group {
+            if store.micIssue != nil || store.linkState != "activated" || !store.phoneReachable {
+                VStack(alignment: .leading, spacing: 3) {
+                    if let issue = store.micIssue {
+                        Label(issue, systemImage: "exclamationmark.bubble")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                    }
+                    if store.linkState != "activated" || !store.phoneReachable {
+                        Label(store.linkState == "activated" ? "phone out of reach" : store.linkState,
+                              systemImage: "iphone.slash")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(.bar)
+            }
         }
     }
 
@@ -26,7 +57,7 @@ struct TranscriptView: View {
                 .foregroundStyle(.green)
             Text("No conversations yet")
                 .font(.headline)
-            Text("Tap the hare on the home screen, talk, and Hermes answers here.")
+            Text("Tap the avatar on the home screen, talk, and the answer lands here.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -43,7 +74,7 @@ struct TranscriptView: View {
                 .background(.quaternary, in: Circle())
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
-                    Text(turn.mine ? "You" : "Hermes")
+                    Text(turn.mine ? "You" : (turn.botName ?? "Hermes"))
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(turn.mine ? Color.secondary : .green)
                     Spacer()

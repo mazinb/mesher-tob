@@ -1,6 +1,8 @@
 import Foundation
 import WatchConnectivity
 import AVFAudio
+import SwiftUI
+import os
 
 /// Phone-side half of the watch voice pipeline (watch-companion S4). Receives the
 /// voice clip the watch records, transcribes it ON THE BOX (whisper.cpp :8150 —
@@ -12,6 +14,11 @@ import AVFAudio
 /// `prompt.submit`, reply arrives as the `message.complete` event, fanned out from
 /// `AppStore.route`). The whisper endpoint is derived from the machine's own
 /// address — same box, known static port.
+///
+/// Delivery law (build-43 postmortem): a watch turn must survive every transient
+/// break in the chain. The gateway leg retries until the connection returns, and
+/// watch-bound messages are queued and re-sent — never dropped because the watch
+/// wasn't reachable at the moment the reply was ready.
 @MainActor
 final class WatchRelayHub: NSObject, WCSessionDelegate {
     static let shared = WatchRelayHub()
@@ -21,11 +28,15 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
     /// the watch screen is tiny, the phone speaker is the natural outbound channel.
     static let speakRepliesKey = "watch.speakReplies"
 
+    private let log = Logger(subsystem: "com.getzoro.localagent", category: "watchrelay")
     private let synthesizer = AVSpeechSynthesizer()
 
     private var activated = false
     /// gateway session id → the watch turn awaiting its reply.
     private var pending: [String: PendingReply] = [:]
+    /// Watch-bound envelopes that outran the watch link; flushed on
+    /// activation/reachability so a reply written offline still lands.
+    private var outbox: [[String: Any]] = []
     /// Last time background gateway traffic triggered a glance refresh (S5): the
     /// snapshot is rebuilt at most every five minutes from ordinary activity, and
     /// immediately on reachability, activation and watch task actions.
@@ -67,58 +78,128 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
 
     // MARK: clip → transcript → agent → watch
 
-    private func handleClip(at url: URL) {
-        guard let machine = AppStore.shared.machines.first(where: { $0.isConnected }) else {
-            deliver("No connected Hermes machine — try again once the phone is online.", transcript: nil)
-            return
-        }
+    private func handleClip(at url: URL, bot: String?) {
+        log.info("hop watch→phone: clip received (\(self.byteCount(url), privacy: .public) bytes, bot \(bot ?? "default", privacy: .public))")
         Task {
-            await run(machine: machine, clip: url)
+            await relayClip(bot: bot, clip: url)
             try? FileManager.default.removeItem(at: url)
         }
     }
 
-    private func run(machine: Machine, clip: URL) async {
-        do {
-            let transcript = try await Self.transcribe(clip, baseURL: machine.url)
-            guard !transcript.isEmpty else {
-                deliver("Couldn't hear anything in that clip.", transcript: nil)
+    /// The whole watch turn, made idempotent against drops: wait for a connected
+    /// machine, whisper the clip, then open the chat. Every gateway/whisper failure
+    /// retries — a mid-relay WebSocket drop ("network connection lost") must never
+    /// kill the turn; the watch simply stays `thinking` until it lands.
+    private func relayClip(bot: String?, clip: URL) async {
+        var transcript: String?
+        for attempt in 0..<8 {
+            guard let machine = AppStore.shared.machines.first(where: \.isConnected) else {
+                log.warning("relay attempt \(attempt): no connected machine yet")
+                if attempt == 7 { break }
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                continue
+            }
+            var sid: String?
+            do {
+                if transcript == nil {
+                    transcript = try await Self.transcribe(clip, baseURL: machine.url)
+                }
+                guard let transcript, !transcript.isEmpty else {
+                    deliver("Couldn't hear anything in that clip.", transcript: nil)
+                    return
+                }
+                log.info("hop phone: transcribed, submitting to gateway as \(Self.botProfile(named: bot, on: machine), privacy: .public)")
+                // Fresh dedicated chat per utterance (chat-is-the-editor law): same
+                // session.create/prompt.submit pair BotChat uses, minimal params.
+                var create: [String: Any] = ["profile": Self.botProfile(named: bot, on: machine), "follow_profile_config": true]
+                if machine.gateway.canonical {
+                    create["request_id"] = UUID().uuidString.lowercased()
+                    create["source"] = "gui"
+                }
+                sid = try await machine.gateway.request("session.create", create)["session_id"]?.string
+                guard let sid else {
+                    throw GatewayClient.RPCError(code: -1, message: "Hermes didn't open a chat for the watch turn.")
+                }
+                pending[sid] = PendingReply(transcript: transcript)
+                var submit: [String: Any] = ["session_id": sid, "text": transcript, "profile": Self.botProfile(named: bot, on: machine)]
+                if machine.gateway.canonical { submit["submission_id"] = UUID().uuidString.lowercased() }
+                _ = try await machine.gateway.request("prompt.submit", submit)
+                log.info("hop phone→gateway: prompt submitted (session \(sid, privacy: .public))")
                 return
+            } catch {
+                // Drop this attempt's registration; the retry opens a fresh chat.
+                if let sid { pending.removeValue(forKey: sid) }
+                log.error("relay attempt \(attempt) failed: \(String(describing: error), privacy: .public)")
+                if attempt == 7 { break }
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
             }
-            // Fresh dedicated chat per utterance (chat-is-the-editor law): same
-            // session.create/prompt.submit pair BotChat uses, minimal params.
-            var create: [String: Any] = ["profile": Self.profile(on: machine), "follow_profile_config": true]
-            if machine.gateway.canonical {
-                create["request_id"] = UUID().uuidString.lowercased()
-                create["source"] = "gui"
-            }
-            guard let sid = try await machine.gateway.request("session.create", create)["session_id"]?.string else {
-                throw GatewayClient.RPCError(code: -1, message: "Hermes didn't open a chat for the watch turn.")
-            }
-            pending[sid] = PendingReply(transcript: transcript)
-            var submit: [String: Any] = ["session_id": sid, "text": transcript, "profile": Self.profile(on: machine)]
-            if machine.gateway.canonical { submit["submission_id"] = UUID().uuidString.lowercased() }
-            _ = try await machine.gateway.request("prompt.submit", submit)
-        } catch {
-            pending = [:]
-            deliver("Watch relay failed: \(error.localizedDescription)", transcript: nil)
         }
+        // Exhausted: tell the watch in one human line — the transcript the watch
+        // already recorded still lands, so nothing the user said is lost.
+        log.error("relay giving up; queuing failure notice to watch")
+        deliver("Hermes lost the connection — ask again in a moment.", transcript: transcript)
     }
 
-    /// The bot whose chat the watch talks to: first roster entry, else the sole profile.
-    private static func profile(on machine: Machine) -> String {
-        machine.bots.first?.name ?? "hermes"
+    /// The bot whose chat the watch talks to: the watch's pick when the roster has
+    /// it, else the default/first profile.
+    static func botProfile(named: String?, on machine: Machine) -> String {
+        if let named, !named.isEmpty, machine.bots.contains(where: { $0.name == named }) {
+            return named
+        }
+        return machine.bots.first(where: \.isDefault)?.name ?? machine.bots.first?.name ?? "hermes"
     }
+
+    private func byteCount(_ url: URL) -> Int {
+        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int ?? 0
+    }
+
+    // MARK: watch-bound delivery (queued; never dropped)
 
     private func deliver(_ reply: String, transcript: String?) {
         var msg = WatchRelayMessage(kind: .agentReply, text: reply)
         msg.transcript = transcript
         guard let data = try? JSONEncoder().encode(msg),
               let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
-        let session = WCSession.isSupported() ? WCSession.default : nil
-        guard let session, session.activationState == .activated, session.isReachable else { return }
-        session.sendMessage(dict, replyHandler: nil, errorHandler: nil)
+        enqueue(dict)
         speak(reply)
+    }
+
+    /// Live-send when the watch is reachable, hand to WCSession's queue when not,
+    /// and keep anything that outran both for the next flush.
+    private func enqueue(_ dict: [String: Any]) {
+        let session = WCSession.isSupported() ? WCSession.default : nil
+        guard let session, session.activationState == .activated else {
+            outbox.append(dict)
+            return
+        }
+        if session.isReachable {
+            sendOrRequeue(dict, session: session)
+        } else {
+            session.transferUserInfo(dict) // system-queued, delivered on watch check-in
+        }
+    }
+
+    private func flushOutbox() {
+        let session = WCSession.isSupported() ? WCSession.default : nil
+        guard let session, session.activationState == .activated else { return }
+        while let dict = outbox.first {
+            outbox.removeFirst()
+            if session.isReachable {
+                sendOrRequeue(dict, session: session)
+            } else {
+                session.transferUserInfo(dict)
+            }
+        }
+    }
+
+    /// A rejected live send goes to the back of the queue, not the void; the next
+    /// activation/reachability flush takes it.
+    private func sendOrRequeue(_ dict: [String: Any], session: WCSession) {
+        session.sendMessage(dict, replyHandler: nil, errorHandler: { [weak self] _ in
+            Task { @MainActor in
+                self?.outbox.append(dict)
+            }
+        })
     }
 
     // MARK: spoken replies (phone TTS relay)
@@ -187,8 +268,20 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
     // MARK: WCSessionDelegate (phone side)
 
     nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
-        guard activationState == .activated else { return }
-        Task { @MainActor in self.refreshGlance() }
+        guard activationState == .activated else {
+            if error != nil {
+                // A failed activation stays failed forever unless poked; one retry.
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 5_000_000_000)
+                    WCSession.default.activate()
+                }
+            }
+            return
+        }
+        Task { @MainActor in
+            self.flushOutbox()
+            self.refreshGlance()
+        }
     }
 
     nonisolated func sessionDidBecomeInactive(_ session: WCSession) {}
@@ -199,31 +292,47 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
     nonisolated func session(_ session: WCSession, didReceive file: WCSessionFile) {
         let kind = file.metadata?["kind"] as? String
         guard kind == WatchRelayKind.voiceClip.rawValue else { return }
+        let bot = file.metadata?["bot"] as? String
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("watch-clip-\(UUID().uuidString).m4a")
         try? FileManager.default.moveItem(at: file.fileURL, to: tmp)
-        Task { @MainActor in self.handleClip(at: tmp) }
+        Task { @MainActor in self.handleClip(at: tmp, bot: bot) }
     }
 
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
         // Watch→phone envelope: task quick-capture/toggle and the watch's push token;
         // voice rides as a file (didReceive above).
-        guard let data = try? JSONSerialization.data(withJSONObject: message, options: []),
-              let msg = try? JSONDecoder().decode(WatchRelayMessage.self, from: data) else { return }
+        guard let msg = Self.relayMessage(from: message) else { return }
+        Task { @MainActor in self.handle(msg) }
+    }
+
+    nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any]) {
+        // The watch queues envelopes here whenever a live send wasn't possible;
+        // same decode, same handling — a queued task toggle is still a task toggle.
+        guard let msg = Self.relayMessage(from: userInfo) else { return }
         Task { @MainActor in self.handle(msg) }
     }
 
     nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
         guard session.isReachable else { return }
-        Task { @MainActor in self.refreshGlance() }
+        Task { @MainActor in
+            self.flushOutbox()
+            self.refreshGlance()
+        }
+    }
+
+    nonisolated static func relayMessage(from dict: [String: Any]) -> WatchRelayMessage? {
+        guard let data = try? JSONSerialization.data(withJSONObject: dict, options: []),
+              let msg = try? JSONDecoder().decode(WatchRelayMessage.self, from: data) else { return nil }
+        return msg
     }
 
     /// One decoded watch→phone envelope.
     private func handle(_ msg: WatchRelayMessage) {
         switch msg.kind {
         case .taskCreate:
-            Task { await createTask(msg.text ?? "") }
+            Task { await createTask(msg.text ?? "", bot: msg.target) }
         case .taskToggle:
-            Task { await toggleTask(msg.text ?? "") }
+            Task { await toggleTask(msg.text ?? "", bot: msg.target) }
         case .pushToken:
             if let token = msg.text, !token.isEmpty { PushService.shared.relayWatchToken(token) }
         case .voiceClip, .agentReply, .glance:
@@ -235,12 +344,14 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
 // MARK: - Watch task relay + glance (watch-companion S5)
 
 extension WatchRelayHub {
-    /// The machine+bot every watch write rides: connected machine, default bot —
-    /// the same resolution PushService uses for devices.json.
-    private func relayTarget() -> (Machine, Bot)? {
+    /// The machine+bot every watch write rides: connected machine; the watch's
+    /// chosen bot when the roster has it, else the default.
+    private func relayTarget(preferred: String?) -> (Machine, Bot)? {
         let machine = AppStore.shared.machines.first(where: \.isConnected) ?? AppStore.shared.machines.first
         guard let machine else { return nil }
-        guard let bot = machine.bots.first(where: \.isDefault) ?? machine.bots.first else { return nil }
+        let preferredName = Self.botProfile(named: preferred, on: machine)
+        let bot = machine.bots.first(where: { $0.name == preferredName }) ?? machine.bots.first
+        guard let bot else { return nil }
         return (machine, bot)
     }
 
@@ -250,9 +361,9 @@ extension WatchRelayHub {
 
     // MARK: task create (engine contract: console/task-requests/*.json, drained by curator run_once)
 
-    func createTask(_ raw: String) async {
+    func createTask(_ raw: String, bot: String? = nil) async {
         let title = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty, let (machine, bot) = relayTarget() else { return }
+        guard !title.isEmpty, let (machine, bot) = relayTarget(preferred: bot) else { return }
         let dir = Self.home(bot) + "/curator/console/task-requests"
         let req: [String: Any] = [
             "title": String(title.prefix(200)),
@@ -267,9 +378,9 @@ extension WatchRelayHub {
 
     // MARK: task toggle (mirror of the engine's own mark_fed transition, plus done)
 
-    func toggleTask(_ id: String) async {
+    func toggleTask(_ id: String, bot: String? = nil) async {
         let id = id.trimmingCharacters(in: .whitespaces)
-        guard !id.isEmpty, let (machine, bot) = relayTarget() else { return }
+        guard !id.isEmpty, let (machine, bot) = relayTarget(preferred: bot) else { return }
         let home = Self.home(bot)
         async let pendingRaw = Self.readFile(machine: machine, path: home + "/curator/state/tasks_pending.json", profile: bot.name)
         async let ledgerRaw = Self.readFile(machine: machine, path: home + "/curator/state/tasks.json", profile: bot.name)
@@ -324,11 +435,46 @@ extension WatchRelayHub {
     func refreshGlance() {
         lastGlanceRefresh = Date()
         Task { [weak self] in
-            guard let self, let (machine, bot) = relayTarget() else { return }
+            guard let self, let (machine, bot) = relayTarget(preferred: nil) else { return }
             async let tasks = Self.glanceTasks(machine: machine, bot: bot)
             async let plans = Self.glancePlans(machine: machine, bot: bot)
-            await self.publish(WatchGlanceSnapshot(tasks: await tasks, plans: await plans))
+            let roster = Self.watchBots(on: machine)
+            await self.publish(WatchGlanceSnapshot(tasks: await tasks, plans: await plans, bots: roster))
         }
+    }
+
+    /// The watch's bot-picker roster: who it may talk to, each with its face.
+    /// The avatar is rendered here (phone-side) so the watch never needs the
+    /// avatar machinery — a small PNG or nil, never a lookup on the watch.
+    static func watchBots(on machine: Machine) -> [WatchBot] {
+        machine.bots.prefix(6).map { bot in
+            WatchBot(
+                name: bot.name,
+                displayName: bot.displayName.isEmpty ? bot.name.capitalized : bot.displayName,
+                avatar: avatarPNG(for: bot, on: machine))
+        }
+    }
+
+    /// The bot's face, exactly as `BotAvatar` draws it, rasterized small. nil on
+    /// any failure — the watch falls back to its own mark, never a blank.
+    static func avatarPNG(for bot: Bot, on machine: Machine) -> Data? {
+        let content: AnyView
+        if let img = machine.avatars[bot.name] {
+            content = AnyView(Image(uiImage: img)
+                .resizable().interpolation(.medium).scaledToFill())
+        } else {
+            content = AnyView(BotFace(shape: bot.shape, color: bot.accentRGB, size: 96))
+        }
+        for scale in [2.0, 1.0] {
+            let renderer = ImageRenderer(content: content
+                .frame(width: 96, height: 96)
+                .clipShape(Circle()))
+            renderer.scale = scale
+            renderer.proposedSize = ProposedViewSize(width: 96, height: 96)
+            guard let data = renderer.uiImage?.pngData() else { continue }
+            if data.count <= 32_000 { return data }
+        }
+        return nil
     }
 
     /// Watch checklist rows: queued tasks are open, ledger tasks are done once the
@@ -373,8 +519,16 @@ extension WatchRelayHub {
     }
 
     /// The watch treats the whole application context as one `WatchGlanceSnapshot`.
+    /// The context budget is ~64KB: if the roster's avatars push it over, they go
+    /// first (the watch falls back to its mark) — identity always survives.
     private func publish(_ snapshot: WatchGlanceSnapshot) {
-        guard let data = try? JSONEncoder().encode(snapshot),
+        var snapshot = snapshot
+        var data = try? JSONEncoder().encode(snapshot)
+        if (data?.count ?? .max) > 56_000 {
+            snapshot.bots = snapshot.bots.map { WatchBot(name: $0.name, displayName: $0.displayName, avatar: nil) }
+            data = try? JSONEncoder().encode(snapshot)
+        }
+        guard let data,
               let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
         let session = WCSession.isSupported() ? WCSession.default : nil
         guard let session, session.activationState == .activated, session.isPaired else { return }
