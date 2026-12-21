@@ -429,12 +429,15 @@
 				LastUpgradeCheck = 1430;
 				TargetAttributes = {
 					0E6BBD27C01321DF120D5CE7 = {
+						DevelopmentTeam = Y4KNF8GPPR;
 						ProvisioningStyle = Automatic;
 					};
 					6323EBC93973267DFF276769 = {
+						DevelopmentTeam = Y4KNF8GPPR;
 						ProvisioningStyle = Automatic;
 					};
 					B904B433AFC15B980A2A5867 = {
+						DevelopmentTeam = Y4KNF8GPPR;
 						ProvisioningStyle = Automatic;
 					};
 				};
@@ -589,6 +592,7 @@
 				CODE_SIGN_ENTITLEMENTS = HermesWatch/WatchWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 40;
+				DEVELOPMENT_TEAM = Y4KNF8GPPR;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = HermesWatch/WidgetInfo.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -598,7 +602,7 @@
 				);
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.getzoro.localagent.watchkitapp.widgets;
-				"PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]" = "Local Agent Watch Widgets AppStore CI";
+				"PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]" = "Local Agent Watch Widgets AppStore CI 2";
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
 				SWIFT_VERSION = 5.0;
@@ -612,6 +616,7 @@
 				CODE_SIGN_ENTITLEMENTS = HermesWatch/WatchWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 40;
+				DEVELOPMENT_TEAM = Y4KNF8GPPR;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = HermesWatch/WidgetInfo.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -621,7 +626,7 @@
 				);
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.getzoro.localagent.watchkitapp.widgets;
-				"PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]" = "Local Agent Watch Widgets AppStore CI";
+				"PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]" = "Local Agent Watch Widgets AppStore CI 2";
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
 				SWIFT_VERSION = 5.0;
@@ -692,11 +697,12 @@
 				CODE_SIGN_ENTITLEMENTS = HermesWatch/HermesWatch.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 40;
+				DEVELOPMENT_TEAM = Y4KNF8GPPR;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = HermesWatch/Info.plist;
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.getzoro.localagent.watchkitapp;
-				"PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]" = "Local Agent Watch AppStore CI g3";
+				"PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]" = "Local Agent Watch AppStore CI g4";
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
 				SWIFT_VERSION = 5.0;
@@ -715,6 +721,7 @@
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 40;
+				DEVELOPMENT_TEAM = Y4KNF8GPPR;
 				GCC_ENABLE_OBJC_EXCEPTIONS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Hermes/Info.plist;
@@ -739,11 +746,12 @@
 				CODE_SIGN_ENTITLEMENTS = HermesWatch/HermesWatch.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 40;
+				DEVELOPMENT_TEAM = Y4KNF8GPPR;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = HermesWatch/Info.plist;
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.getzoro.localagent.watchkitapp;
-				"PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]" = "Local Agent Watch AppStore CI g3";
+				"PROVISIONING_PROFILE_SPECIFIER[sdk=watchos*]" = "Local Agent Watch AppStore CI g4";
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
 				SWIFT_VERSION = 5.0;
@@ -762,6 +770,7 @@
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 40;
+				DEVELOPMENT_TEAM = Y4KNF8GPPR;
 				GCC_ENABLE_OBJC_EXCEPTIONS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Hermes/Info.plist;
