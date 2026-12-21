@@ -1,12 +1,14 @@
 import SwiftUI
 import UIKit
 
-/// Home: the avatar IS the screen. The selected bot's face fills the display
-/// edge to edge — no card, no chrome; the one-word status floats near the
-/// bottom as bare text over a legibility scrim.
+/// Home: the avatar is the hero, sized to stay FULLY visible with margin — the
+/// early full-bleed fill cropped the top and bottom of the face on the small
+/// watch. It floats centered on a quiet near-black field; the one-word status
+/// floats near the bottom as bare text over a legibility scrim.
 ///
-/// Tap anywhere (the avatar included) toggles the mic; while recording the
-/// orange ring pulses around the screen edge. The name row is the only bot
+/// Tap anywhere (the avatar included) toggles the mic; while recording, orange
+/// rings EMANATE from behind the avatar and expand outward past it — the avatar
+/// itself reads as pulsing while listening. The name row is the only bot
 /// switcher: tap it to arm switch-mode, then swipe left/right or tap a
 /// chevron — the face crossfades to the next bot and the pick persists
 /// (WatchStore writes UserDefaults). The gesture lives on the name row only,
@@ -22,16 +24,19 @@ struct HomeView: View {
             Color.clear
                 .contentShape(Rectangle())
                 .onTapGesture { store.toggleRecording() }
-            avatarHero
+            // Quiet field behind the floating avatar.
+            LinearGradient(colors: [Color(red: 0.07, green: 0.10, blue: 0.08), .black],
+                           startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+            hero
                 .id(store.selectedBot?.name) // identity change = crossfade
                 .transition(.opacity)
-                .onTapGesture { store.toggleRecording() } // the face itself toggles too
             // Legibility scrim for the bottom overlay; never a card behind the
             // status word — just a fade into the watch bezel.
             LinearGradient(colors: [.clear, .black.opacity(0.55)],
                            startPoint: .center, endPoint: .bottom)
                 .allowsHitTesting(false)
-            liveRing
             VStack(spacing: 10) {
                 Spacer()
                 Text(store.statusWord)
@@ -50,42 +55,71 @@ struct HomeView: View {
         .onChange(of: store.recording) { _, on in pulse = on }
     }
 
-    // MARK: hero
+    // MARK: hero (avatar + emanating pulse rings, sharing one center)
 
-    /// The selected bot's face, full bleed; the Hermes mark on the house
+    /// The avatar circle centered and sized to the shorter screen axis minus a
+    /// fixed margin — never clipped, never under the bottom status row — with
+    /// the record rings radiating from behind it while recording.
+    @ViewBuilder
+    private var hero: some View {
+        GeometryReader { geo in
+            let side = min(geo.size.width, geo.size.height) * 0.74
+            ZStack {
+                pulseRings(side: side)
+                avatarCircle(side: side)
+            }
+            // Nudge up a touch so the rings clear the status/name row.
+            .frame(width: geo.size.width, height: geo.size.height)
+            .offset(y: -8)
+            .contentShape(Rectangle())
+            .onTapGesture { store.toggleRecording() } // the face itself toggles too
+        }
+    }
+
+    /// The selected bot's face, whole and round; the Hermes mark on the house
     /// gradient before any roster arrives.
     @ViewBuilder
-    private var avatarHero: some View {
+    private func avatarCircle(side: CGFloat) -> some View {
         if let data = store.selectedBot?.avatar, let img = UIImage(data: data) {
-            GeometryReader { geo in
-                Image(uiImage: img)
-                    .resizable().scaledToFill()
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .clipped()
-                    .onTapGesture { store.toggleRecording() }
-            }
+            Image(uiImage: img)
+                .resizable().interpolation(.medium).scaledToFill()
+                .frame(width: side, height: side)
+                .clipShape(Circle())
         } else {
             ZStack {
                 LinearGradient(colors: [.green, .mint],
                                startPoint: .topLeading, endPoint: .bottomTrailing)
                 Text("H")
-                    .font(.system(size: 96, weight: .bold, design: .rounded))
+                    .font(.system(size: side * 0.55, weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
             }
-            .onTapGesture { store.toggleRecording() }
+            .frame(width: side, height: side)
+            .clipShape(Circle())
         }
     }
 
-    /// Recording pulse: the ring now traces the screen edge — the avatar is the
-    /// screen, so the ring frames the whole bot. Only visible while recording.
-    private var liveRing: some View {
+    /// Recording pulse: rings born just behind the avatar's edge, expanding
+    /// outward past it and fading — repeating for as long as the mic is live.
+    /// Two staggered radii so the emission reads as continuous, not blinking.
+    private func pulseRings(side: CGFloat) -> some View {
+        ZStack {
+            ring(side: side, period: 1.4, delay: 0)
+            ring(side: side, period: 1.9, delay: 0.5)
+        }
+        .opacity(store.recording ? 1 : 0)
+        .allowsHitTesting(false)
+    }
+
+    private func ring(side: CGFloat, period: Double, delay: Double) -> some View {
         Circle()
-            .stroke(.orange, lineWidth: 5)
-            .padding(4)
-            .scaleEffect(pulse ? 1.03 : 0.97)
-            .opacity(store.recording ? 0.85 : 0)
-            .animation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true), value: pulse)
-            .allowsHitTesting(false)
+            .stroke(.orange, lineWidth: 4)
+            .frame(width: side, height: side)
+            .scaleEffect(pulse ? 1.55 : 0.92)
+            .opacity(pulse ? 0 : 0.65)
+            // Non-reversing repeat: each cycle is born at the avatar's edge,
+            // swells past it, fades, and the next ring follows.
+            .animation(.easeOut(duration: period).repeatForever(autoreverses: false).delay(delay),
+                       value: pulse)
     }
 
     // MARK: name row = the bot switcher
