@@ -48,6 +48,16 @@ final class WatchStore: NSObject, ObservableObject {
         return bots.first
     }
 
+    /// Last good face per bot, so a snapshot that lost its avatars (dead
+    /// gateway, over-budget strip) never turns the pet back into a blob.
+    static func avatarCacheKey(_ name: String) -> String { "watch.avatar." + name }
+
+    /// The face to draw for a bot: the roster's face, else the last face that
+    /// arrived for it. A roster face always wins and refreshes the cache.
+    func avatarData(for bot: WatchBot) -> Data? {
+        bot.avatar ?? UserDefaults.standard.data(forKey: Self.avatarCacheKey(bot.name))
+    }
+
     /// Bot picker: the name row pages the roster (`+1` next, `-1` previous,
     /// wrapping). No list, no keyboard; the pick persists via the UserDefaults
     /// didSet on `selectedBotName`.
@@ -223,6 +233,11 @@ final class WatchStore: NSObject, ObservableObject {
         glance = snapshot
         // Bot-picker roster rides the snapshot; keep the pick while it's offered.
         bots = snapshot.bots
+        for b in snapshot.bots {
+            if let data = b.avatar {
+                UserDefaults.standard.set(data, forKey: Self.avatarCacheKey(b.name))
+            }
+        }
         if let sel = selectedBotName, !snapshot.bots.contains(where: { $0.name == sel }) {
             selectedBotName = snapshot.bots.first?.name
         }

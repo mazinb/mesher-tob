@@ -180,6 +180,7 @@ final class Machine: Identifiable {
         tokens = nil
         onSignOut?(self)
         rooms = []; avatars = [:]; avatarRequests.removeAll()
+        try? FileManager.default.removeItem(at: Self.avatarCacheDir)
         fileCache.removeAllObjects()
         deleteCache()
         attention = []; attentionError = nil
@@ -321,10 +322,50 @@ final class Machine: Identifiable {
             if a.isDefault != b.isDefault { return a.isDefault }
             return (a.lastActive ?? .distantPast) > (b.lastActive ?? .distantPast)
         }
-        for b in bots where avatars[b.name] == nil { loadAvatar(b) }
+        for b in bots {
+            // Seed the face from disk first: the pet stays put across a
+            // relaunch and a dead gateway. loadAvatar still refreshes from
+            // the gateway when it can; a failed fetch leaves the cached
+            // face alone, and a forced refresh rewrites both.
+            if avatars[b.name] == nil,
+               let data = Self.cachedAvatarPNG(for: b.name),
+               let img = UIImage(data: data) {
+                avatars[b.name] = img
+            }
+            loadAvatar(b)
+        }
     }
 
     func bot(named name: String) -> Bot? { bots.first { $0.name == name } }
+
+    /// Where a resolved face (uploaded portrait or pet thumb) is kept on disk,
+    /// so the face survives a relaunch and a dead gateway: the roster the watch
+    /// gets, and the phone's own BotAvatar, read from here before any network
+    /// round-trip. Same image the app already shows — only durable.
+    static var avatarCacheDir: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("bot-avatars", isDirectory: true)
+    }
+
+    static func avatarFileName(_ name: String) -> String {
+        // Bot names come from the server; keep them out of the path.
+        let safe = name.map { ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") ? $0 : "-" }
+        return String(safe) + ".png"
+    }
+
+    static func cachedAvatarPNG(for name: String) -> Data? {
+        try? Data(contentsOf: avatarCacheDir.appendingPathComponent(avatarFileName(name)))
+    }
+
+    private func cacheAvatar(_ img: UIImage, for name: String) {
+        guard let data = img.pngData() else { return }
+        try? FileManager.default.createDirectory(at: Self.avatarCacheDir, withIntermediateDirectories: true)
+        try? data.write(to: Self.avatarCacheDir.appendingPathComponent(Self.avatarFileName(name)), options: .atomic)
+    }
+
+    private func dropCachedAvatar(for name: String) {
+        try? FileManager.default.removeItem(at: Self.avatarCacheDir.appendingPathComponent(Self.avatarFileName(name)))
+    }
 
     /// Uploaded / generated portrait first, then the bot's pet, else the blob face.
     func loadAvatar(_ bot: Bot, force: Bool = false) {
@@ -337,6 +378,7 @@ final class Machine: Identifiable {
                res["found"]?.bool == true, let img = Self.image(fromDataURL: res["data"]?.string) {
                 guard epoch == sessionEpoch, isSignedIn else { return }
                 avatars[bot.name] = img
+                cacheAvatar(img, for: bot.name)
                 return
             }
             if let info = try? await gateway.request("pet.info", ["profile": bot.name]),
@@ -345,10 +387,11 @@ final class Machine: Identifiable {
                let img = Self.image(fromDataURL: thumb["dataUri"]?.string) {
                 guard epoch == sessionEpoch, isSignedIn else { return }
                 avatars[bot.name] = img
+                cacheAvatar(img, for: bot.name)
                 return
             }
             guard epoch == sessionEpoch, isSignedIn else { return }
-            if force { avatars[bot.name] = nil }
+            if force { avatars[bot.name] = nil; dropCachedAvatar(for: bot.name) }
         }
     }
 

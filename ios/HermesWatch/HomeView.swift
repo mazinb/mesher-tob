@@ -80,7 +80,7 @@ struct HomeView: View {
     /// gradient before any roster arrives.
     @ViewBuilder
     private func avatarCircle(side: CGFloat) -> some View {
-        if let data = store.selectedBot?.avatar, let img = UIImage(data: data) {
+        if let bot = store.selectedBot, let data = store.avatarData(for: bot), let img = UIImage(data: data) {
             Image(uiImage: img)
                 .resizable().interpolation(.medium).scaledToFill()
                 .frame(width: side, height: side)
