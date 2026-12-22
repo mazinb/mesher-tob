@@ -204,6 +204,20 @@ final class Machine: Identifiable {
         status = .connecting
         if t.isExpiringSoon { t = await renewed(t, epoch: epoch) ?? t }
         guard epoch == sessionEpoch else { return }
+        // Dead-token preflight: the dashboard refuses a dead session token at
+        // the /api/ws upgrade with HTTP 401, but URLSessionWebSocketTask
+        // surfaces that as a generic transport error — so the socket failure
+        // never reads as auth, and scheduleReconnect() retries a dead token
+        // forever (the ~60s loop seen Dec 19-22). A cheap authenticated GET
+        // tells us up front: 401 means the sign-in is gone — say so once and
+        // stop retrying. Any other outcome (200, 404, network error) proceeds
+        // to the socket exactly as before.
+        if let (_, code) = try? await http(URLRequest(url: url.appendingPathComponent("api/auth/me"))),
+           code == 401 {
+            status = .failed("Sign-in expired. Sign in to \(label) again.")
+            return
+        }
+        guard epoch == sessionEpoch else { return }
         do {
             do {
                 try await gateway.connect(baseURL: url, accessToken: t.accessToken)

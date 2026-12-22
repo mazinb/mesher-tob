@@ -215,8 +215,12 @@ final class GatewayClient {
                 guard connectionGeneration == generation else { return }
                 let closeReason = ws.closeReason.flatMap { String(data: $0, encoding: .utf8) } ?? ""
                 let code = ws.closeCode.rawValue
+                // A dead session token is refused at the WS upgrade with HTTP
+                // 401 — URLSession reports that as a transport failure, not a
+                // close code, so read the upgrade response: 401/403 is auth.
+                let httpStatus = (ws.response as? HTTPURLResponse)?.statusCode ?? 0
                 let message: String
-                if code == 1008 || code == 4401 || code == 4403 || closeReason.lowercased().contains("auth") {
+                if code == 1008 || code == 4401 || code == 4403 || httpStatus == 401 || httpStatus == 403 || closeReason.lowercased().contains("auth") {
                     message = "auth"
                 } else {
                     message = closeReason.isEmpty ? error.localizedDescription : closeReason

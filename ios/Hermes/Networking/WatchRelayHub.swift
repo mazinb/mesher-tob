@@ -146,8 +146,15 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
         }
         // Exhausted: tell the watch in one human line — the transcript the watch
         // already recorded still lands, so nothing the user said is lost.
+        // A dead sign-in is not a lost connection: say so plainly, because the
+        // fix is re-signing in on the phone, not waiting and retrying.
         Self.log.error("relay giving up; queuing failure notice to watch")
-        deliver("Hermes lost the connection — ask again in a moment.", transcript: transcript)
+        let machine = AppStore.shared.machines.first
+        if let m = machine, case .failed(let msg) = m.status, msg.contains("Sign-in expired") {
+            deliver("Sign-in expired on the phone — sign in again in the Hermes app, then try the watch.", transcript: transcript)
+        } else {
+            deliver("Hermes lost the connection — ask again in a moment.", transcript: transcript)
+        }
     }
 
     /// The bot whose chat the watch talks to: the watch's pick when the roster has

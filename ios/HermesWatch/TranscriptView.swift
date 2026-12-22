@@ -52,9 +52,6 @@ struct TranscriptView: View {
 
     private var emptyState: some View {
         VStack(spacing: 8) {
-            Image(systemName: "hare.fill")
-                .font(.system(size: 36))
-                .foregroundStyle(.green)
             Text("No conversations yet")
                 .font(.headline)
             Text("Tap the avatar on the home screen, talk, and the answer lands here.")

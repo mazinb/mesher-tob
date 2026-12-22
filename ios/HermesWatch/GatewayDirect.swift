@@ -27,6 +27,17 @@ final class GatewayDirect: ObservableObject {
     static let tokenKey = "watch.directToken"
     /// Consecutive failures before direct stands down for this session.
     static let failureLimit = 3
+    /// The public gateway host. The phone pairs to the box on Wi-Fi and pushes
+    /// that LAN address across the relay - useless to the watch on cellular, and
+    /// the box whisper port is unreachable through it anyway. Whenever the
+    /// pushed host is private, the direct leg uses the public host instead.
+    static let publicHost = "https://hermes.getzoro.com"
+    /// Public whisper route: the box whisper server (:8150) has no tunnel
+    /// route, so forcing port 8150 onto the public host fails. The tunnel
+    /// exposes it as whisper.getzoro.com, fronted by an authenticating proxy
+    /// that checks the gateway session token - same token as the socket.
+    static let whisperHost = "https://whisper.getzoro.com"
+
     /// Seconds the socket gets to reach `ready` before the turn falls back.
     /// A connect still cooking when the budget expires keeps running in the
     /// background and may warm the socket for the NEXT turn.
@@ -70,6 +81,26 @@ final class GatewayDirect: ObservableObject {
     private var host: String? { UserDefaults.standard.string(forKey: Self.hostKey) }
     private var token: String? { UserDefaults.standard.string(forKey: Self.tokenKey) }
 
+    /// The host the direct leg actually dials: the public gateway whenever the
+    /// phone-pushed host is private (LAN / .local / loopback), the pushed host
+    /// otherwise.
+    private var effectiveHost: String? {
+        guard let host else { return nil }
+        guard let h = URL(string: host)?.host else { return host }
+        if h == "localhost" || h.hasSuffix(".local") || Self.isPrivateIP(h) { return Self.publicHost }
+        return host
+    }
+
+    private static func isPrivateIP(_ h: String) -> Bool {
+        let parts = h.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 4 else { return false }
+        if parts[0] == 10 { return true }
+        if parts[0] == 172 && (16...31).contains(parts[1]) { return true }
+        if parts[0] == 192 && parts[1] == 168 { return true }
+        if parts[0] == 127 { return true }
+        return false
+    }
+
     init() {
         client.onEvent = { [weak self] event in
             Task { @MainActor in self?.absorb(event: event) }
@@ -100,13 +131,13 @@ final class GatewayDirect: ObservableObject {
     func submit(clip: URL, bot: String?,
                 onTranscript: @escaping (String) -> Void,
                 onReply: @escaping (String, String?) -> Void) async -> Outcome {
-        guard let host, let token, let url = URL(string: host) else { return .failedBeforeSubmit }
+        guard let host = effectiveHost, let token, let url = URL(string: host) else { return .failedBeforeSubmit }
         var submitted = false
         do {
             try await awaitReady(url: url, token: token)
             Self.log.info("hop watch→box: direct socket ready")
 
-            let heard = try await Self.transcribe(clip, baseURL: url)
+            let heard = try await Self.transcribe(clip, token: token)
             guard !heard.isEmpty else {
                 finishTurn(success: true)
                 onReply("Couldn't hear anything in that clip.", nil)
@@ -217,17 +248,18 @@ final class GatewayDirect: ObservableObject {
 
     // MARK: box whisper (same contract the phone relay exercises)
 
-    /// POST multipart to the box's whisper server; returns the `text` field.
-    /// Kept in step with `WatchRelayHub.transcribe` (phone side) — same endpoint,
-    /// same shape; the watch target doesn't compile that class.
-    static func transcribe(_ clip: URL, baseURL: URL) async throws -> String {
-        var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)!
-        comps.port = 8150
-        guard let endpoint = comps.url else {
-            throw GatewayClient.RPCError(code: -1, message: "Bad machine address")
+    /// POST multipart to the box's whisper server via the public route; returns
+    /// the `text` field. Same multipart shape as `WatchRelayHub.transcribe`
+    /// (phone side, which posts to the box's LAN :8150 directly); the direct
+    /// leg cannot do that from the public host, so it posts here with the
+    /// gateway access token instead.
+    static func transcribe(_ clip: URL, token: String) async throws -> String {
+        guard let endpoint = URL(string: whisperHost + "/v1/audio/transcriptions") else {
+            throw GatewayClient.RPCError(code: -1, message: "Bad whisper address")
         }
-        var req = URLRequest(url: endpoint.appendingPathComponent("v1/audio/transcriptions"))
+        var req = URLRequest(url: endpoint)
         req.httpMethod = "POST"
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         req.timeoutInterval = 120
         let boundary = "hermes.watch.\(UUID().uuidString)"
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
