@@ -28,6 +28,10 @@ enum WatchRelayKind: String, Codable {
     /// access token, `host` the gateway base URL. Re-sent on activation/reachability
     /// so a rotated token refreshes the watch with no UI there.
     case gatewayAuth
+    /// watch → phone: ask the phone to (re)push the direct-leg gateway credentials
+    /// (the watch has none, or its token proved stale). The phone answers with a
+    /// `.gatewayAuth` envelope carrying the current token.
+    case requestGatewayAuth
 }
 
 /// Envelope for `sendMessage` / `sendMessageData` / application-context payloads.

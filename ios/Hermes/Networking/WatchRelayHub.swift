@@ -403,6 +403,10 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
             Task { await toggleTask(msg.text ?? "", bot: msg.target) }
         case .pushToken:
             if let token = msg.text, !token.isEmpty { PushService.shared.relayWatchToken(token) }
+        case .requestGatewayAuth:
+            // The watch has no (or a stale) direct-leg token: push the current
+            // gateway credentials so its next turn can go direct.
+            pushGatewayCredentials()
         case .voiceClip, .agentReply, .glance, .transcript, .gatewayAuth:
             break // voice rides as a file; the others are phone→watch (gatewayAuth is consumed watch-side)
         }

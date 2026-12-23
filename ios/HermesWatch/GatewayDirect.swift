@@ -241,6 +241,16 @@ final class GatewayDirect: ObservableObject {
 
     private func note(_ error: Error, submitted: Bool) {
         finishTurn(success: false)
+        // A stale token poisons every later turn: drop it so the next turn
+        // re-requests fresh credentials from the phone (relayClip asks when it
+        // has none) instead of retrying the same dead token until the
+        // session-scoped stand-down latches.
+        let msg = String(describing: error).lowercased()
+        if (error as? GatewayClient.RPCError)?.isAuth == true || msg.contains("401") || msg.contains("unauthor") {
+            UserDefaults.standard.removeObject(forKey: Self.hostKey)
+            UserDefaults.standard.removeObject(forKey: Self.tokenKey)
+            Self.log.warning("direct leg: auth failed; dropped stored credentials so the next turn re-requests them")
+        }
         consecutiveFailures += 1
         Self.log.error("direct leg attempt failed (\(self.consecutiveFailures)/\(Self.failureLimit), \(submitted ? "after submit" : "before submit")): \(String(describing: error), privacy: .public)")
         if consecutiveFailures >= Self.failureLimit, !disabledThisSession {

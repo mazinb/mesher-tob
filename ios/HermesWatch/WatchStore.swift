@@ -206,6 +206,13 @@ final class WatchStore: NSObject, ObservableObject {
     /// already exists on the gateway and a duplicate would double-post).
     private func relayClip(_ url: URL) {
         guard direct.canTry else {
+            // No direct credentials (or direct stood down): ask the phone to
+            // (re)push the gateway token for the NEXT turn, and relay this clip
+            // via the phone now. The request rides the ordinary queued relay
+            // (sendMessage when live, transferUserInfo otherwise).
+            if !direct.hasCredentials {
+                link.send(.requestGatewayAuth, text: "")
+            }
             link.sendClip(url)
             return
         }
