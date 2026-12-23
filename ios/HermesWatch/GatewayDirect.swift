@@ -273,7 +273,7 @@ final class GatewayDirect: ObservableObject {
         var req = URLRequest(url: endpoint)
         req.httpMethod = "POST"
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        req.timeoutInterval = 120
+        req.timeoutInterval = 30
         let boundary = "hermes.watch.\(UUID().uuidString)"
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
 
