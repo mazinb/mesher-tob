@@ -37,7 +37,7 @@ struct HomeView: View {
             LinearGradient(colors: [.clear, .black.opacity(0.55)],
                            startPoint: .center, endPoint: .bottom)
                 .allowsHitTesting(false)
-            VStack(spacing: 10) {
+            VStack(spacing: 16) {
                 Spacer()
                 Text(store.statusWord)
                     .font(.system(.footnote, design: .rounded).weight(.semibold))
@@ -63,14 +63,15 @@ struct HomeView: View {
     @ViewBuilder
     private var hero: some View {
         GeometryReader { geo in
-            let side = min(geo.size.width, geo.size.height) * 0.74
+            let side = min(geo.size.width, geo.size.height) * 0.82
             ZStack {
                 pulseRings(side: side)
                 avatarCircle(side: side)
             }
-            // Nudge up a touch so the rings clear the status/name row.
+            // Nudge up so the (now larger) avatar sits centred in the
+            // space above the status/name row, clear of the bottom overlay.
             .frame(width: geo.size.width, height: geo.size.height)
-            .offset(y: -8)
+            .offset(y: -18)
             .contentShape(Rectangle())
             .onTapGesture { store.toggleRecording() } // the face itself toggles too
         }

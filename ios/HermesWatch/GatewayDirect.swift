@@ -39,9 +39,13 @@ final class GatewayDirect: ObservableObject {
     static let whisperHost = "https://whisper.getzoro.com"
 
     /// Seconds the socket gets to reach `ready` before the turn falls back.
-    /// A connect still cooking when the budget expires keeps running in the
-    /// background and may warm the socket for the NEXT turn.
-    static let connectBudget: Double = 6
+    /// The watch's first WebSocket handshake is slow (cold, over the phone's
+    /// link) and 6s never covered it — every turn gave up before the socket
+    /// was ready. 15s still keeps the worst case to the relay fallback
+    /// inside the 60s watchdog (15 connect + 15 whisper + 10 session.create
+    /// = 40s). A connect still cooking when the budget expires keeps running
+    /// in the background and may warm the socket for the NEXT turn.
+    static let connectBudget: Double = 15
     /// How long to hold the socket for the agent's reply once the turn is
     /// submitted (the phone relay's watch side waits indefinitely; direct is
     /// bounded so a lost socket becomes a clean fallback/err, not a hang).
@@ -131,6 +135,13 @@ final class GatewayDirect: ObservableObject {
         if changed {
             Self.log.info("direct leg: credentials stored/refreshed")
         }
+        // Warm the socket in the background now, so a turn doesn't pay the
+        // cold handshake cost — the first connect from the watch's network
+        // is slow, and the turn's connect budget alone can't cover it.
+        // startConnect no-ops when already ready or already connecting.
+        if let host = effectiveHost, let url = URL(string: host) {
+            startConnect(url: url, token: token)
+        }
     }
 
     // MARK: one watch turn, direct
@@ -204,16 +215,23 @@ final class GatewayDirect: ObservableObject {
             try await Task.sleep(nanoseconds: 150_000_000)
         }
         if client.state == .ready { return }
-        throw GatewayClient.RPCError(code: -1, message: "direct socket not ready within \(Int(Self.connectBudget))s")
+        throw GatewayClient.RPCError(code: -1, message: "direct socket not ready within \(Int(Self.connectBudget))s (state: \(String(describing: client.state)))")
     }
 
     /// One connect attempt at a time; a budget-expired attempt keeps cooking in
     /// the background and clears itself when done (landing warm for next turn).
     private func startConnect(url: URL, token: String) {
-        guard connecting == nil else { return }
+        guard connecting == nil, client.state != .ready else { return }
         let client = self.client
         connecting = Task { [weak self] in
-            _ = try? await client.connect(baseURL: url, accessToken: token)
+            do {
+                try await client.connect(baseURL: url, accessToken: token)
+            } catch {
+                // Surface the real failure (auth? network? timeout?) instead of
+                // swallowing it — the next turn's diag shows why the socket
+                // never became ready, instead of only "not ready within Ns".
+                self?.diag("direct: connect failed: \(error.localizedDescription)")
+            }
             self?.connecting = nil
         }
     }
