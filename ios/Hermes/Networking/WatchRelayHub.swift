@@ -9,6 +9,8 @@ import os
 /// (whisper.getzoro.com, same endpoint the watch's direct leg uses — never
 /// on-device speech), sends the transcript through the machine's gateway as
 /// a fresh chat turn, and relays the finished reply back to the watch.
+/// Typed turns (slash commands from the watch Commands screen) arrive as
+/// `.textTurn` envelopes and take the same submit path with no transcription.
 ///
 /// Wire shapes live in WatchRelayMessages.swift (shared, both targets); this type
 /// only moves bytes and drives the existing gateway RPCs (`session.create` +
@@ -100,12 +102,22 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
         }
     }
 
+    /// A typed watch turn (slash command from the Commands screen): the text
+    /// IS the turn — no audio, no whisper. Same relayClip as a voice turn,
+    /// with the transcript preset so the whisper leg is skipped.
+    private func handleTextTurn(text: String, bot: String?) {
+        Self.log.info("hop watch→phone: text turn received (\(text.prefix(60), privacy: .public), bot \(bot ?? "default", privacy: .public))")
+        Task {
+            await relayClip(bot: bot, clip: nil, presetTranscript: text)
+        }
+    }
+
     /// The whole watch turn, made idempotent against drops: wait for a connected
     /// machine, whisper the clip, then open the chat. Every gateway/whisper failure
     /// retries — a mid-relay WebSocket drop ("network connection lost") must never
     /// kill the turn; the watch simply stays `thinking` until it lands.
-    private func relayClip(bot: String?, clip: URL) async {
-        var transcript: String?
+    private func relayClip(bot: String?, clip: URL?, presetTranscript: String? = nil) async {
+        var transcript: String? = presetTranscript
         for attempt in 0..<8 {
             guard let machine = AppStore.shared.machines.first(where: \.isConnected) else {
                 Self.log.warning("relay attempt \(attempt): no connected machine yet")
@@ -115,7 +127,7 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
             }
             var sid: String?
             do {
-                if transcript == nil {
+                if transcript == nil, let clip {
                     guard let token = machine.tokens?.accessToken, !token.isEmpty else {
                         throw GatewayClient.RPCError(code: -1, message: "No gateway token for whisper.")
                     }
@@ -134,6 +146,10 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
                     // Hop phone→watch: show the user what was understood now, the
                     // reply follows when the agent finishes.
                     deliverTranscript(heard)
+                } else if let presetTranscript, attempt == 0 {
+                    // Typed turn: show the command as the user turn now, the
+                    // reply follows when the agent finishes.
+                    deliverTranscript(presetTranscript)
                 }
                 guard let transcript, !transcript.isEmpty else {
                     deliver("Couldn't hear anything in that clip.", transcript: nil)
@@ -433,6 +449,10 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
             Task { await createTask(msg.text ?? "", bot: msg.target) }
         case .taskToggle:
             Task { await toggleTask(msg.text ?? "", bot: msg.target) }
+        case .textTurn:
+            if let text = msg.text, !text.isEmpty {
+                handleTextTurn(text: text, bot: msg.target)
+            }
         case .pushToken:
             if let token = msg.text, !token.isEmpty { PushService.shared.relayWatchToken(token) }
         case .requestGatewayAuth:

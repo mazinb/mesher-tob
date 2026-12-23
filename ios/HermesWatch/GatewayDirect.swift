@@ -168,33 +168,7 @@ final class GatewayDirect: ObservableObject {
             // Same early-preview the phone relay pushes: show what was heard now.
             onTranscript(heard)
 
-            // The watch's pick comes from the phone-relayed roster, so it is a
-            // real profile; the bare name is what `session.create` expects.
-            let profile = bot ?? "hermes"
-            var create: [String: Any] = ["profile": profile, "follow_profile_config": true]
-            if client.canonical {
-                create["request_id"] = UUID().uuidString.lowercased()
-                // "gui" is the session source the gateway's wire contract knows —
-                // "watch" is not in its set and answered 4001 invalid_params,
-                // killing every direct-turn before the reply half existed.
-                create["source"] = "gui"
-            }
-            // Fast-fail: the direct leg must fall back to the phone relay well
-            // inside the watch's 60s turn watchdog. Build 56's 120s RPC
-            // timeouts let a dead direct leg hold the turn until the user gave
-            // up, and the relay never got the clip in time.
-            guard let sid = try await client.request("session.create", create, timeout: 10)["session_id"]?.string else {
-                throw GatewayClient.RPCError(code: -1, message: "gateway didn't open a chat for the watch turn")
-            }
-            diag("direct: session.create ok")
-            var submitParams: [String: Any] = ["session_id": sid, "text": heard, "profile": profile]
-            if client.canonical { submitParams["submission_id"] = UUID().uuidString.lowercased() }
-            _ = try await client.request("prompt.submit", submitParams, timeout: 10)
-            submitted = true
-            diag("direct: prompt.submit ok")
-            Self.log.info("hop watch→box: turn submitted (session \(sid, privacy: .public), transcript \(heard.prefix(60), privacy: .public))")
-
-            let reply = try await awaitReply(sid: sid)
+            let reply = try await submitTextToGateway(heard, bot: bot, submitted: &submitted)
             finishTurn(success: true)
             client.disconnect(reason: "turn complete")
             onReply(reply.isEmpty ? "(empty reply)" : reply, heard)
@@ -205,6 +179,68 @@ final class GatewayDirect: ObservableObject {
             note(error, submitted: submitted)
             return submitted ? .lostAfterSubmit : .failedBeforeSubmit
         }
+    }
+
+    /// A typed turn (slash command from the Commands screen): the same
+    /// session.create + prompt.submit + reply-wait as a voice turn, with no
+    /// audio leg — the text goes to the gateway verbatim, so "/status" is
+    /// handled by the gateway's slash-command dispatch, not the brain.
+    func submitText(_ text: String, bot: String?,
+                    onTranscript: @escaping (String) -> Void,
+                    onReply: @escaping (String, String?) -> Void) async -> Outcome {
+        guard let host = effectiveHost, let token, let url = URL(string: host) else { return .failedBeforeSubmit }
+        var submitted = false
+        do {
+            diag("direct: text attempt start")
+            try await awaitReady(url: url, token: token)
+            Self.log.info("hop watch→box: direct socket ready")
+            diag("direct: socket ready")
+            onTranscript(text)
+            let reply = try await submitTextToGateway(text, bot: bot, submitted: &submitted)
+            finishTurn(success: true)
+            client.disconnect(reason: "turn complete")
+            onReply(reply.isEmpty ? "(empty reply)" : reply, text)
+            Self.log.info("hop box→watch: reply delivered over the direct socket")
+            return .replied
+        } catch {
+            diag("direct: text failed \(submitted ? "after" : "before") submit: \(error.localizedDescription)")
+            note(error, submitted: submitted)
+            return submitted ? .lostAfterSubmit : .failedBeforeSubmit
+        }
+    }
+
+    /// Shared tail of both turn kinds: open the chat, submit the text, wait
+    /// for the reply. Sets `submitted` once prompt.submit lands, so the
+    /// caller knows a later failure must NOT be re-sent via the phone relay.
+    /// Assumes the socket is already ready.
+    private func submitTextToGateway(_ text: String, bot: String?,
+                                     submitted: inout Bool) async throws -> String {
+        // The watch's pick comes from the phone-relayed roster, so it is a
+        // real profile; the bare name is what `session.create` expects.
+        let profile = bot ?? "hermes"
+        var create: [String: Any] = ["profile": profile, "follow_profile_config": true]
+        if client.canonical {
+            create["request_id"] = UUID().uuidString.lowercased()
+            // "gui" is the session source the gateway's wire contract knows —
+            // "watch" is not in its set and answered 4001 invalid_params,
+            // killing every direct-turn before the reply half existed.
+            create["source"] = "gui"
+        }
+        // Fast-fail: the direct leg must fall back to the phone relay well
+        // inside the watch's 60s turn watchdog. Build 56's 120s RPC
+        // timeouts let a dead direct leg hold the turn until the user gave
+        // up, and the relay never got the clip in time.
+        guard let sid = try await client.request("session.create", create, timeout: 10)["session_id"]?.string else {
+            throw GatewayClient.RPCError(code: -1, message: "gateway didn't open a chat for the watch turn")
+        }
+        diag("direct: session.create ok")
+        var submitParams: [String: Any] = ["session_id": sid, "text": text, "profile": profile]
+        if client.canonical { submitParams["submission_id"] = UUID().uuidString.lowercased() }
+        _ = try await client.request("prompt.submit", submitParams, timeout: 10)
+        submitted = true
+        diag("direct: prompt.submit ok")
+        Self.log.info("hop watch→box: turn submitted (session \(sid, privacy: .public), text \(text.prefix(60), privacy: .public))")
+        return try await awaitReply(sid: sid)
     }
 
     private func awaitReady(url: URL, token: String) async throws {

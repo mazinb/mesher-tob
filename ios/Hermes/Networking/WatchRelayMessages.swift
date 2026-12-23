@@ -10,6 +10,10 @@ import Foundation
 enum WatchRelayKind: String, Codable {
     /// watch → phone: user voice captured on the watch, awaiting transcription + agent reply.
     case voiceClip
+    /// watch → phone: a typed turn (slash command from the Commands screen),
+    /// submitted as-is — no audio, no transcription. The phone runs the same
+    /// session.create + prompt.submit pair as a transcribed voice turn.
+    case textTurn
     /// watch → phone: quick task capture from the watch UI.
     case taskCreate
     /// watch → phone: glance task toggle (text: "<taskID>"; glance ids are globally unique).

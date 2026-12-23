@@ -253,6 +253,57 @@ final class WatchStore: NSObject, ObservableObject {
         }
     }
 
+    // MARK: slash commands (Commands screen)
+
+    /// One tap on the Commands screen: the command text goes to the gateway
+    /// as a user turn, exactly like a transcribed voice turn — direct socket
+    /// when it can, the phone relay (`.textTurn`, no transcription) otherwise.
+    /// Guarded by `waitingForReply`: a second tap while a turn is in flight
+    /// is ignored, never double-submitted.
+    func sendCommand(_ command: String) {
+        guard !waitingForReply, !recording else { return }
+        let text = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        waitingForReply = true
+        armTurnWatchdog()
+        transcript = ""
+        reply = ""
+        userTurnShown = false
+        link.send(.diagnostic, text: "command start: \(text)")
+        if direct.canTry {
+            GatewayDirect.log.info("direct leg: carrying the command watch→box")
+            link.send(.diagnostic, text: "direct command attempt")
+            Task {
+                let outcome = await direct.submitText(
+                    text,
+                    bot: selectedBot?.name,
+                    onTranscript: { self.apply(transcript: $0) },
+                    onReply: { text, transcript in self.apply(reply: text, transcript: transcript) })
+                switch outcome {
+                case .replied:
+                    link.send(.diagnostic, text: "direct command replied")
+                case .failedBeforeSubmit:
+                    GatewayDirect.log.info("direct leg unavailable; falling back to the phone relay")
+                    link.send(.diagnostic, text: "direct command failed before submit; falling back to phone relay")
+                    link.send(.textTurn, text: text)
+                case .lostAfterSubmit:
+                    GatewayDirect.log.info("direct leg lost the command AFTER submit; surfacing err, no relay duplicate")
+                    link.send(.diagnostic, text: "direct command lost after submit; no relay duplicate")
+                    noteClipDropped()
+                }
+            }
+        } else {
+            // No direct credentials (or direct stood down): ask the phone to
+            // (re)push the gateway token for the NEXT turn, and relay this
+            // command via the phone now.
+            if !direct.hasCredentials {
+                link.send(.requestGatewayAuth, text: "")
+            }
+            link.send(.diagnostic, text: "direct unavailable; relaying command via phone")
+            link.send(.textTurn, text: text)
+        }
+    }
+
     // MARK: inbound relay
 
     func apply(glance snapshot: WatchGlanceSnapshot) {

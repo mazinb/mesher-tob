@@ -63,35 +63,39 @@ struct TranscriptView: View {
     }
 
     private func row(_ turn: WatchStore.Turn) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Group {
-                if turn.mine {
+        // No icons on the Hermes reply: bare text at full width, the byline
+        // naming the bot. The "You" row keeps its person mark so the two
+        // sides stay distinguishable at a glance.
+        Group {
+            if turn.mine {
+                HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "person.fill")
-                } else {
-                    // Agent byline = the Hermes mark, not a rabbit (gone for good).
-                    Image("HermesMark")
-                        .resizable()
-                        .scaledToFill()
-                }
-            }
-            .font(.caption2)
-            .frame(width: 20, height: 20)
-            .foregroundStyle(turn.mine ? AnyShapeStyle(.secondary) : AnyShapeStyle(.white))
-            .clipShape(Circle())
-            .background(.quaternary, in: Circle())
-            VStack(alignment: .leading, spacing: 2) {
-                HStack {
-                    Text(turn.mine ? "You" : (turn.botName ?? "Hermes"))
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(turn.mine ? Color.secondary : .green)
-                    Spacer()
-                    Text(turn.at, style: .time) // device timezone, per UI law
                         .font(.caption2)
+                        .frame(width: 20, height: 20)
                         .foregroundStyle(.secondary)
+                        .clipShape(Circle())
+                        .background(.quaternary, in: Circle())
+                    textColumn(turn)
                 }
-                Text(turn.text).font(.footnote)
+            } else {
+                textColumn(turn)
             }
         }
         .padding(.vertical, 2)
+    }
+
+    private func textColumn(_ turn: WatchStore.Turn) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(turn.mine ? "You" : (turn.botName ?? "Hermes"))
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(turn.mine ? Color.secondary : .green)
+                Spacer()
+                Text(turn.at, style: .time) // device timezone, per UI law
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            Text(turn.text).font(.footnote)
+        }
     }
 }
