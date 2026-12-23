@@ -240,6 +240,12 @@ final class WatchStore: NSObject, ObservableObject {
     // MARK: inbound relay
 
     func apply(glance snapshot: WatchGlanceSnapshot) {
+        // The glance carries the direct-leg bootstrap on the one channel proven
+        // to arrive; absorb it so the next turn can go direct even if the
+        // gatewayAuth userInfo never landed.
+        if let host = snapshot.gatewayHost, let token = snapshot.gatewayToken, !token.isEmpty {
+            direct.absorb(host: host, token: token)
+        }
         glance = snapshot
         // Bot-picker roster rides the snapshot; keep the pick while it's offered.
         bots = snapshot.bots

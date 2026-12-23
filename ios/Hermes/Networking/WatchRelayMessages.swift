@@ -67,13 +67,20 @@ struct WatchGlanceSnapshot: Codable, Equatable {
     var plans: [Plan]
     /// The roster the watch's bot picker cycles (watch-companion bot picker).
     var bots: [WatchBot]
+    /// Direct-leg bootstrap, carried on the glance because applicationContext is
+    /// the one phone->watch channel proven to arrive. The watch absorbs these
+    /// into its direct-leg credentials whenever a snapshot lands.
+    var gatewayHost: String? = nil
+    var gatewayToken: String? = nil
 
-    init(tasks: [Task] = [], plans: [Plan] = [], bots: [WatchBot] = []) {
+    init(tasks: [Task] = [], plans: [Plan] = [], bots: [WatchBot] = [], gatewayHost: String? = nil, gatewayToken: String? = nil) {
         self.version = Self.currentVersion
         self.generatedAt = Date()
         self.tasks = tasks
         self.plans = plans
         self.bots = bots
+        self.gatewayHost = gatewayHost
+        self.gatewayToken = gatewayToken
     }
 
     struct Task: Codable, Equatable, Identifiable {

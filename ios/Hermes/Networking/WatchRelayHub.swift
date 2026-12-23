@@ -511,7 +511,14 @@ extension WatchRelayHub {
             async let tasks = Self.glanceTasks(machine: machine, bot: bot)
             async let plans = Self.glancePlans(machine: machine, bot: bot)
             let roster = Self.watchBots(on: machine)
-            await self.publish(WatchGlanceSnapshot(tasks: await tasks, plans: await plans, bots: roster))
+            // Piggyback the direct-leg credentials on the glance: applicationContext
+            // is the one phone->watch channel proven to arrive, so the watch gets
+            // a fresh token even if the gatewayAuth userInfo never lands.
+            let snap = WatchGlanceSnapshot(
+                tasks: await tasks, plans: await plans, bots: roster,
+                gatewayHost: machine.url.absoluteString,
+                gatewayToken: machine.tokens?.accessToken)
+            await self.publish(snap)
         }
     }
 
