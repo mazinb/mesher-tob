@@ -86,12 +86,21 @@ struct HomeView: View {
                 .frame(width: side, height: side)
                 .clipShape(Circle())
         } else {
+            // The Hermes mark on black — same identity as the app icon. The old
+            // green->mint placeholder read as "some green thing" whenever the
+            // roster face hadn't arrived yet.
             ZStack {
-                LinearGradient(colors: [.green, .mint],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
-                Text("H")
-                    .font(.system(size: side * 0.55, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
+                Color.black
+                if let mark = UIImage(named: "HermesMark") {
+                    Image(uiImage: mark)
+                        .resizable().scaledToFill()
+                        .frame(width: side, height: side)
+                        .clipShape(Circle())
+                } else {
+                    Text("H")
+                        .font(.system(size: side * 0.55, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                }
             }
             .frame(width: side, height: side)
             .clipShape(Circle())

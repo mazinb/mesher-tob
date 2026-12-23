@@ -64,11 +64,21 @@ struct TranscriptView: View {
 
     private func row(_ turn: WatchStore.Turn) -> some View {
         HStack(alignment: .top, spacing: 8) {
-            Image(systemName: turn.mine ? "person.fill" : "hare.fill")
-                .font(.caption2)
-                .foregroundStyle(turn.mine ? AnyShapeStyle(.secondary) : AnyShapeStyle(.green))
-                .padding(5)
-                .background(.quaternary, in: Circle())
+            Group {
+                if turn.mine {
+                    Image(systemName: "person.fill")
+                } else {
+                    // Agent byline = the Hermes mark, not a rabbit (gone for good).
+                    Image("HermesMark")
+                        .resizable()
+                        .scaledToFill()
+                }
+            }
+            .font(.caption2)
+            .frame(width: 20, height: 20)
+            .foregroundStyle(turn.mine ? AnyShapeStyle(.secondary) : AnyShapeStyle(.white))
+            .clipShape(Circle())
+            .background(.quaternary, in: Circle())
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
                     Text(turn.mine ? "You" : (turn.botName ?? "Hermes"))
