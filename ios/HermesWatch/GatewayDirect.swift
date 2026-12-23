@@ -152,7 +152,10 @@ final class GatewayDirect: ObservableObject {
             var create: [String: Any] = ["profile": profile, "follow_profile_config": true]
             if client.canonical {
                 create["request_id"] = UUID().uuidString.lowercased()
-                create["source"] = "watch"
+                // "gui" is the session source the gateway's wire contract knows —
+                // "watch" is not in its set and answered 4001 invalid_params,
+                // killing every direct-turn before the reply half existed.
+                create["source"] = "gui"
             }
             guard let sid = try await client.request("session.create", create)["session_id"]?.string else {
                 throw GatewayClient.RPCError(code: -1, message: "gateway didn't open a chat for the watch turn")
