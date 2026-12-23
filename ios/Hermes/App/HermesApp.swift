@@ -10,6 +10,12 @@ struct HermesApp: App {
         UNUserNotificationCenter.current().delegate = PushRouter.shared
         // BGTaskScheduler handlers must exist before app finish launching.
         CuratorBackgroundJob.register()
+        // Watch relay: activate the WCSession as early as the process starts,
+        // not only when the SwiftUI view hierarchy builds AppStore. A watch
+        // clip can wake this app in the background to deliver a file; if the
+        // delegate isn't set by then, the transfer never lands and the watch
+        // hangs on "thinking". Idempotent - AppStore.init also activates.
+        WatchRelayHub.shared.activate()
     }
 
     /// Applies the appearance to every window, so open sheets (Settings) switch live too;

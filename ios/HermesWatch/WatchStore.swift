@@ -95,6 +95,8 @@ final class WatchStore: NSObject, ObservableObject {
     private var clipURL: URL?
     private var clipStarted: Date?
     private var ticker: Task<Void, Never>?
+    /// Bounded wait for a turn's outcome (see armTurnWatchdog).
+    private var turnWatchdog: Task<Void, Never>?
 
     func toggleRecording() {
         if recording { stopRecording() } else { startRecording() }
@@ -188,6 +190,7 @@ final class WatchStore: NSObject, ObservableObject {
             // A usable clip turns into a gateway reply: direct socket when it
             // can, the phone relay silently otherwise (relayClip below).
             waitingForReply = true
+            armTurnWatchdog()
             relayClip(url)
         } else {
             // Under ~1 s there is nothing worth whispering on — say so instead of
@@ -264,6 +267,7 @@ final class WatchStore: NSObject, ObservableObject {
     /// before the reply lands, not only after.
     func apply(transcript t: String?) {
         guard let t, !t.isEmpty, !userTurnShown else { return }
+        disarmTurnWatchdog()
         transcript = t
         userTurnShown = true
         history.insert(Turn(mine: true, text: t, at: Date()), at: 0)
@@ -277,6 +281,7 @@ final class WatchStore: NSObject, ObservableObject {
     private var userTurnShown = false
 
     func apply(reply text: String, transcript t: String?) {
+        disarmTurnWatchdog()
         if let t, !t.isEmpty {
             transcript = t
             if !userTurnShown {
@@ -312,10 +317,32 @@ final class WatchStore: NSObject, ObservableObject {
         publishWidget()
     }
 
-    /// Every re-send budget spent: say so instead of leaving a silent `thinking`.
+    /// Bounded wait for a turn's outcome: a clip that produces no transcript
+    /// or reply within the budget surfaces a plain error instead of leaving
+    /// the watch on "thinking" forever. Cancelled by any transcript/reply.
+    private func armTurnWatchdog() {
+        turnWatchdog?.cancel()
+        turnWatchdog = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 60_000_000_000)
+            guard let self, !Task.isCancelled else { return }
+            await MainActor.run {
+                guard self.waitingForReply, self.transcript.isEmpty, self.reply.isEmpty else { return }
+                self.noteClipDropped()
+            }
+        }
+    }
+
+    private func disarmTurnWatchdog() {
+        turnWatchdog?.cancel()
+        turnWatchdog = nil
+    }
+
+    /// Every re-send budget spent, or the turn watchdog firing: say so instead
+    /// of leaving a silent `thinking`.
     func noteClipDropped() {
-        if !recording, !waitingForReply {
-            micIssue = "Couldn't reach the phone — try again."
+        disarmTurnWatchdog()
+        if !recording {
+            micIssue = "Couldn't reach Hermes — try again."
         }
         waitingForReply = false
         publishWidget()

@@ -373,12 +373,17 @@ final class Machine: Identifiable {
         guard force || !avatarRequests.contains(bot.name) else { return }
         avatarRequests.insert(bot.name)
         Task {
+            // Release the in-flight guard when this attempt finishes so a
+            // later trigger (re-sign-in, reconnect) can retry a failed fetch
+            // instead of the face staying a blob forever.
+            defer { avatarRequests.remove(bot.name) }
             if bot.hasAvatar,
                let res = try? await gateway.request("profiles.get_asset", ["name": bot.name, "asset": "avatar"]),
                res["found"]?.bool == true, let img = Self.image(fromDataURL: res["data"]?.string) {
                 guard epoch == sessionEpoch, isSignedIn else { return }
                 avatars[bot.name] = img
                 cacheAvatar(img, for: bot.name)
+                WatchRelayHub.shared.refreshGlance()
                 return
             }
             if let info = try? await gateway.request("pet.info", ["profile": bot.name]),
@@ -388,6 +393,7 @@ final class Machine: Identifiable {
                 guard epoch == sessionEpoch, isSignedIn else { return }
                 avatars[bot.name] = img
                 cacheAvatar(img, for: bot.name)
+                WatchRelayHub.shared.refreshGlance()
                 return
             }
             guard epoch == sessionEpoch, isSignedIn else { return }
