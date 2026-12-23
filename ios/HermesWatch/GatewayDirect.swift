@@ -159,7 +159,8 @@ final class GatewayDirect: ObservableObject {
 
             let heard = try await Self.transcribe(clip, token: token)
             diag("direct: transcribed \(heard.count) chars")
-            guard !heard.isEmpty else {
+            // Silence/noise transcribes as bare punctuation (".", "…") — not a turn.
+            guard Self.hasWords(heard) else {
                 finishTurn(success: true)
                 onReply("Couldn't hear anything in that clip.", nil)
                 return .replied
@@ -292,6 +293,14 @@ final class GatewayDirect: ObservableObject {
             disabledThisSession = true
             Self.log.warning("direct leg disabled for this session; turns ride the phone relay until it succeeds again")
         }
+    }
+
+    /// True when the text carries real speech: after trimming, at least one
+    /// letter or digit. Whisper turns silence/noise into "" or bare
+    /// punctuation (".", "…", "..."), which must never become a turn.
+    static func hasWords(_ s: String) -> Bool {
+        s.trimmingCharacters(in: .whitespacesAndNewlines)
+            .unicodeScalars.contains { CharacterSet.alphanumerics.contains($0) }
     }
 
     // MARK: box whisper (same contract the phone relay exercises)

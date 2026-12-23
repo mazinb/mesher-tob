@@ -122,6 +122,14 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
                     Self.log.info("hop phone→gateway: uploading clip for transcription (public whisper)")
                     let heard = try await Self.transcribe(clip, token: token)
                     Self.log.info("hop phone→gateway: transcribed via public whisper (\(heard.count, privacy: .public) chars)")
+                    // Silence/noise transcribes as bare punctuation (".", "…") —
+                    // reject it here, before the transcript preview reaches the
+                    // watch or the turn reaches the gateway.
+                    guard Self.hasWords(heard) else {
+                        Self.log.info("hop phone→gateway: rejecting empty transcript (silence/noise), no turn submitted")
+                        deliver("Couldn't hear anything in that clip.", transcript: nil)
+                        return
+                    }
                     transcript = heard
                     // Hop phone→watch: show the user what was understood now, the
                     // reply follows when the agent finishes.
@@ -290,6 +298,14 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
         }
         s = s.replacingOccurrences(of: "- ", with: "")
         return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// True when the text carries real speech: after trimming, at least one
+    /// letter or digit. Whisper turns silence/noise into "" or bare
+    /// punctuation (".", "…", "..."), which must never become a turn.
+    static func hasWords(_ s: String) -> Bool {
+        s.trimmingCharacters(in: .whitespacesAndNewlines)
+            .unicodeScalars.contains { CharacterSet.alphanumerics.contains($0) }
     }
 
     // MARK: whisper via the public route (whisper.getzoro.com)
