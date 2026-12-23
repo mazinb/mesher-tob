@@ -407,6 +407,10 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
             // The watch has no (or a stale) direct-leg token: push the current
             // gateway credentials so its next turn can go direct.
             pushGatewayCredentials()
+        case .diagnostic:
+            // Watch-side breadcrumb: the watch mirrors its send progress here
+            // because its own log is unreadable from the Mac. Log it and drop it.
+            Self.log.info("hop watch→phone: diag: \(msg.text ?? "", privacy: .public)")
         case .voiceClip, .agentReply, .glance, .transcript, .gatewayAuth:
             break // voice rides as a file; the others are phone→watch (gatewayAuth is consumed watch-side)
         }

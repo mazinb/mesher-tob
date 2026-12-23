@@ -87,6 +87,12 @@ final class WatchStore: NSObject, ObservableObject {
         super.init()
         link.store = self
         link.activate()
+        // Mirror the direct leg's progress to the phone log (the watch log is
+        // unreadable from the Mac): every direct step sends a `.diagnostic`
+        // envelope the phone logs on receipt.
+        direct.onDiagnostic = { [weak self] text in
+            self?.link.send(.diagnostic, text: text)
+        }
     }
 
     // MARK: push-to-talk (single recorder flow; every surface calls toggleRecording)
@@ -191,6 +197,11 @@ final class WatchStore: NSObject, ObservableObject {
             // can, the phone relay silently otherwise (relayClip below).
             waitingForReply = true
             armTurnWatchdog()
+            // The one line that proves the send started: clip length, file
+            // size (proves the file exists and is non-empty), and whether the
+            // direct leg will be attempted. Mirrored to the phone log.
+            let bytes = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int ?? -1
+            link.send(.diagnostic, text: "turn start: clip \(String(format: "%.1f", elapsed))s, \(bytes) bytes, direct canTry=\(direct.canTry)")
             relayClip(url)
         } else {
             // Under ~1 s there is nothing worth whispering on — say so instead of
@@ -213,10 +224,12 @@ final class WatchStore: NSObject, ObservableObject {
             if !direct.hasCredentials {
                 link.send(.requestGatewayAuth, text: "")
             }
+            link.send(.diagnostic, text: "direct unavailable; relaying clip via phone")
             link.sendClip(url)
             return
         }
         GatewayDirect.log.info("direct leg: carrying the turn watch→box")
+        link.send(.diagnostic, text: "direct attempt")
         Task {
             let outcome = await direct.submit(
                 clip: url,
@@ -225,12 +238,15 @@ final class WatchStore: NSObject, ObservableObject {
                 onReply: { text, transcript in self.apply(reply: text, transcript: transcript) })
             switch outcome {
             case .replied:
+                link.send(.diagnostic, text: "direct replied")
                 try? FileManager.default.removeItem(at: url)
             case .failedBeforeSubmit:
                 GatewayDirect.log.info("direct leg unavailable; falling back to the phone relay")
+                link.send(.diagnostic, text: "direct failed before submit; falling back to phone relay")
                 link.sendClip(url)
             case .lostAfterSubmit:
                 GatewayDirect.log.info("direct leg lost the turn AFTER submit; surfacing err, no relay duplicate")
+                link.send(.diagnostic, text: "direct lost after submit; no relay duplicate")
                 noteClipDropped()
                 try? FileManager.default.removeItem(at: url)
             }
@@ -420,6 +436,10 @@ final class WatchLink: NSObject, WCSessionDelegate {
         let botName = store?.selectedBot?.name ?? "default"
         Self.log.info("hop watch→phone: clip queued for transfer (\(queued ? "session activated" : "session NOT activated yet", privacy: .public), bot \(botName, privacy: .public))")
         session?.transferFile(url, metadata: meta)
+        // Mirror to the phone log: if this line arrives but no file delegate
+        // fires, the transfer itself is the break; if it never arrives, the
+        // send was never attempted.
+        send(.diagnostic, text: "clip queued for transfer (session \(queued ? "activated" : "NOT activated"))")
     }
 
     /// Watch→phone envelope (task create/toggle). sendMessage when the phone is in
@@ -507,11 +527,15 @@ final class WatchLink: NSObject, WCSessionDelegate {
             // The clip never made it: re-queue (bounded) instead of losing the turn.
             let tries = (clipRetries[url] ?? 0) + 1
             Self.log.error("hop watch→phone: transfer failed, retry \(tries, privacy: .public) (\(error.localizedDescription, privacy: .public))")
+            Task { @MainActor in self.send(.diagnostic, text: "transfer failed (\(error.localizedDescription)), retry \(tries)") }
             guard tries <= 3 else {
                 Self.log.error("hop watch→phone: retries exhausted, dropping clip")
                 try? FileManager.default.removeItem(at: url)
                 clipRetries[url] = nil
-                Task { @MainActor in store?.noteClipDropped() }
+                Task { @MainActor in
+                    self.send(.diagnostic, text: "transfer retries exhausted; clip dropped")
+                    store?.noteClipDropped()
+                }
                 return
             }
             clipRetries[url] = tries
@@ -519,6 +543,7 @@ final class WatchLink: NSObject, WCSessionDelegate {
             return
         }
         Self.log.info("hop watch→phone: transfer finished, local copy dropped")
+        Task { @MainActor in self.send(.diagnostic, text: "transfer finished") }
         clipRetries[url] = nil
         clipMeta[url] = nil
         try? FileManager.default.removeItem(at: url) // clip relayed; drop local copy

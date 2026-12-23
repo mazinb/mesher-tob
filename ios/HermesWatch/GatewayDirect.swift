@@ -49,6 +49,13 @@ final class GatewayDirect: ObservableObject {
 
     static let log = Logger(subsystem: "com.getzoro.localagent", category: "watch.direct")
 
+    /// Mirror of the watch-side hop log, sent to the phone as a `.diagnostic`
+    /// envelope so the phone log shows the direct leg's progress even though
+    /// the watch log itself is unreadable from the Mac. Wired by WatchStore.
+    var onDiagnostic: (@MainActor (String) -> Void)?
+
+    private func diag(_ text: String) { onDiagnostic?(text) }
+
     private let client = GatewayClient()
     private var connecting: Task<Void, Never>?
     private var replyWaiter: (sid: String, cont: CheckedContinuation<String, Error>)?
@@ -134,10 +141,13 @@ final class GatewayDirect: ObservableObject {
         guard let host = effectiveHost, let token, let url = URL(string: host) else { return .failedBeforeSubmit }
         var submitted = false
         do {
+            diag("direct: attempt start")
             try await awaitReady(url: url, token: token)
             Self.log.info("hop watch→box: direct socket ready")
+            diag("direct: socket ready")
 
             let heard = try await Self.transcribe(clip, token: token)
+            diag("direct: transcribed \(heard.count) chars")
             guard !heard.isEmpty else {
                 finishTurn(success: true)
                 onReply("Couldn't hear anything in that clip.", nil)
@@ -157,13 +167,19 @@ final class GatewayDirect: ObservableObject {
                 // killing every direct-turn before the reply half existed.
                 create["source"] = "gui"
             }
-            guard let sid = try await client.request("session.create", create)["session_id"]?.string else {
+            // Fast-fail: the direct leg must fall back to the phone relay well
+            // inside the watch's 60s turn watchdog. Build 56's 120s RPC
+            // timeouts let a dead direct leg hold the turn until the user gave
+            // up, and the relay never got the clip in time.
+            guard let sid = try await client.request("session.create", create, timeout: 10)["session_id"]?.string else {
                 throw GatewayClient.RPCError(code: -1, message: "gateway didn't open a chat for the watch turn")
             }
+            diag("direct: session.create ok")
             var submitParams: [String: Any] = ["session_id": sid, "text": heard, "profile": profile]
             if client.canonical { submitParams["submission_id"] = UUID().uuidString.lowercased() }
-            _ = try await client.request("prompt.submit", submitParams)
+            _ = try await client.request("prompt.submit", submitParams, timeout: 10)
             submitted = true
+            diag("direct: prompt.submit ok")
             Self.log.info("hop watch→box: turn submitted (session \(sid, privacy: .public), transcript \(heard.prefix(60), privacy: .public))")
 
             let reply = try await awaitReply(sid: sid)
@@ -173,6 +189,7 @@ final class GatewayDirect: ObservableObject {
             Self.log.info("hop box→watch: reply delivered over the direct socket")
             return .replied
         } catch {
+            diag("direct: failed \(submitted ? "after" : "before") submit: \(error.localizedDescription)")
             note(error, submitted: submitted)
             return submitted ? .lostAfterSubmit : .failedBeforeSubmit
         }
@@ -273,7 +290,10 @@ final class GatewayDirect: ObservableObject {
         var req = URLRequest(url: endpoint)
         req.httpMethod = "POST"
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        req.timeoutInterval = 30
+        // Fast-fail: the box answers in seconds when healthy; a 30s stall
+        // already eats half the watch's 60s turn watchdog before the relay
+        // fallback can run.
+        req.timeoutInterval = 15
         let boundary = "hermes.watch.\(UUID().uuidString)"
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
 

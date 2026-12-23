@@ -32,6 +32,10 @@ enum WatchRelayKind: String, Codable {
     /// (the watch has none, or its token proved stale). The phone answers with a
     /// `.gatewayAuth` envelope carrying the current token.
     case requestGatewayAuth
+    /// watch → phone: diagnostic breadcrumb for a voice turn (short status
+    /// line in `text`; the phone logs it). The watch log is unreadable from
+    /// the Mac, so the watch mirrors its send progress to the phone log this way.
+    case diagnostic
 }
 
 /// Envelope for `sendMessage` / `sendMessageData` / application-context payloads.
