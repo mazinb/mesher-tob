@@ -5,15 +5,17 @@ import SwiftUI
 import os
 
 /// Phone-side half of the watch voice pipeline (watch-companion S4). Receives the
-/// voice clip the watch records, transcribes it ON THE BOX (whisper.cpp :8150 —
-/// never on-device speech), sends the transcript through the machine's gateway as
+/// voice clip the watch records, transcribes it via the PUBLIC whisper route
+/// (whisper.getzoro.com, same endpoint the watch's direct leg uses — never
+/// on-device speech), sends the transcript through the machine's gateway as
 /// a fresh chat turn, and relays the finished reply back to the watch.
 ///
 /// Wire shapes live in WatchRelayMessages.swift (shared, both targets); this type
 /// only moves bytes and drives the existing gateway RPCs (`session.create` +
 /// `prompt.submit`, reply arrives as the `message.complete` event, fanned out from
-/// `AppStore.route`). The whisper endpoint is derived from the machine's own
-/// address — same box, known static port.
+/// `AppStore.route`). The whisper route is public and token-authenticated, so it
+/// works wherever the phone has internet — the old box-LAN :8150 post failed
+/// whenever the phone was off the home LAN (relay -1001 timeouts).
 ///
 /// Delivery law (build-43 postmortem): a watch turn must survive every transient
 /// break in the chain. The gateway leg retries until the connection returns, and
@@ -22,8 +24,14 @@ import os
 @MainActor
 final class WatchRelayHub: NSObject, WCSessionDelegate {
     static let shared = WatchRelayHub()
-    /// Where the box's whisper.cpp server listens (verified: POST /v1/audio/transcriptions, multipart `file`, JSON `{text}`).
-    static let whisperPort = 8150
+    /// Public whisper route (verified: POST /v1/audio/transcriptions, multipart
+    /// `file`, Bearer gateway token, JSON `{text}`). Same route the watch's
+    /// direct leg uses (`GatewayDirect.whisperHost`); the proxy on the box
+    /// (:8151) validates the token against the dashboard session, then
+    /// forwards to whisper.cpp :8150. The phone posts here, not to the box
+    /// LAN :8150 directly — the phone is often off the home LAN, and the
+    /// LAN post timed out (-1001) on every relay attempt.
+    static let whisperHost = "https://whisper.getzoro.com"
     /// UserDefaults key for the spoken-reply opt-in (Settings → Voice). Default
     /// OFF (build-45 feedback): the reply is text on the watch screen; speech is
     /// an explicit opt-in, not the default channel.
@@ -108,7 +116,12 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
             var sid: String?
             do {
                 if transcript == nil {
-                    let heard = try await Self.transcribe(clip, baseURL: machine.url)
+                    guard let token = machine.tokens?.accessToken, !token.isEmpty else {
+                        throw GatewayClient.RPCError(code: -1, message: "No gateway token for whisper.")
+                    }
+                    Self.log.info("hop phone→gateway: uploading clip for transcription (public whisper)")
+                    let heard = try await Self.transcribe(clip, token: token)
+                    Self.log.info("hop phone→gateway: transcribed via public whisper (\(heard.count, privacy: .public) chars)")
                     transcript = heard
                     // Hop phone→watch: show the user what was understood now, the
                     // reply follows when the agent finishes.
@@ -279,18 +292,21 @@ final class WatchRelayHub: NSObject, WCSessionDelegate {
         return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    // MARK: whisper.cpp (on the box)
+    // MARK: whisper via the public route (whisper.getzoro.com)
 
-    /// POST multipart to the box's whisper server; returns the `text` field.
-    static func transcribe(_ clip: URL, baseURL: URL) async throws -> String {
-        var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)!
-        comps.port = whisperPort
-        guard let endpoint = comps.url else {
-            throw GatewayClient.RPCError(code: -1, message: "Bad machine address")
+    /// POST multipart to the public whisper route; returns the `text` field.
+    /// Same contract as `GatewayDirect.transcribe` (watch side): the proxy
+    /// checks the gateway access token, then forwards to whisper.cpp :8150.
+    static func transcribe(_ clip: URL, token: String) async throws -> String {
+        guard let endpoint = URL(string: whisperHost + "/v1/audio/transcriptions") else {
+            throw GatewayClient.RPCError(code: -1, message: "Bad whisper address")
         }
-        var req = URLRequest(url: endpoint.appendingPathComponent("v1/audio/transcriptions"))
+        var req = URLRequest(url: endpoint)
         req.httpMethod = "POST"
-        req.timeoutInterval = 120
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        // Fast-fail: the box answers in seconds when healthy; a long stall
+        // eats the watch's 60s turn watchdog before the relay can finish.
+        req.timeoutInterval = 15
         let boundary = "hermes.watch.\(UUID().uuidString)"
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
 

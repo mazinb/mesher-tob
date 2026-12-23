@@ -297,10 +297,9 @@ final class GatewayDirect: ObservableObject {
     // MARK: box whisper (same contract the phone relay exercises)
 
     /// POST multipart to the box's whisper server via the public route; returns
-    /// the `text` field. Same multipart shape as `WatchRelayHub.transcribe`
-    /// (phone side, which posts to the box's LAN :8150 directly); the direct
-    /// leg cannot do that from the public host, so it posts here with the
-    /// gateway access token instead.
+    /// the `text` field. Same multipart shape and endpoint as
+    /// `WatchRelayHub.transcribe` (phone side) — both post here with the
+    /// gateway access token; the old phone-side LAN :8150 post is gone.
     static func transcribe(_ clip: URL, token: String) async throws -> String {
         guard let endpoint = URL(string: whisperHost + "/v1/audio/transcriptions") else {
             throw GatewayClient.RPCError(code: -1, message: "Bad whisper address")
