@@ -1,0 +1,20 @@
+{
+  "name": "tv-room",
+  "description": "Living-room Samsung TV, photo wall, Handsfree overlay, and phone remote.",
+  "share_auth": true,
+  "mirror_credentials": true,
+  "soul_file": "SOUL.md",
+  "disabled_skills": [],
+  "routines": [
+    {
+      "name": "Update photo wall",
+      "schedule": "every sunday at 10am",
+      "prompt": "Weekly TV photo wall check. Remind Mazin to add or rotate family photos in ~/tvwall/photos (jpg/png). List how many images are there if you can read the folder on this machine. Suggest removing blurry duplicates. If the TV bridge is up, mention `mac/tv/tv status` and offer to show the wall with wallpaper show. Keep it under 8 sentences."
+    }
+  ],
+  "workspace_notes": [
+    "Clone or pull Handsfree-Harness branch cursor/tv-phone-remote on the living-room Mac mini.",
+    "Clone mesher-tob-artifacts for Local Agent; TV Remote is on the Remote tab (TestFlight build 65+).",
+    "Do not use the old Chrome tvwall kiosk; use Wall.app + tvbridge."
+  ]
+}
