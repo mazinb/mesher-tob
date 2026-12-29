@@ -22,7 +22,6 @@ struct RemoteView: View {
     @State private var pendingKind = ""
     @State private var assistStatus = "Tap the mic and say what to run."
     @State private var query = ""
-    @State private var showTV = false
     @State private var tvStatus = "TV"
     @State private var tvSearch = ""
     @State private var handsfreeLive = false
@@ -42,18 +41,19 @@ struct RemoteView: View {
             HStack {
                 MenuToggle(action: menu)
                 Spacer()
-                Text(showTV ? "TV" : (selected?.label ?? "Remote")).font(.headline)
+                Text(selected?.label ?? "Remote").font(.headline)
                 Spacer()
                 Color.clear.frame(width: 36, height: 40)
             }
             .padding(.horizontal, 12)
             .padding(.top, 4)
 
-            if showTV {
-                tvSession
-            } else if let host = selected {
-                if face(host) == "gui" { guiSession(host) }
-                else { terminalSession(host) }
+            if let host = selected {
+                switch face(host) {
+                case "tv": tvSession
+                case "gui": guiSession(host)
+                default: terminalSession(host)
+                }
             } else {
                 machineList
             }
@@ -68,34 +68,15 @@ struct RemoteView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 Text(status).font(.subheadline).foregroundStyle(Theme.textSecondary)
-                Button {
-                    showTV = true
-                    Task { await refreshTV() }
-                } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "tv")
-                            .frame(width: 24)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("TV Remote").font(.body.weight(.semibold))
-                            Text("Netflix, Prime, Disney+, Handsfree")
-                                .font(.caption).foregroundStyle(Theme.textSecondary)
-                        }
-                        Spacer()
-                    }
-                    .padding(14)
-                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    .foregroundStyle(Theme.textPrimary)
-                }
-                .buttonStyle(.plain)
                 ForEach(shown) { host in
                     HStack(spacing: 12) {
                         Button { open(host) } label: {
                             HStack(spacing: 12) {
-                                Image(systemName: face(host) == "gui" ? "hand.raised.fill" : "terminal")
+                                Image(systemName: hostIcon(host))
                                     .frame(width: 24)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(host.label).font(.body.weight(.semibold))
-                                    Text(face(host) == "gui" ? "Talk, and Handsfree acts" : "Terminal")
+                                    Text(hostSubtitle(host))
                                         .font(.caption).foregroundStyle(Theme.textSecondary)
                                 }
                                 Spacer()
@@ -104,12 +85,14 @@ struct RemoteView: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(!host.ready)
-                        Picker("View", selection: faceBinding(host)) {
-                            Text("GUI").tag("gui")
-                            Text("Terminal").tag("terminal")
+                        if face(host) != "tv" {
+                            Picker("View", selection: faceBinding(host)) {
+                                Text("GUI").tag("gui")
+                                Text("Terminal").tag("terminal")
+                            }
+                            .pickerStyle(.menu)
+                            .labelsHidden()
                         }
-                        .pickerStyle(.menu)
-                        .labelsHidden()
                     }
                     .padding(14)
                     .background(Theme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -263,7 +246,24 @@ struct RemoteView: View {
         .frame(width: 160)
     }
 
+    private func hostIcon(_ host: RemoteHost) -> String {
+        switch face(host) {
+        case "tv": return "tv"
+        case "gui": return "hand.raised.fill"
+        default: return "terminal"
+        }
+    }
+
+    private func hostSubtitle(_ host: RemoteHost) -> String {
+        switch face(host) {
+        case "tv": return "Samsung apps, D-pad, Handsfree"
+        case "gui": return "Talk, and Handsfree acts on this Mac"
+        default: return "Terminal"
+        }
+    }
+
     private func face(_ host: RemoteHost) -> String {
+        if host.face == "tv" || host.id == "tv" { return "tv" }
         let saved = faces[host.id] ?? host.face
         return saved == "settings" ? host.face : saved
     }
@@ -294,14 +294,23 @@ struct RemoteView: View {
         pendingKind = ""
         assistStatus = "Tap the mic and say what to run."
         showScreen = false
-        reply = face(host) == "gui" ? "Talk. Handsfree acts on this Mac." : host.cwd
-        focused = face(host) != "gui"
+        switch face(host) {
+        case "tv":
+            reply = "Samsung remote and Handsfree for the TV."
+        case "gui":
+            reply = "Talk. Handsfree acts on this Mac."
+        default:
+            reply = host.cwd
+        }
+        focused = face(host) == "terminal"
     }
 
     private func close() {
         voice.cancelListening()
         voice.stopSpeaking()
         stopScreenPreview()
+        tvPoll?.cancel()
+        tvPoll = nil
         selected = nil
         showScreen = false
         Task { await refresh() }
@@ -309,13 +318,21 @@ struct RemoteView: View {
 
     private func refresh() async {
         do {
-            hosts = try await RemoteBridge.hosts()
+            hosts = try await RemoteBridge.hosts().sorted { hostRank($0) < hostRank($1) }
             for host in hosts where faces[host.id] == nil {
                 faces[host.id] = UserDefaults.standard.string(forKey: "remote.face." + host.id) ?? host.face
             }
             status = "Choose a machine"
         } catch {
             status = error.localizedDescription
+        }
+    }
+
+    private func hostRank(_ host: RemoteHost) -> Int {
+        switch host.id {
+        case "mac": return 0
+        case "tv": return 1
+        default: return 2
         }
     }
 
@@ -514,7 +531,7 @@ struct RemoteView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Button("Machines") { closeTV() }
+                    Button("Devices") { close() }
                     Spacer()
                     Text(tvStatus).font(.caption).foregroundStyle(Theme.textSecondary).lineLimit(2)
                 }
@@ -628,19 +645,10 @@ struct RemoteView: View {
         .disabled(busy && prominent)
     }
 
-    private func closeTV() {
-        voice.cancelListening()
-        voice.stopSpeaking()
-        tvPoll?.cancel()
-        tvPoll = nil
-        showTV = false
-        Task { await refresh() }
-    }
-
     private func startTVPoll() {
         tvPoll?.cancel()
         tvPoll = Task {
-            while !Task.isCancelled && showTV {
+            while !Task.isCancelled && selected?.id == "tv" {
                 await refreshTV()
                 try? await Task.sleep(for: .seconds(4))
             }
