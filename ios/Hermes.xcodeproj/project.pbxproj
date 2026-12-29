@@ -75,6 +75,8 @@
 		F64B06AC1BA6568EC440B5C0 /* WatchRelayMessages.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9240B5752C66AB16F1781C6D /* WatchRelayMessages.swift */; };
 		FD4287FD0B957BE14C12BCAD /* MessageViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57E02A921705E062DDD49B4A /* MessageViews.swift */; };
 		FE5DD15016BE8059A545D98F /* BotChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FEA24D442AC1FA3DEA0D41F4 /* BotChatView.swift */; };
+		B7E4C1A09D2F4B6180E3A002 /* RemoteView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7E4C1A09D2F4B6180E3A001 /* RemoteView.swift */; };
+		B7E4C1A09D2F4B6180E3A004 /* RemoteBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7E4C1A09D2F4B6180E3A003 /* RemoteBridge.swift */; };
 		FFB825A5AF2442836F657014 /* ChatsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA7300215777EC5793BDA26A /* ChatsView.swift */; };
 /* End PBXBuildFile section */
 
@@ -190,6 +192,8 @@
 		EEF53783D0EDB0D8B3B99C97 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		FDF102A127494E8FBABB075D /* Hermes Watch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Hermes Watch.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		FEA24D442AC1FA3DEA0D41F4 /* BotChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotChatView.swift; sourceTree = "<group>"; };
+		B7E4C1A09D2F4B6180E3A001 /* RemoteView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteView.swift; sourceTree = "<group>"; };
+		B7E4C1A09D2F4B6180E3A003 /* RemoteBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteBridge.swift; sourceTree = "<group>"; };
 		FEC5F4B9751A92ACA6FC9E83 /* Plans.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Plans.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -261,6 +265,7 @@
 			isa = PBXGroup;
 			children = (
 				AE955711160594ED94F42976 /* GatewayClient.swift */,
+				B7E4C1A09D2F4B6180E3A003 /* RemoteBridge.swift */,
 				9BAEEF2B94E271ADD1DAEFA2 /* NativeSignIn.swift */,
 				5B00B8E496B669D5FDC5659A /* WatchRelayHub.swift */,
 				9240B5752C66AB16F1781C6D /* WatchRelayMessages.swift */,
@@ -342,6 +347,7 @@
 				E3DB265BAA5CA52D3768D17A /* PlanViews.swift */,
 				54B8612B815473FF0E301EDF /* ProvidersView.swift */,
 				6328C1931355DA5F386F590D /* Recorder.swift */,
+				B7E4C1A09D2F4B6180E3A001 /* RemoteView.swift */,
 				76A3290D131CF1FB491CEE01 /* RoutinesView.swift */,
 				98A482A568D6692E05A2E3A2 /* SecureEntry.swift */,
 				2603EB78DDC4A9A12C79DEFA /* SettingsView.swift */,
@@ -535,6 +541,8 @@
 				C953B03AAED4178C6D7135D0 /* CuratorService.swift in Sources */,
 				3A9401366EEC1F8AE6FE7356 /* FeedView.swift in Sources */,
 				86D7455952C63A188F34E3E1 /* GatewayClient.swift in Sources */,
+				B7E4C1A09D2F4B6180E3A004 /* RemoteBridge.swift in Sources */,
+				B7E4C1A09D2F4B6180E3A002 /* RemoteView.swift in Sources */,
 				8254A562C767BAB23C73940E /* GroupChat.swift in Sources */,
 				7D8EC3D56A2A37F39032EA5B /* GroupChatView.swift in Sources */,
 				42DD1031D269F8A0D2F5FDAE /* HermesApp.swift in Sources */,
@@ -730,6 +738,7 @@
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.getzoro.localagent;
 				"PROVISIONING_PROFILE_SPECIFIER[sdk=iphoneos*]" = "Local Agent AppStore CI Push 2";
+				REMOTE_BRIDGE_TOKEN = "";
 				SDKROOT = iphoneos;
 				SWIFT_OBJC_BRIDGING_HEADER = Hermes/ViewModels/MicrophoneGuard.h;
 				SWIFT_VERSION = 5.0;
@@ -779,6 +788,7 @@
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.getzoro.localagent;
 				"PROVISIONING_PROFILE_SPECIFIER[sdk=iphoneos*]" = "Local Agent AppStore CI Push 2";
+				REMOTE_BRIDGE_TOKEN = "";
 				SDKROOT = iphoneos;
 				SWIFT_OBJC_BRIDGING_HEADER = Hermes/ViewModels/MicrophoneGuard.h;
 				SWIFT_VERSION = 5.0;

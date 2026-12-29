@@ -285,18 +285,6 @@ private struct BotEmptyState: View {
     var isSideChat = false
     let onPick: (String) -> Void
 
-    private struct Suggestion: Identifiable {
-        var id: String { title }
-        let icon: String, title: String, prompt: String
-    }
-
-    private let suggestions: [Suggestion] = [
-        .init(icon: "sparkles", title: "What can you do?", prompt: "What can you help me with?"),
-        .init(icon: "clock.arrow.circlepath", title: "Make a routine", prompt: "Every weekday at 8am, "),
-        .init(icon: "magnifyingglass", title: "Research", prompt: "Research the latest on "),
-        .init(icon: "brain", title: "Remember", prompt: "Remember that "),
-    ]
-
     var body: some View {
         VStack(spacing: 18) {
             Spacer()
@@ -314,22 +302,6 @@ private struct BotEmptyState: View {
                         .lineLimit(3)
                         .padding(.horizontal, 32)
                 }
-            }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(suggestions) { s in
-                        Button { Haptics.tap(); onPick(s.prompt) } label: {
-                            Label(s.title, systemImage: s.icon)
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(Theme.textPrimary)
-                                .padding(.horizontal, 14)
-                                .frame(height: 38)
-                                .overlay(Capsule().stroke(Theme.strokeStrong))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 16)
             }
             Spacer()
             Spacer()

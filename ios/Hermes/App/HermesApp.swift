@@ -121,7 +121,7 @@ private final class PrivacyCover: UIView {}
 
 /// Each drawer destination retains its own conversation history.
 struct RootView: View {
-    enum Tab: Hashable { case bots, chats, feed }
+    enum Tab: Hashable { case bots, chats, feed, remote }
 
     @Environment(AppStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
@@ -137,6 +137,7 @@ struct RootView: View {
         switch UserDefaults.standard.string(forKey: "StartScreen") {
         case "chats": return .chats
         case "bots": return .bots
+        case "remote": return .remote
         default: return .feed
         }
     }()
@@ -157,6 +158,7 @@ struct RootView: View {
         case .bots: hub = nil; tab = .bots
         case .chats: hub = nil; tab = .chats
         case .feed: hub = nil; tab = .feed
+        case .remote: hub = nil; tab = .remote
         case .settings: showSettings = true
         case .add: adding = true
         case .machine(let m): device = m
@@ -202,15 +204,14 @@ struct RootView: View {
                 if drawer {
                     WorkspaceMenu(active:tab, current:hub, choose:choose)
                         .transition(.move(edge:.leading)).zIndex(2)
-                } else if hub == nil && (tab == .bots ? botsPath.isEmpty : chatsPath.isEmpty) {
+                } else if hub == nil && homeRoot {
                     Color.clear.frame(width:16).contentShape(Rectangle())
                         .gesture(DragGesture(minimumDistance:20).onEnded { value in
                             if value.translation.width > 45 && abs(value.translation.height) < value.translation.width { menu() }
                         })
                 }
             }
-            .dismissHomeSearchOnOutsideTap(enabled: hub == nil && !drawer &&
-                (tab == .bots ? botsPath.isEmpty : chatsPath.isEmpty))
+            .dismissHomeSearchOnOutsideTap(enabled: hub == nil && !drawer && homeRoot)
             .sheet(isPresented:$adding) { AddMachineSheet() }
             .sheet(item:$device) { m in
                 NavigationStack {
@@ -292,6 +293,21 @@ struct RootView: View {
         case .feed: feedTab
         case .chats: chatsTab
         case .bots: botsTab
+        case .remote: remoteTab
+        }
+    }
+
+    private var homeRoot: Bool {
+        switch tab {
+        case .bots: return botsPath.isEmpty
+        case .chats: return chatsPath.isEmpty
+        case .feed, .remote: return true
+        }
+    }
+
+    private var remoteTab: some View {
+        NavigationStack {
+            RemoteView(menu: menu, selectTab: selectHomeTab, capabilities: { showCapabilities = true })
         }
     }
 
@@ -379,6 +395,7 @@ struct RootView: View {
         case .bots: choose(.bots)
         case .chats: choose(.chats)
         case .feed: choose(.feed)
+        case .remote: choose(.remote)
         }
     }
 

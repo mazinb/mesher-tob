@@ -20,7 +20,7 @@ extension Machine {
     }
 }
 enum WorkspaceChoice {
-    case feed, bots, chats, attention, settings, capabilities, add, close
+    case feed, bots, chats, remote, attention, settings, capabilities, add, close
     case machine(Machine), hub(HubRequest)
 }
 
@@ -116,6 +116,7 @@ struct WorkspaceMenu: View {
                             row("Ideas","lightbulb",.feed,selected:current == nil && active == .feed)
                             row("Chats","bubble.left.and.bubble.right",.chats,selected:current == nil && active == .chats)
                             row("Bots","person.2",.bots,selected:current == nil && active == .bots)
+                            row("Remote","terminal",.remote,selected:current == nil && active == .remote)
                             row("Needs attention","tray",.attention,store.machines.flatMap(\.attention).count)
                             row("Capabilities","square.grid.2x2",.capabilities)
                             Divider().padding(.vertical,10)

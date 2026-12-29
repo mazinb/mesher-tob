@@ -37,6 +37,10 @@
 	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>RemoteBridgeURL</key>
+	<string>http://192.168.1.113:8792</string>
+	<key>RemoteBridgeToken</key>
+	<string>$(REMOTE_BRIDGE_TOKEN)</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>LSRequiresIPhoneOS</key>
