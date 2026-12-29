@@ -22,6 +22,12 @@ struct RemoteView: View {
     @State private var pendingKind = ""
     @State private var assistStatus = "Tap the mic and say what to run."
     @State private var query = ""
+    @State private var showTV = false
+    @State private var tvStatus = "TV"
+    @State private var tvSearch = ""
+    @State private var handsfreeLive = false
+    @State private var handsfreeMuted = false
+    @State private var tvPoll: Task<Void, Never>?
     @FocusState private var focused: Bool
     @State private var voice = Voice.shared
 
@@ -36,14 +42,16 @@ struct RemoteView: View {
             HStack {
                 MenuToggle(action: menu)
                 Spacer()
-                Text(selected?.label ?? "Remote").font(.headline)
+                Text(showTV ? "TV" : (selected?.label ?? "Remote")).font(.headline)
                 Spacer()
                 Color.clear.frame(width: 36, height: 40)
             }
             .padding(.horizontal, 12)
             .padding(.top, 4)
 
-            if let host = selected {
+            if showTV {
+                tvSession
+            } else if let host = selected {
                 if face(host) == "gui" { guiSession(host) }
                 else { terminalSession(host) }
             } else {
@@ -60,6 +68,25 @@ struct RemoteView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 Text(status).font(.subheadline).foregroundStyle(Theme.textSecondary)
+                Button {
+                    showTV = true
+                    Task { await refreshTV() }
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "tv")
+                            .frame(width: 24)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("TV Remote").font(.body.weight(.semibold))
+                            Text("Netflix, Prime, Disney+, Handsfree")
+                                .font(.caption).foregroundStyle(Theme.textSecondary)
+                        }
+                        Spacer()
+                    }
+                    .padding(14)
+                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .foregroundStyle(Theme.textPrimary)
+                }
+                .buttonStyle(.plain)
                 ForEach(shown) { host in
                     HStack(spacing: 12) {
                         Button { open(host) } label: {
@@ -480,6 +507,264 @@ struct RemoteView: View {
         } else {
             try? await RemoteBridge.stopShell(host: host.id)
         }
+        busy = false
+    }
+
+    private var tvSession: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Button("Machines") { closeTV() }
+                    Spacer()
+                    Text(tvStatus).font(.caption).foregroundStyle(Theme.textSecondary).lineLimit(2)
+                }
+
+                HStack(spacing: 10) {
+                    Text(voice.isListening ? (voice.transcript.isEmpty ? "Listening" : voice.transcript) : reply)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button { Task { await dictateTV() } } label: {
+                        Image(systemName: voice.isListening ? "stop.fill" : "mic.fill")
+                            .frame(width: 36, height: 36)
+                            .background(Theme.textPrimary, in: Circle())
+                            .foregroundStyle(Theme.onPrimary)
+                    }
+                    .accessibilityLabel("Talk")
+                    if busy {
+                        Button("Stop") { Task { await stopTV() } }
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(Theme.surface, in: Capsule())
+
+                HStack(spacing: 8) {
+                    tvButton("Netflix") { await openTV("netflix") }
+                    tvButton("Prime") { await openTV("prime") }
+                    tvButton("Disney+") { await openTV("disney") }
+                }
+
+                VStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Color.clear.frame(maxWidth: .infinity, minHeight: 48)
+                        tvButton("Up") { await pressTV("up") }
+                        Color.clear.frame(maxWidth: .infinity, minHeight: 48)
+                    }
+                    HStack(spacing: 8) {
+                        tvButton("Left") { await pressTV("left") }
+                        tvButton("OK", prominent: true) { await pressTV("enter") }
+                        tvButton("Right") { await pressTV("right") }
+                    }
+                    HStack(spacing: 8) {
+                        Color.clear.frame(maxWidth: .infinity, minHeight: 48)
+                        tvButton("Down") { await pressTV("down") }
+                        Color.clear.frame(maxWidth: .infinity, minHeight: 48)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    tvButton("Back") { await pressTV("back") }
+                    tvButton("Home") { await pressTV("home") }
+                    tvButton("Play") { await pressTV("playpause") }
+                }
+                HStack(spacing: 8) {
+                    tvButton("Vol −") { await pressTV("voldown") }
+                    tvButton("TV mute") { await pressTV("mute") }
+                    tvButton("Vol +") { await pressTV("volup") }
+                }
+
+                HStack {
+                    TextField("Search in the app", text: $tvSearch)
+                        .textInputAutocapitalization(.never)
+                        .onSubmit { Task { await typeTV() } }
+                    Button("Type") { Task { await typeTV() } }
+                        .disabled(tvSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                .padding(12)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                HStack(spacing: 8) {
+                    tvButton("Mac / HDMI") { await hdmiTV() }
+                    tvButton("Wallpaper") { await wallpaperTV(true) }
+                }
+                HStack(spacing: 8) {
+                    tvButton(handsfreeLive ? "Stop Live" : "Start Handsfree", prominent: true) {
+                        await setLiveTV(!handsfreeLive)
+                    }
+                    tvButton(handsfreeMuted ? "Unmute" : "Mute Handsfree") {
+                        await muteTV(!handsfreeMuted)
+                    }
+                }
+
+                HStack {
+                    TextField("Or type a command", text: $draft)
+                        .focused($focused)
+                        .textInputAutocapitalization(.sentences)
+                        .onSubmit { Task { await sendTV() } }
+                    Button("Send") { Task { await sendTV() } }
+                        .disabled(busy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+
+                replyText
+            }
+            .padding(16)
+        }
+        .task { startTVPoll() }
+        .onDisappear { tvPoll?.cancel() }
+    }
+
+    private func tvButton(_ title: String, prominent: Bool = false, action: @escaping () async -> Void) -> some View {
+        Button {
+            Task { await action() }
+        } label: {
+            Text(title)
+                .font(.body.weight(.semibold))
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .background(prominent ? Theme.textPrimary : Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .foregroundStyle(prominent ? Theme.onPrimary : Theme.textPrimary)
+        }
+        .buttonStyle(.plain)
+        .disabled(busy && prominent)
+    }
+
+    private func closeTV() {
+        voice.cancelListening()
+        voice.stopSpeaking()
+        tvPoll?.cancel()
+        tvPoll = nil
+        showTV = false
+        Task { await refresh() }
+    }
+
+    private func startTVPoll() {
+        tvPoll?.cancel()
+        tvPoll = Task {
+            while !Task.isCancelled && showTV {
+                await refreshTV()
+                try? await Task.sleep(for: .seconds(4))
+            }
+        }
+    }
+
+    private func refreshTV() async {
+        do {
+            let tv = try await RemoteBridge.tvStatus()
+            let hf = try await RemoteBridge.settings()
+            handsfreeLive = hf["live"]?.bool ?? false
+            handsfreeMuted = hf["muted"]?.bool ?? false
+            let watching = tv["watching"]?.string
+            let wall = tv["wallpaper"]?["visible"]?.bool ?? false
+            let whereNow = (watching?.isEmpty == false) ? watching! : (wall ? "wallpaper" : "Mac HDMI")
+            let live = handsfreeLive ? (handsfreeMuted ? "Handsfree muted" : "Handsfree listening") : "Handsfree idle"
+            tvStatus = "\(whereNow) · \(live)"
+        } catch {
+            tvStatus = error.localizedDescription
+        }
+    }
+
+    private func openTV(_ app: String) async {
+        tvStatus = "Opening \(app)…"
+        do {
+            _ = try await RemoteBridge.tvOpen(app)
+            await refreshTV()
+        } catch {
+            tvStatus = error.localizedDescription
+        }
+    }
+
+    private func pressTV(_ key: String) async {
+        do {
+            _ = try await RemoteBridge.tvKey(key)
+            tvStatus = "Pressed \(key)"
+        } catch {
+            tvStatus = error.localizedDescription
+        }
+    }
+
+    private func typeTV() async {
+        let text = tvSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        do {
+            _ = try await RemoteBridge.tvKey("search")
+            _ = try await RemoteBridge.tvType(text)
+            tvStatus = "Typed \(text)"
+        } catch {
+            tvStatus = error.localizedDescription
+        }
+    }
+
+    private func hdmiTV() async {
+        do {
+            _ = try await RemoteBridge.tvHDMI()
+            await refreshTV()
+        } catch {
+            tvStatus = error.localizedDescription
+        }
+    }
+
+    private func wallpaperTV(_ visible: Bool) async {
+        do {
+            _ = try await RemoteBridge.tvWallpaper(visible)
+            await refreshTV()
+        } catch {
+            tvStatus = error.localizedDescription
+        }
+    }
+
+    private func setLiveTV(_ live: Bool) async {
+        do {
+            _ = try await RemoteBridge.updateSettings(["live": live])
+            await refreshTV()
+        } catch {
+            tvStatus = error.localizedDescription
+        }
+    }
+
+    private func muteTV(_ muted: Bool) async {
+        do {
+            if muted && !handsfreeLive {
+                _ = try await RemoteBridge.updateSettings(["live": true])
+            }
+            _ = try await RemoteBridge.muteHandsfree(muted)
+            await refreshTV()
+        } catch {
+            tvStatus = error.localizedDescription
+        }
+    }
+
+    private func dictateTV() async {
+        if voice.isListening {
+            voice.stopListening()
+            return
+        }
+        await voice.startListening(autoStopAfterPause: true, partial: { draft = $0 }, finished: { text in
+            draft = text
+            Task { await sendTV() }
+        })
+    }
+
+    private func sendTV() async {
+        let line = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !line.isEmpty, !busy else { return }
+        draft = ""
+        said = line
+        reply = "Working"
+        busy = true
+        defer { busy = false }
+        do {
+            let started = try await RemoteBridge.runHandsfree(line)
+            let taskID = Int(started["task_id"]?.double ?? 0)
+            if taskID > 0 { await follow(taskID) }
+            await refreshTV()
+        } catch {
+            reply = error.localizedDescription
+        }
+    }
+
+    private func stopTV() async {
+        try? await RemoteBridge.stopHandsfree()
+        reply = "Stopped"
         busy = false
     }
 }

@@ -56,6 +56,44 @@ enum RemoteBridge {
         _ = try await post("/v1/handsfree/stop", [:])
     }
 
+    static func settings() async throws -> JSONValue {
+        let data = try await get("/v1/settings")
+        return try JSONDecoder().decode(JSONValue.self, from: data)
+    }
+
+    static func updateSettings(_ body: [String: Any]) async throws -> JSONValue {
+        try await postJSON("/v1/settings", body)
+    }
+
+    static func muteHandsfree(_ muted: Bool) async throws -> JSONValue {
+        try await postJSON("/v1/handsfree/mute", ["muted": muted])
+    }
+
+    static func tvStatus() async throws -> JSONValue {
+        let data = try await get("/v1/tv")
+        return try JSONDecoder().decode(JSONValue.self, from: data)
+    }
+
+    static func tvOpen(_ app: String) async throws -> JSONValue {
+        try await postJSON("/v1/tv/open", ["app": app])
+    }
+
+    static func tvKey(_ key: String) async throws -> JSONValue {
+        try await postJSON("/v1/tv/key", ["key": key])
+    }
+
+    static func tvType(_ text: String) async throws -> JSONValue {
+        try await postJSON("/v1/tv/type", ["text": text])
+    }
+
+    static func tvHDMI() async throws -> JSONValue {
+        try await postJSON("/v1/tv/hdmi", [:])
+    }
+
+    static func tvWallpaper(_ visible: Bool) async throws -> JSONValue {
+        try await postJSON("/v1/tv/wallpaper", ["visible": visible])
+    }
+
     static func screen() async throws -> UIImage {
         let data = try await get("/v1/screen", timeout: 40)
         let json = try JSONDecoder().decode(JSONValue.self, from: data)
@@ -128,7 +166,7 @@ enum RemoteBridge {
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
-        req.timeoutInterval = 30
+        req.timeoutInterval = path.hasPrefix("/v1/tv") ? 40 : 30
         let (data, response) = try await URLSession.shared.data(for: req)
         try check(data, response)
         return (try? JSONDecoder().decode(JSONValue.self, from: data)) ?? .null
