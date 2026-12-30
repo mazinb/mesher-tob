@@ -1,4 +1,5 @@
 import SwiftUI
+import WebKit
 
 struct RemoteView: View {
     let menu: () -> Void
@@ -23,6 +24,7 @@ struct RemoteView: View {
     @State private var assistStatus = "Tap the mic and say what to run."
     @State private var query = ""
     @State private var tvStatus = "TV"
+    @State private var tvOn = true
     @State private var tvSearch = ""
     @State private var handsfreeLive = false
     @State private var handsfreeMuted = false
@@ -107,7 +109,7 @@ struct RemoteView: View {
     private func guiSession(_ host: RemoteHost) -> some View {
         VStack(spacing: 12) {
             HStack {
-                Button("Machines") { close() }
+                Button("Devices") { close() }
                 Spacer()
                 facePicker(host)
             }
@@ -174,7 +176,7 @@ struct RemoteView: View {
     private func terminalSession(_ host: RemoteHost) -> some View {
         VStack(spacing: 0) {
             HStack {
-                Button("Machines") { close() }
+                Button("Devices") { close() }
                 Spacer()
                 facePicker(host)
                 Button("Stop") { Task { await stop(host) } }.disabled(!busy)
@@ -528,6 +530,21 @@ struct RemoteView: View {
     }
 
     private var tvSession: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Button("Devices") { close() }
+                Spacer()
+                Text("Living-room TV").font(.caption).foregroundStyle(Theme.textSecondary)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            TVRemotePage(url: RemoteBridge.tvRemoteURL)
+        }
+        .task { startTVPoll() }
+        .onDisappear { tvPoll?.cancel() }
+    }
+
+    private var tvNativeSession: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
@@ -556,6 +573,15 @@ struct RemoteView: View {
                 .padding(.vertical, 10)
                 .background(Theme.surface, in: Capsule())
 
+                if !tvOn {
+                    tvButton("Turn on", prominent: true) { await powerTV(true) }
+                } else {
+                HStack(spacing: 8) {
+                    tvButton("Power") { await powerTV(false) }
+                    tvButton("TV") { await pressTV("tv") }
+                    tvButton("Home") { await pressTV("home") }
+                }
+
                 HStack(spacing: 8) {
                     tvButton("Netflix") { await openTV("netflix") }
                     tvButton("Prime") { await openTV("prime") }
@@ -581,9 +607,24 @@ struct RemoteView: View {
                 }
 
                 HStack(spacing: 8) {
-                    tvButton("Back") { await pressTV("back") }
+                    tvButton("Return") { await pressTV("return") }
+                    tvButton("Exit") { await pressTV("exit") }
                     tvButton("Home") { await pressTV("home") }
-                    tvButton("Play") { await pressTV("playpause") }
+                }
+                HStack(spacing: 8) {
+                    tvButton("Menu") { await pressTV("menu") }
+                    tvButton("Source") { await pressTV("source") }
+                    tvButton("Search") { await pressTV("search") }
+                }
+                HStack(spacing: 8) {
+                    tvButton("Rewind") { await pressTV("rewind") }
+                    tvButton("Play") { await pressTV("play") }
+                    tvButton("Pause") { await pressTV("pause") }
+                }
+                HStack(spacing: 8) {
+                    tvButton("Forward") { await pressTV("forward") }
+                    tvButton("Stop") { await pressTV("stop") }
+                    tvButton("YouTube") { await openTV("youtube") }
                 }
                 HStack(spacing: 8) {
                     tvButton("Vol −") { await pressTV("voldown") }
@@ -624,6 +665,7 @@ struct RemoteView: View {
                 }
 
                 replyText
+                }
             }
             .padding(16)
         }
@@ -661,6 +703,11 @@ struct RemoteView: View {
             let hf = try await RemoteBridge.settings()
             handsfreeLive = hf["live"]?.bool ?? false
             handsfreeMuted = hf["muted"]?.bool ?? false
+            tvOn = (tv["power"]?.string ?? "on") == "on"
+            if !tvOn {
+                tvStatus = "TV is off"
+                return
+            }
             let watching = tv["watching"]?.string
             let wall = tv["wallpaper"]?["visible"]?.bool ?? false
             let whereNow = (watching?.isEmpty == false) ? watching! : (wall ? "wallpaper" : "Mac HDMI")
@@ -683,8 +730,8 @@ struct RemoteView: View {
 
     private func pressTV(_ key: String) async {
         do {
-            _ = try await RemoteBridge.tvKey(key)
-            tvStatus = "Pressed \(key)"
+            let result = try await RemoteBridge.tvKey(key)
+            tvStatus = "Pressed \(key) → \(result["key"]?.string ?? key)"
         } catch {
             tvStatus = error.localizedDescription
         }
@@ -714,6 +761,16 @@ struct RemoteView: View {
     private func wallpaperTV(_ visible: Bool) async {
         do {
             _ = try await RemoteBridge.tvWallpaper(visible)
+            await refreshTV()
+        } catch {
+            tvStatus = error.localizedDescription
+        }
+    }
+
+    private func powerTV(_ on: Bool) async {
+        tvStatus = on ? "Turning TV on…" : "Turning TV off…"
+        do {
+            _ = try await RemoteBridge.tvPower(on)
             await refreshTV()
         } catch {
             tvStatus = error.localizedDescription
@@ -774,5 +831,28 @@ struct RemoteView: View {
         try? await RemoteBridge.stopHandsfree()
         reply = "Stopped"
         busy = false
+    }
+}
+
+/// Loads the Mac-hosted TV remote page so layout and logos can change without a new app build.
+private struct TVRemotePage: UIViewRepresentable {
+    let url: URL
+
+    func makeUIView(context: Context) -> WKWebView {
+        let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = .nonPersistent()
+        cfg.defaultWebpagePreferences.allowsContentJavaScript = true
+        let view = WKWebView(frame: .zero, configuration: cfg)
+        view.isOpaque = false
+        view.backgroundColor = .clear
+        view.scrollView.backgroundColor = .clear
+        view.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
+        return view
+    }
+
+    func updateUIView(_ view: WKWebView, context: Context) {
+        if view.url?.path != url.path {
+            view.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
+        }
     }
 }

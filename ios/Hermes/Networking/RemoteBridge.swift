@@ -94,6 +94,19 @@ enum RemoteBridge {
         try await postJSON("/v1/tv/wallpaper", ["visible": visible])
     }
 
+    static func tvPower(_ on: Bool) async throws -> JSONValue {
+        try await postJSON("/v1/tv/power", ["on": on])
+    }
+
+    static var tvRemoteURL: URL {
+        var parts = URLComponents(url: URL(string: "/tv", relativeTo: baseURL)!.absoluteURL, resolvingAgainstBaseURL: false)!
+        parts.queryItems = [
+            URLQueryItem(name: "t", value: token),
+            URLQueryItem(name: "v", value: String(Int(Date().timeIntervalSince1970))),
+        ]
+        return parts.url ?? baseURL
+    }
+
     static func screen() async throws -> UIImage {
         let data = try await get("/v1/screen", timeout: 40)
         let json = try JSONDecoder().decode(JSONValue.self, from: data)
@@ -166,7 +179,7 @@ enum RemoteBridge {
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
-        req.timeoutInterval = path.hasPrefix("/v1/tv") ? 40 : 30
+        req.timeoutInterval = path.hasPrefix("/v1/tv") ? 60 : 30
         let (data, response) = try await URLSession.shared.data(for: req)
         try check(data, response)
         return (try? JSONDecoder().decode(JSONValue.self, from: data)) ?? .null
