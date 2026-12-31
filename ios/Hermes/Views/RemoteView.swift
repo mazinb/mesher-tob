@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import WebKit
 
 struct RemoteView: View {
@@ -130,6 +131,7 @@ struct RemoteView: View {
                 }
                 .accessibilityLabel(showScreen ? "Hide screen" : "See screen")
                 Button {
+                    setForcedOrientation(landscape: true)
                     if !showScreen { showScreen = true; startScreenPreview() }
                     showFocusScreen = true
                 } label: {
@@ -228,6 +230,9 @@ struct RemoteView: View {
                     .padding(.bottom, 12)
                     .background(.ultraThinMaterial)
                 }
+            }
+            .onChange(of: showFocusScreen) { _, shown in
+                if !shown { setForcedOrientation(landscape: false) }
             }
         }
     }
@@ -465,6 +470,16 @@ struct RemoteView: View {
             return note
         }
         return nil
+    }
+
+    /// The focus overlay reads best landscape while it is up; the device
+    /// snaps back to portrait when it closes.
+    private func setForcedOrientation(landscape: Bool) {
+        let raw = landscape
+            ? UIInterfaceOrientation.landscapeRight.rawValue
+            : UIInterfaceOrientation.portrait.rawValue
+        UIDevice.current.setValue(raw, forKey: "orientation")
+        UIViewController.attemptRotationToDeviceOrientation()
     }
 
     private func startScreenPreview() {
@@ -899,51 +914,85 @@ struct RemoteView: View {
 /// The Mac screen the phone watches: pinch zooms 1-6x, drag pans while zoomed,
 /// double-tap jumps between 1x and 2.5x. Zoom state is local, so opening the
 /// view always starts fit-to-screen.
+/// The Mac screen the phone watches: pinch zooms 1-6x, drag pans WITHIN the
+/// zoom bounds (accumulated across gestures, so every corner stays reachable),
+/// double-tap zooms toward the tapped point and back out.
 private struct ZoomableScreen: View {
     let image: UIImage
     @State private var scale: CGFloat = 1
     @State private var baseScale: CGFloat = 1
     @State private var pan: CGSize = .zero
+    @State private var basePan: CGSize = .zero
+
+    private func clamp(_ o: CGSize, _ size: CGSize) -> CGSize {
+        let maxX = max(0, (scale - 1) * size.width / 2)
+        let maxY = max(0, (scale - 1) * size.height / 2)
+        return CGSize(width: min(maxX, max(-maxX, o.width)),
+                      height: min(maxY, max(-maxY, o.height)))
+    }
 
     var body: some View {
-        Image(uiImage: image)
-            .resizable()
-            .scaledToFit()
-            .scaleEffect(scale)
-            .offset(pan)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .contentShape(Rectangle())
-            .gesture(
-                SimultaneousGesture(
-                    MagnifyGesture()
-                        .onChanged { value in
-                            scale = max(1, min(6, baseScale * value.magnification))
-                        }
-                        .onEnded { _ in
-                            baseScale = scale
-                            if scale <= 1.01 { scale = 1; pan = .zero }
-                        },
-                    DragGesture()
-                        .onChanged { value in
-                            if scale > 1.01 { pan = value.translation }
-                        }
-                        .onEnded { _ in
-                            if scale <= 1.01 { pan = .zero }
-                        }
+        GeometryReader { geo in
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFit()
+                .scaleEffect(scale)
+                .offset(clamp(pan, geo.size))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(
+                    SimultaneousGesture(
+                        MagnifyGesture()
+                            .onChanged { value in
+                                scale = min(6, max(1, baseScale * value.magnification))
+                            }
+                            .onEnded { _ in
+                                baseScale = scale
+                                basePan = clamp(pan, geo.size)
+                                if scale <= 1.01 { scale = 1; pan = .zero; basePan = .zero }
+                            },
+                        DragGesture()
+                            .onChanged { value in
+                                pan = CGSize(width: basePan.width + value.translation.width,
+                                             height: basePan.height + value.translation.height)
+                            }
+                            .onEnded { _ in
+                                if scale <= 1.01 {
+                                    pan = .zero
+                                    basePan = .zero
+                                } else {
+                                    basePan = clamp(pan, geo.size)
+                                    pan = basePan
+                                }
+                            }
+                    )
                 )
-            )
-            .onTapGesture(count: 2) {
-                withAnimation(.snappy) {
-                    if scale > 1.05 {
-                        scale = 1
-                        baseScale = 1
-                        pan = .zero
-                    } else {
-                        scale = 2.5
-                        baseScale = 2.5
+                .gesture(
+                    SpatialTapGesture(count: 2).onEnded { event in
+                        withAnimation(.snappy) {
+                            if scale > 1.05 {
+                                scale = 1
+                                baseScale = 1
+                                pan = .zero
+                                basePan = .zero
+                            } else {
+                                let s2: CGFloat = 2.5
+                                let cx = geo.size.width / 2
+                                let cy = geo.size.height / 2
+                                // keep the tapped point under the finger while zooming in
+                                let rel = CGSize(width: event.location.x - cx - pan.width,
+                                                 height: event.location.y - cy - pan.height)
+                                let factor = 1 - s2 / max(scale, 0.001)
+                                pan = CGSize(width: pan.width + rel.width * factor,
+                                             height: pan.height + rel.height * factor)
+                                scale = s2
+                                baseScale = s2
+                                basePan = clamp(pan, geo.size)
+                            }
+                        }
                     }
-                }
-            }
+                )
+        }
     }
 }
 
