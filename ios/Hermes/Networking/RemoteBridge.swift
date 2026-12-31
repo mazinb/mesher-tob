@@ -43,8 +43,15 @@ enum RemoteBridge {
         }
     }
 
-    static func runHandsfree(_ text: String) async throws -> JSONValue {
-        try await post("/v1/handsfree", ["text": text])
+    static func runHandsfree(_ text: String, region: CGRect? = nil) async throws -> JSONValue {
+        guard let region else {
+            return try await post("/v1/handsfree", ["text": text])
+        }
+        return try await postJSON("/v1/handsfree", [
+            "text": text,
+            "region": [Double(region.origin.x), Double(region.origin.y),
+                       Double(region.size.width), Double(region.size.height)],
+        ])
     }
 
     static func handsfreeStatus(_ id: Int) async throws -> JSONValue {
@@ -158,6 +165,36 @@ enum RemoteBridge {
             }
         }
         return (exit, cwd)
+    }
+
+    static func agent(host: String, prompt: String, onOutput: @escaping (String) -> Void) async throws -> Int {
+        var req = URLRequest(url: URL(string: "/v1/agent", relativeTo: baseURL)!.absoluteURL)
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["host": host, "prompt": prompt])
+        req.timeoutInterval = 620
+        let (bytes, response) = try await URLSession.shared.bytes(for: req)
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if code != 200 {
+            throw RemoteBridgeError.message(code == 401 ? "The Mac bridge rejected this app." : "Agent failed (\(code)).")
+        }
+        var exit = 0
+        for try await lineText in bytes.lines {
+            guard let data = lineText.data(using: .utf8),
+                  let row = try? JSONDecoder().decode(JSONValue.self, from: data) else { continue }
+            switch row["t"]?.string {
+            case "out":
+                if let chunk = row["d"]?.string { onOutput(chunk) }
+            case "err":
+                throw RemoteBridgeError.message(row["d"]?.string ?? "Agent failed.")
+            case "done":
+                exit = Int(row["code"]?.double ?? 0)
+            default:
+                break
+            }
+        }
+        return exit
     }
 
     private static func get(_ path: String, timeout: TimeInterval = 20) async throws -> Data {

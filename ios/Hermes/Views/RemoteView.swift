@@ -33,6 +33,8 @@ struct RemoteView: View {
     @State private var tvPoll: Task<Void, Never>?
     @FocusState private var focused: Bool
     @State private var voice = Voice.shared
+    @State private var zoomRegion: CGRect? = nil
+    @State private var agentDraft = ""
 
     private var shown: [RemoteHost] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -56,6 +58,7 @@ struct RemoteView: View {
                 switch face(host) {
                 case "tv": tvSession
                 case "gui": guiSession(host)
+                case "agent": agentSession(host)
                 default: terminalSession(host)
                 }
             } else {
@@ -93,6 +96,7 @@ struct RemoteView: View {
                             Picker("View", selection: faceBinding(host)) {
                                 Text("GUI").tag("gui")
                                 Text("Terminal").tag("terminal")
+                                Text("Cursor").tag("agent")
                             }
                             .pickerStyle(.menu)
                             .labelsHidden()
@@ -158,7 +162,7 @@ struct RemoteView: View {
             if showScreen {
                 Group {
                     if let screen {
-                        ZoomableScreen(image: screen)
+                        ZoomableScreen(image: screen, region: $zoomRegion)
                             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                     } else if !screenNote.isEmpty {
                         Text(screenNote).foregroundStyle(Theme.textSecondary).padding(16)
@@ -187,7 +191,7 @@ struct RemoteView: View {
             ZStack {
                 Theme.background.ignoresSafeArea()
                 if let screen {
-                    ZoomableScreen(image: screen)
+                    ZoomableScreen(image: screen, region: $zoomRegion)
                 } else if !screenNote.isEmpty {
                     Text(screenNote)
                         .font(.caption)
@@ -307,15 +311,17 @@ struct RemoteView: View {
         Picker("View", selection: faceBinding(host)) {
             Text("GUI").tag("gui")
             Text("Terminal").tag("terminal")
+            Text("Cursor").tag("agent")
         }
         .pickerStyle(.segmented)
-        .frame(width: 160)
+        .frame(width: 230)
     }
 
     private func hostIcon(_ host: RemoteHost) -> String {
         switch face(host) {
         case "tv": return "tv"
         case "gui": return "hand.raised.fill"
+        case "agent": return "cpu"
         default: return "terminal"
         }
     }
@@ -324,6 +330,7 @@ struct RemoteView: View {
         switch face(host) {
         case "tv": return "Samsung apps, D-pad, Handsfree"
         case "gui": return "Talk, and Handsfree acts on this Mac"
+        case "agent": return "Cursor agent, talk or type"
         default: return "Terminal"
         }
     }
@@ -342,10 +349,12 @@ struct RemoteView: View {
                 UserDefaults.standard.set(next, forKey: "remote.face." + host.id)
                 if selected?.id == host.id {
                     transcript = ""
+                    agentDraft = ""
+                    zoomRegion = nil
                     stopScreenPreview()
                     showScreen = false
                     stopScreenPreview()
-                    reply = next == "gui" ? "Talk. Handsfree acts on this Mac." : host.cwd
+                    reply = next == "gui" ? "Talk. Handsfree acts on this Mac." : (next == "agent" ? "Type or talk. The Cursor agent works here." : host.cwd)
                 }
             }
         )
@@ -366,10 +375,12 @@ struct RemoteView: View {
             reply = "Samsung remote and Handsfree for the TV."
         case "gui":
             reply = "Talk. Handsfree acts on this Mac."
+        case "agent":
+            reply = "Type or talk. The Cursor agent works on this machine."
         default:
             reply = host.cwd
         }
-        focused = face(host) == "terminal"
+        focused = face(host) == "terminal" || face(host) == "agent"
     }
 
     private func close() {
@@ -424,7 +435,7 @@ struct RemoteView: View {
         busy = true
         defer { busy = false }
         do {
-            let started = try await RemoteBridge.runHandsfree(line)
+            let started = try await RemoteBridge.runHandsfree(line, region: zoomRegion)
             let taskID = Int(started["task_id"]?.double ?? 0)
             if taskID > 0 { await follow(taskID) }
             if showScreen { await loadScreen() }
@@ -593,6 +604,84 @@ struct RemoteView: View {
             transcript += error.localizedDescription + "\n"
             assistStatus = error.localizedDescription
         }
+    }
+
+    private func agentSession(_ host: RemoteHost) -> some View {
+        VStack(spacing: 0) {
+            HStack {
+                Button("Devices") { close() }
+                Spacer()
+                facePicker(host)
+                Button("Stop") { Task { await stop(host) } }.disabled(!busy)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+
+            ScrollViewReader { proxy in
+                ScrollView {
+                    Text(transcript.isEmpty ? "Type or talk. The Cursor agent runs on \(host.label): it edits files and runs commands on its own, and its answers land here." : transcript)
+                        .font(.system(.callout, design: .monospaced))
+                        .foregroundStyle(transcript.isEmpty ? Theme.textTertiary : Theme.textPrimary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                        .padding(16)
+                        .id("agent-end")
+                }
+                .onChange(of: transcript) { _, _ in proxy.scrollTo("agent-end", anchor: .bottom) }
+            }
+
+            VStack(spacing: 8) {
+                HStack(spacing: 10) {
+                    Text(voice.isListening ? (voice.transcript.isEmpty ? "Listening" : voice.transcript) : "Cursor agent · \(host.label)")
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button { Task { await dictateAgent(host) } } label: {
+                        Image(systemName: voice.isListening ? "stop.fill" : "mic.fill")
+                            .frame(width: 34, height: 34)
+                            .background(Theme.textPrimary, in: Circle())
+                            .foregroundStyle(Theme.onPrimary)
+                    }
+                    .accessibilityLabel("Talk")
+                }
+                HStack(spacing: 8) {
+                    TextField("Ask the agent", text: $agentDraft)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { Task { await sendAgent(host) } }
+                    Button("Send") { Task { await sendAgent(host) } }
+                        .disabled(busy || agentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .padding(12)
+        }
+    }
+
+    private func sendAgent(_ host: RemoteHost) async {
+        let line = agentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !line.isEmpty, !busy else { return }
+        agentDraft = ""
+        busy = true
+        transcript += (transcript.isEmpty ? "" : "\n\n") + "▶ " + line + "\n"
+        defer { busy = false }
+        do {
+            let code = try await RemoteBridge.agent(host: host.id, prompt: line) { chunk in
+                transcript += chunk
+            }
+            transcript += "\n(exit \(code))\n"
+        } catch {
+            transcript += error.localizedDescription + "\n"
+        }
+    }
+
+    private func dictateAgent(_ host: RemoteHost) async {
+        if voice.isListening {
+            voice.stopListening()
+            return
+        }
+        await voice.startListening(autoStopAfterPause: true, partial: { agentDraft = $0 }, finished: { text in
+            agentDraft = text
+            Task { await sendAgent(host) }
+        })
     }
 
     private func stop(_ host: RemoteHost) async {
@@ -894,7 +983,7 @@ struct RemoteView: View {
         busy = true
         defer { busy = false }
         do {
-            let started = try await RemoteBridge.runHandsfree(line)
+            let started = try await RemoteBridge.runHandsfree(line, region: zoomRegion)
             let taskID = Int(started["task_id"]?.double ?? 0)
             if taskID > 0 { await follow(taskID) }
             await refreshTV()
@@ -919,6 +1008,7 @@ struct RemoteView: View {
 /// double-tap zooms toward the tapped point and back out.
 private struct ZoomableScreen: View {
     let image: UIImage
+    @Binding var region: CGRect?
     @State private var scale: CGFloat = 1
     @State private var baseScale: CGFloat = 1
     @State private var pan: CGSize = .zero
@@ -940,6 +1030,8 @@ private struct ZoomableScreen: View {
                 .offset(clamp(pan, geo.size))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
+                .onChange(of: scale) { _, value in reportRegion(geo, value, pan) }
+                .onChange(of: pan) { _, value in reportRegion(geo, scale, value) }
                 .gesture(
                     SimultaneousGesture(
                         MagnifyGesture()
@@ -993,6 +1085,19 @@ private struct ZoomableScreen: View {
                     }
                 )
         }
+    }
+
+    private func reportRegion(_ geo: GeometryProxy, _ scale: CGFloat, _ pan: CGSize) {
+        guard scale > 1.02 else { region = nil; return }
+        let fit = min(geo.size.width / image.size.width, geo.size.height / image.size.height)
+        guard fit > 0, image.size.width > 0, image.size.height > 0 else { return }
+        let sw = image.size.width * fit * scale
+        let sh = image.size.height * fit * scale
+        let hx = geo.size.width / 2 / sw
+        let hy = geo.size.height / 2 / sh
+        let cx = 0.5 - pan.width / sw
+        let cy = 0.5 - pan.height / sh
+        region = CGRect(x: cx - hx, y: cy - hy, width: hx * 2, height: hy * 2)
     }
 }
 
