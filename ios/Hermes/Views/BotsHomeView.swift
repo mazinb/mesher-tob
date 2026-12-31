@@ -184,6 +184,7 @@ struct HomeTabs: View {
             tabButton(.bots, title:"Bots", icon:"person.2.fill")
             tabButton(.chats, title:"Chats", icon:"bubble.left.and.bubble.right.fill")
             tabButton(.feed, title:"Ideas", icon:"lightbulb.fill")
+            tabButton(.remote, title:"Remote", icon:"terminal.fill")
         }
         .padding(4)
         .floatingSurface(Capsule())
