@@ -842,7 +842,20 @@ private struct TVRemotePage: UIViewRepresentable {
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .nonPersistent()
         cfg.defaultWebpagePreferences.allowsContentJavaScript = true
+        // Lock the layout scale so taps never turn into double-tap / pinch zoom,
+        // and taps fire immediately instead of waiting out double-tap detection.
+        let viewportScript = WKUserScript(source: """
+            var meta = document.querySelector('meta[name=viewport]');
+            if (!meta) { meta = document.createElement('meta'); meta.name = 'viewport'; document.head.appendChild(meta); }
+            meta.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover';
+            """, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+        cfg.userContentController.addUserScript(viewportScript)
         let view = WKWebView(frame: .zero, configuration: cfg)
+        view.scrollView.minimumZoomScale = 1.0
+        view.scrollView.maximumZoomScale = 1.0
+        view.scrollView.bouncesZoom = false
+        view.scrollView.delaysContentTouches = false
+        view.isUserInteractionEnabled = true
         view.isOpaque = false
         view.backgroundColor = .clear
         view.scrollView.backgroundColor = .clear
@@ -851,6 +864,10 @@ private struct TVRemotePage: UIViewRepresentable {
     }
 
     func updateUIView(_ view: WKWebView, context: Context) {
+        // Re-assert: navigation can reset zoom bounds on some pages.
+        view.scrollView.minimumZoomScale = 1.0
+        view.scrollView.maximumZoomScale = 1.0
+        view.scrollView.bouncesZoom = false
         if view.url?.path != url.path {
             view.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
         }
