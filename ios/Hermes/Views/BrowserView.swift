@@ -91,14 +91,34 @@ final class BrowserModel {
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = BrowserStore.shared
         cfg.allowsInlineMediaPlayback = true
+        // Lock the layout scale so taps never turn into double-tap / pinch zoom.
+        let viewportScript = WKUserScript(source: """
+            var meta = document.querySelector('meta[name=viewport]');
+            if (!meta) { meta = document.createElement('meta'); meta.name = 'viewport'; document.head.appendChild(meta); }
+            meta.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover';
+            """, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+        cfg.userContentController.addUserScript(viewportScript)
         webView = WKWebView(frame: .zero, configuration: cfg)
+        webView.scrollView.minimumZoomScale = 1.0
+        webView.scrollView.maximumZoomScale = 1.0
+        webView.scrollView.bouncesZoom = false
+        webView.scrollView.delaysContentTouches = false
+        webView.isUserInteractionEnabled = true
         webView.allowsBackForwardNavigationGestures = true
         webView.navigationDelegate = navigator
         webView.uiDelegate = navigator
         observers = [
             webView.observe(\.url) { [weak self] wv, _ in Task { @MainActor in self?.url = wv.url } },
             webView.observe(\.title) { [weak self] wv, _ in Task { @MainActor in self?.title = wv.title ?? "" } },
-            webView.observe(\.estimatedProgress) { [weak self] wv, _ in Task { @MainActor in self?.progress = wv.estimatedProgress } },
+            webView.observe(\.estimatedProgress) { [weak self] wv, _ in
+                Task { @MainActor in
+                    // estimatedProgress fires constantly during a load; only republish
+                    // real steps so the SwiftUI view doesn't re-render on every tick.
+                    let p = wv.estimatedProgress
+                    guard self == nil || abs(p - (self?.progress ?? 0)) >= 0.02 || p >= 1.0 else { return }
+                    self?.progress = p
+                }
+            },
             webView.observe(\.isLoading) { [weak self] wv, _ in Task { @MainActor in self?.isLoading = wv.isLoading } },
             webView.observe(\.canGoBack) { [weak self] wv, _ in Task { @MainActor in self?.canGoBack = wv.canGoBack } },
             webView.observe(\.canGoForward) { [weak self] wv, _ in Task { @MainActor in self?.canGoForward = wv.canGoForward } },
@@ -259,7 +279,12 @@ private struct BrowserWebView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView { model.webView }
 
-    func updateUIView(_ wv: WKWebView, context: Context) {}
+    func updateUIView(_ wv: WKWebView, context: Context) {
+        // Re-assert: navigation can reset zoom bounds on some pages.
+        wv.scrollView.minimumZoomScale = 1.0
+        wv.scrollView.maximumZoomScale = 1.0
+        wv.scrollView.bouncesZoom = false
+    }
 }
 
 /// Web pages load in the browser; mailto:, tel:, App Store and other app links go to the system.

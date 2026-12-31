@@ -614,6 +614,11 @@ struct SandboxedHTMLView: UIViewRepresentable {
         cfg.allowsInlineMediaPlayback = true
         cfg.mediaTypesRequiringUserActionForPlayback = .all
         let wv = WKWebView(frame: .zero, configuration: cfg)
+        wv.scrollView.minimumZoomScale = 1.0
+        wv.scrollView.maximumZoomScale = 1.0
+        wv.scrollView.bouncesZoom = false
+        wv.scrollView.delaysContentTouches = false
+        wv.isUserInteractionEnabled = true
         wv.navigationDelegate = context.coordinator
         wv.uiDelegate = context.coordinator
         wv.allowsLinkPreview = false
