@@ -16,6 +16,7 @@ struct RemoteView: View {
     @State private var status = "Connecting…"
     @State private var busy = false
     @State private var showScreen = false
+    @State private var showFocusScreen = false
     @State private var screen: UIImage?
     @State private var screenNote = ""
     @State private var screenTask: Task<Void, Never>?
@@ -128,6 +129,14 @@ struct RemoteView: View {
                         .frame(width: 36, height: 36)
                 }
                 .accessibilityLabel(showScreen ? "Hide screen" : "See screen")
+                Button {
+                    if !showScreen { showScreen = true; startScreenPreview() }
+                    showFocusScreen = true
+                } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .frame(width: 36, height: 36)
+                }
+                .accessibilityLabel("Focus screen")
                 Button { Task { await dictate(host) } } label: {
                     Image(systemName: voice.isListening ? "stop.fill" : "mic.fill")
                         .frame(width: 36, height: 36)
@@ -147,7 +156,8 @@ struct RemoteView: View {
             if showScreen {
                 Group {
                     if let screen {
-                        Image(uiImage: screen).resizable().scaledToFit()
+                        ZoomableScreen(image: screen)
+                            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                     } else if !screenNote.isEmpty {
                         Text(screenNote).foregroundStyle(Theme.textSecondary).padding(16)
                     } else {
@@ -158,7 +168,7 @@ struct RemoteView: View {
                 .padding(.horizontal, 12)
             }
             replyText
-                .frame(maxHeight: showScreen ? 140 : .infinity)
+                .frame(maxHeight: showScreen ? 64 : .infinity)
 
             HStack {
                 TextField("Or type", text: $draft)
@@ -170,6 +180,55 @@ struct RemoteView: View {
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 8)
+        }
+        .fullScreenCover(isPresented: $showFocusScreen) {
+            ZStack {
+                Theme.background.ignoresSafeArea()
+                if let screen {
+                    ZoomableScreen(image: screen)
+                } else if !screenNote.isEmpty {
+                    Text(screenNote)
+                        .font(.caption)
+                        .foregroundStyle(Theme.textSecondary)
+                } else {
+                    ProgressView()
+                }
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    HStack(spacing: 10) {
+                        Text(voice.isListening ? (voice.transcript.isEmpty ? "Listening" : voice.transcript) : reply)
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Button { Task { await dictate(host) } } label: {
+                            Image(systemName: voice.isListening ? "stop.fill" : "mic.fill")
+                                .frame(width: 34, height: 34)
+                                .background(Theme.textPrimary, in: Circle())
+                                .foregroundStyle(Theme.onPrimary)
+                        }
+                        .accessibilityLabel("Talk")
+                        Button { showFocusScreen = false } label: {
+                            Image(systemName: "xmark")
+                                .frame(width: 34, height: 34)
+                        }
+                        .accessibilityLabel("Close")
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    HStack(spacing: 8) {
+                        TextField("Or type", text: $draft)
+                            .textFieldStyle(.roundedBorder)
+                            .textInputAutocapitalization(.sentences)
+                            .onSubmit { Task { await sendGUI(host) } }
+                        Button("Send") { Task { await sendGUI(host) } }
+                            .disabled(busy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 12)
+                    .background(.ultraThinMaterial)
+                }
+            }
         }
     }
 
@@ -296,6 +355,7 @@ struct RemoteView: View {
         pendingKind = ""
         assistStatus = "Tap the mic and say what to run."
         showScreen = false
+        showFocusScreen = false
         switch face(host) {
         case "tv":
             reply = "Samsung remote and Handsfree for the TV."
@@ -315,6 +375,7 @@ struct RemoteView: View {
         tvPoll = nil
         selected = nil
         showScreen = false
+        showFocusScreen = false
         Task { await refresh() }
     }
 
@@ -831,6 +892,58 @@ struct RemoteView: View {
         try? await RemoteBridge.stopHandsfree()
         reply = "Stopped"
         busy = false
+    }
+}
+
+
+/// The Mac screen the phone watches: pinch zooms 1-6x, drag pans while zoomed,
+/// double-tap jumps between 1x and 2.5x. Zoom state is local, so opening the
+/// view always starts fit-to-screen.
+private struct ZoomableScreen: View {
+    let image: UIImage
+    @State private var scale: CGFloat = 1
+    @State private var baseScale: CGFloat = 1
+    @State private var pan: CGSize = .zero
+
+    var body: some View {
+        Image(uiImage: image)
+            .resizable()
+            .scaledToFit()
+            .scaleEffect(scale)
+            .offset(pan)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                SimultaneousGesture(
+                    MagnifyGesture()
+                        .onChanged { value in
+                            scale = max(1, min(6, baseScale * value.magnification))
+                        }
+                        .onEnded { _ in
+                            baseScale = scale
+                            if scale <= 1.01 { scale = 1; pan = .zero }
+                        },
+                    DragGesture()
+                        .onChanged { value in
+                            if scale > 1.01 { pan = value.translation }
+                        }
+                        .onEnded { _ in
+                            if scale <= 1.01 { pan = .zero }
+                        }
+                )
+            )
+            .onTapGesture(count: 2) {
+                withAnimation(.snappy) {
+                    if scale > 1.05 {
+                        scale = 1
+                        baseScale = 1
+                        pan = .zero
+                    } else {
+                        scale = 2.5
+                        baseScale = 2.5
+                    }
+                }
+            }
     }
 }
 
