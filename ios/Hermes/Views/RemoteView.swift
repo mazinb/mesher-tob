@@ -348,6 +348,7 @@ struct RemoteView: View {
                 faces[host.id] = next
                 UserDefaults.standard.set(next, forKey: "remote.face." + host.id)
                 if selected?.id == host.id {
+                    busy = false
                     transcript = ""
                     agentDraft = ""
                     zoomRegion = nil
@@ -362,6 +363,7 @@ struct RemoteView: View {
 
     private func open(_ host: RemoteHost) {
         selected = host
+        busy = false
         draft = ""
         transcript = ""
         said = ""
@@ -665,8 +667,9 @@ struct RemoteView: View {
         defer { busy = false }
         do {
             let code = try await RemoteBridge.agent(host: host.id, prompt: line) { chunk in
-                transcript += chunk
+                Task { @MainActor in transcript += chunk }
             }
+            try? await Task.sleep(for: .milliseconds(200))
             transcript += "\n(exit \(code))\n"
         } catch {
             transcript += error.localizedDescription + "\n"
